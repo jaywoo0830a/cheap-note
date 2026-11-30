@@ -205,7 +205,7 @@ pub fn run(installer: Installer) {
                     origin: point(px(80.0), px(80.0)),
                     size: size(px(1280.0), px(900.0)),
                 })),
-                window_min_size: Some(size(px(760.0), px(520.0))),
+                window_min_size: Some(size(px(560.0), px(520.0))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("cheap-note".into()),
                     ..Default::default()

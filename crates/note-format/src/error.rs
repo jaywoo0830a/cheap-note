@@ -96,6 +96,14 @@ pub enum Variant {
     /// it was about rather than overwriting what is on the page.
     #[error("this note already has its own document")]
     DocumentAlreadyPlaced,
+
+    /// Another window is writing this note right now (see [`crate::lock`]).
+    ///
+    /// The note is fine and this build can open it; the answer is "not now", and it is a different
+    /// answer from a lock file that could not be taken — which is a sentence, not a variant, because
+    /// there is nothing a caller can do differently about it.
+    #[error("this note is being edited in another window")]
+    NoteBusy,
 }
 
 impl Variant {

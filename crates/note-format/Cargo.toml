@@ -48,3 +48,7 @@ libc = "0.2"
 rusqlite = { version = "=0.42.0", features = ["bundled"] }
 serde_json = "1"
 zip = { version = "=9.5.1", default-features = false, features = ["deflate"] }
+# `tests/lock.rs` starts a second process to hold a note's lock and has it say so on the stream the
+# parent is reading; `dup2` is how it makes the line go there (see `say`). The same `libc` the crate
+# itself depends on, so nothing new is compiled.
+libc = "0.2"

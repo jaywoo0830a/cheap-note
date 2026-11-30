@@ -63,6 +63,12 @@ pub const NOTE_PDF: &str = "source.pdf";
 /// The folder inside a note folder that holds anything else the note carries.
 pub const ATTACHMENTS: &str = "attachments";
 
+/// The folder beside the notes that holds one lock file per note (see [`crate::lock`]).
+///
+/// Beside the notes rather than inside them: a note's folder is replaced by imports and renames, and a
+/// lock file inside it would be replaced with it.
+pub const LOCK_DIR: &str = ".cheap-note-locks";
+
 /// The file an export is vacuumed into before it is packed.
 ///
 /// Inside the note folder, so the vacuum-and-pack happens on one volume: a copy across volumes is

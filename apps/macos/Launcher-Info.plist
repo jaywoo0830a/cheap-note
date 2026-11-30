@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  What Finder, the Dock and Launch Services read about `Cheap Note 새 창.app` — the launcher beside the app.
+  What Finder, the Dock and Launch Services read about `Open New Cheap Note.app` — the launcher beside the app.
 
   It is a bundle of its own, not a mode of the app's: a second double-click on `Cheap Note.app` asks Launch
   Services to *activate* the copy that is already running, and only a separate application can ask for a new
@@ -15,15 +15,17 @@
   * `LSUIElement` is true. The launcher is clicked once and goes away; an icon of its own in the Dock would
     be a second icon for one action, and a menu bar for an app that has no menu.
 
-  There is no `CFBundleIconFile`: the launcher has no window to put an icon in, and Finder gives it the
-  generic application icon, which is what says "this is a button, not the app".
+  There is a `CFBundleIconFile`, and it is the same icon the app has: `AppIcon.icns` here is made from the same
+  artwork by the same step (`make_icon` in `scripts/macos/install-desktop.sh`). A bundle without one gets the
+  generic application icon from Finder, and this bundle is not generic — it is the app's own second window. The
+  icon is for Finder and a dialog: the launcher is `LSUIElement`, so it puts no icon in the Dock.
 -->
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
     <string>cheap-note-launcher</string>
     <key>CFBundleDisplayName</key>
-    <string>Cheap Note 새 창</string>
+    <string>Open New Cheap Note</string>
     <key>CFBundleIdentifier</key>
     <string>dev.cheap-note.new-instance</string>
     <key>CFBundleExecutable</key>
@@ -36,6 +38,8 @@
     <string>0.1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>

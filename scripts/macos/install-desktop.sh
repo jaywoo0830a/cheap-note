@@ -24,7 +24,7 @@
 # `target/release/`, so the two do not overwrite each other, and `--binary` is how the PGO one is packed.
 #
 # What comes out of a run: the app to open on this machine (`dist/Cheap Note.app`), the launcher beside it
-# (`dist/Cheap Note 새 창.app` — a second double-click on the app would only bring the first window
+# (`dist/Open New Cheap Note.app` — a second double-click on the app would only bring the first window
 # forward, so a new window is asked for through this), and zips to carry to another one
 # (`dist/CheapNote-<version>-macos-<arch>[-pgo][-both].zip`; the `-both` one carries the pair).
 #
@@ -46,8 +46,8 @@ DESKTOP="$HOME/Desktop/Cheap Note.app"
 
 # The launcher: a second, tiny bundle installed beside the app (step 4). Its own folder name carries the
 # space and the Korean the Desktop shows, so it is quoted everywhere.
-LAUNCHER_APP="dist/Cheap Note 새 창.app"
-DESKTOP_LAUNCHER="$HOME/Desktop/Cheap Note 새 창.app"
+LAUNCHER_APP="dist/Open New Cheap Note.app"
+DESKTOP_LAUNCHER="$HOME/Desktop/Open New Cheap Note.app"
 LAUNCHER_SOURCE="apps/macos/launcher/main.swift"
 
 RUN_BUILD="yes"
@@ -112,7 +112,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-# The launcher check: did a click on `Cheap Note 새 창` put a *new* `cheap-note` process on the machine?
+# The launcher check: did a click on `Open New Cheap Note` put a *new* `cheap-note` process on the machine?
 #
 # Before and after, by process: the app may already be running (a person's window), and the question is not
 # "is cheap-note running" but "is there one more of it". The launcher is run from its installed copy with
@@ -122,10 +122,10 @@ done
 # sentence.
 if [ -n "${CHECK_LAUNCHER:-}" ]; then
     WHERE="$HOME/Desktop"
-    if [ ! -d "$WHERE/Cheap Note 새 창.app" ]; then
+    if [ ! -d "$WHERE/Open New Cheap Note.app" ] || [ ! -x "$WHERE/Open New Cheap Note.app/Contents/MacOS/cheap-note-launcher" ]; then
         WHERE="dist"
     fi
-    LAUNCHER="$WHERE/Cheap Note 새 창.app/Contents/MacOS/cheap-note-launcher"
+    LAUNCHER="$WHERE/Open New Cheap Note.app/Contents/MacOS/cheap-note-launcher"
     HOST="$WHERE/Cheap Note.app"
 
     echo "— checking the launcher in $WHERE"
@@ -253,25 +253,36 @@ cp apps/macos/Info.plist "$APP/Contents/Info.plist"
 
 # An icon, from the Windows build's own artwork: the `.ico` already carries a 256-pixel image, and an
 # `.icns` is that image at the sizes the Finder asks for.
-if [ -f apps/windows/assets/app.ico ]; then
-    ICONSET=$(mktemp -d)/AppIcon.iconset
-    mkdir -p "$ICONSET"
-    sips -s format png apps/windows/assets/app.ico --out "$ICONSET/base.png" >/dev/null 2>&1 || true
+#
+# Both bundles get this same icon. The launcher is the app's second window, and wearing the app's own face says
+# that better than a mark on top of it would.
+#
+# `make_icon <out.icns>`
+make_icon() {
+    local out="$1" set base
+    set=$(mktemp -d)/AppIcon.iconset
+    mkdir -p "$set"
+    sips -s format png apps/windows/assets/app.ico --out "$set/base.png" >/dev/null 2>&1 || return 1
+    [ -f "$set/base.png" ] || return 1
+    base="$set/base.png"
 
-    if [ -f "$ICONSET/base.png" ]; then
-        for size in 16 32 64 128 256 512; do
-            sips -z "$size" "$size" "$ICONSET/base.png" \
-                --out "$ICONSET/icon_${size}x${size}.png" >/dev/null 2>&1 || true
-        done
-        # The @2x variants are the next size up, which is how Apple's naming works.
-        cp "$ICONSET/icon_32x32.png" "$ICONSET/icon_16x16@2x.png" 2>/dev/null || true
-        cp "$ICONSET/icon_64x64.png" "$ICONSET/icon_32x32@2x.png" 2>/dev/null || true
-        cp "$ICONSET/icon_256x256.png" "$ICONSET/icon_128x128@2x.png" 2>/dev/null || true
-        cp "$ICONSET/icon_512x512.png" "$ICONSET/icon_256x256@2x.png" 2>/dev/null || true
+    for size in 16 32 64 128 256 512; do
+        sips -z "$size" "$size" "$base" \
+            --out "$set/icon_${size}x${size}.png" >/dev/null 2>&1 || true
+    done
+    # The @2x variants are the next size up, which is how Apple's naming works.
+    cp "$set/icon_32x32.png" "$set/icon_16x16@2x.png" 2>/dev/null || true
+    cp "$set/icon_64x64.png" "$set/icon_32x32@2x.png" 2>/dev/null || true
+    cp "$set/icon_256x256.png" "$set/icon_128x128@2x.png" 2>/dev/null || true
+    cp "$set/icon_512x512.png" "$set/icon_256x256@2x.png" 2>/dev/null || true
+    iconutil -c icns "$set" -o "$out" 2>/dev/null
+}
 
-        iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns" 2>/dev/null || \
-            echo "! could not make an icon; the app will use the generic one"
-    fi
+ICON_SOURCE="apps/windows/assets/app.ico"
+
+if [ -f "$ICON_SOURCE" ]; then
+    make_icon "$APP/Contents/Resources/AppIcon.icns" || \
+        echo "! could not make an icon; the app will use the generic one"
 fi
 
 echo "— signing (ad-hoc)"
@@ -297,18 +308,25 @@ echo "— packing $ZIP"
 rm -f "$ZIP"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
 
-# 4. The launcher: `Cheap Note 새 창.app`, which asks for a *new instance* of the app beside it.
+# 4. The launcher: `Open New Cheap Note.app`, which asks for a *new instance* of the app beside it.
 #
 #    A second double-click on `Cheap Note.app` is a request to activate the copy already running, so the
 #    second window is asked for through a second, tiny bundle (apps/macos/launcher/main.swift). It is built
 #    here, packaged beside the app, and signed — and it is what goes into the zip too, because a zip that
 #    carried only the app would unpack without the button that makes a second window.
+#
+#    Its icon is the app's, unchanged (see `make_icon` above): it is the app's second window, and the icon
+#    says so.
 echo "— assembling $LAUNCHER_APP (swiftc)"
 rm -rf "$LAUNCHER_APP"
-mkdir -p "$LAUNCHER_APP/Contents/MacOS"
+mkdir -p "$LAUNCHER_APP/Contents/MacOS" "$LAUNCHER_APP/Contents/Resources"
 run swiftc -typecheck -swift-version 5 "$LAUNCHER_SOURCE"
 run swiftc -O -swift-version 5 -o "$LAUNCHER_APP/Contents/MacOS/cheap-note-launcher" "$LAUNCHER_SOURCE"
 cp apps/macos/Launcher-Info.plist "$LAUNCHER_APP/Contents/Info.plist"
+if [ -f "$ICON_SOURCE" ]; then
+    make_icon "$LAUNCHER_APP/Contents/Resources/AppIcon.icns" || \
+        echo "! could not make the launcher's icon; it will use the generic one"
+fi
 run codesign --force --sign - "$LAUNCHER_APP"
 
 # Both bundles, so that the zip carries the pair and the checks below look at what is installed.
@@ -338,7 +356,7 @@ du -sh "$ZIP" | cut -f1 | xargs -I{} echo "  {} to carry"
 echo "  check it with: ditto -x -k \"$ZIP\" /tmp/cheap-note-check && open \"/tmp/cheap-note-check/Cheap Note.app\""
 echo "— done: $BOTH_ZIP"
 du -sh "$BOTH_ZIP" | cut -f1 | xargs -I{} echo "  {} to carry, app and launcher"
-echo "  unpack it with: ditto -x -k \"$BOTH_ZIP\" /tmp/cheap-note-pair && open \"/tmp/cheap-note-pair/CheapNote-$VERSION-macos-$ARCH/Cheap Note 새 창.app\""
+echo "  unpack it with: ditto -x -k \"$BOTH_ZIP\" /tmp/cheap-note-pair && open \"/tmp/cheap-note-pair/CheapNote-$VERSION-macos-$ARCH/Open New Cheap Note.app\""
 
 # 5. The copies to open from the desktop — the app and the launcher beside it.
 #

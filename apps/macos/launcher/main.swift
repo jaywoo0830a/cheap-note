@@ -1,4 +1,4 @@
-// `Cheap Note 새 창` — the desktop's "another window" button.
+// `Open New Cheap Note` — the desktop's "another window" button.
 //
 // Opening `Cheap Note.app` twice is not two windows. The first launch asks Launch Services for the app,
 // Launch Services starts it, and every later request finds a running copy and *reuses* it: double-clicking
@@ -94,11 +94,11 @@ enum LauncherError: Error, CustomStringConvertible {
 
 /// Finds the app beside this bundle, or says why it is not there.
 func host() throws -> URL {
-    // .../Cheap Note 새 창.app/Contents/MacOS/cheap-note-launcher → .../Cheap Note 새 창.app
+    // .../Open New Cheap Note.app/Contents/MacOS/cheap-note-launcher → .../Open New Cheap Note.app
     let bundle = executable
         .deletingLastPathComponent() // MacOS
         .deletingLastPathComponent() // Contents
-        .deletingLastPathComponent() // Cheap Note 새 창.app
+        .deletingLastPathComponent() // Open New Cheap Note.app
 
     let folder = bundle.deletingLastPathComponent()
     let target = folder.appendingPathComponent(hostName + ".app", isDirectory: true)

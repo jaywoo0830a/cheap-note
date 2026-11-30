@@ -108,6 +108,62 @@ fn finish(job: &mut RenderJob) {
     }
 }
 
+/// The buffer is writable only while Pdfium has it, and shared only after the render is over.
+///
+/// This is the ownership the external buffer turns on, and it needs no Pdfium to check: a `Box` that
+/// Pdfium may write is mutable and nobody else can reach it; the move to `Shared` happens once, and a
+/// shared buffer has no writing pointer at all; a failed render has neither. The hand-off reuses the
+/// allocation rather than copying it, which is the whole reason the external buffer exists.
+#[test]
+fn a_buffer_is_writable_until_the_render_finishes_and_shared_only_after() {
+    // Two pixels: paper, and writable.
+    let (mut buffer, stride) = super::Buffer::writing(8, 1).expect("a stride a row can be");
+    assert_eq!(stride, 8);
+    assert_eq!(
+        buffer.shared(),
+        None,
+        "nothing to share before it is drawn on"
+    );
+
+    let writing = buffer.writer().expect("Pdfium may write it");
+    assert!(!writing.is_null());
+
+    // What Pdfium does through that pointer, done here: one pixel changed.
+    // SAFETY: `writing` is the first byte of a buffer of 8 that `Buffer::writing` allocated, and the
+    // buffer is still `Writing` — the only state in which the pointer is legal and nothing else reads
+    // it.
+    unsafe { *writing.cast::<u8>() = 0x12 };
+
+    buffer.wrote();
+    assert!(
+        buffer.writer().is_none(),
+        "a finished buffer takes no more writes"
+    );
+    let shared = buffer.shared().expect("a finished buffer is shared");
+    assert_eq!(
+        shared[0], 0x12,
+        "the write went into the buffer that is shared"
+    );
+    assert_eq!(
+        &shared[4..8],
+        &super::PAPER_BYTES,
+        "and the rest is still paper"
+    );
+}
+
+/// A render that failed has no pixels to hand on, and does not hand any on.
+#[test]
+fn a_failed_buffer_hands_nothing_on() {
+    let (mut buffer, _) = super::Buffer::writing(4, 1).expect("a pixel");
+    buffer.failed();
+
+    assert!(
+        buffer.writer().is_none(),
+        "a failed render takes no more writes"
+    );
+    assert!(buffer.shared().is_none(), "and its pixels are not a page");
+}
+
 /// A colour page is rendered into the app's own buffer, and handed on without a second allocation.
 ///
 /// The external-buffer path is only worth having if the bytes are still the page: a bitmap over a

@@ -651,6 +651,93 @@ fn a_selection_of_one_is_an_ordinary_export() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A selection export leaves every note it read exactly as it found it: the document and the
+/// attachments are somebody's originals, and the cleanup that follows a zip owns only the files the
+/// export itself made.
+///
+/// This is the rule `export_selection`'s `Temps` guard exists for. It once cleaned up the *zip's entry
+/// list*, which named the note's own `source.pdf` and attachments beside the vacuum — so a successful
+/// export could take a note's document with it.
+#[test]
+fn an_export_leaves_the_notes_it_read_whole() {
+    let root = scratch("selection-originals");
+    let (first, second) = two_notes(&root);
+
+    // An attachment in the note that has a document, so both the document and the attachment are named
+    // in the zip and both are checked afterwards.
+    let attachments = first.join(ATTACHMENTS);
+    std::fs::create_dir_all(&attachments).expect("an attachments folder");
+    std::fs::write(attachments.join("diagram.txt"), b"a diagram").expect("an attachment");
+
+    let document = std::fs::read(first.join(NOTE_PDF)).expect("the document");
+    let ink_of = |folder: &Path| {
+        let note = Note::open(folder).expect("the note");
+        note.store().load(1).expect("a page").len()
+    };
+    let before = (ink_of(&first), ink_of(&second));
+
+    let carried = root.join("chosen.zip");
+    note::export_selection(&[first.clone(), second.clone()], &carried)
+        .expect("the selection is written");
+
+    assert_eq!(
+        std::fs::read(first.join(NOTE_PDF)).expect("the document is still there"),
+        document,
+        "a note's document is read, not moved"
+    );
+    assert_eq!(
+        std::fs::read(attachments.join("diagram.txt")).expect("the attachment is still there"),
+        b"a diagram",
+        "a note's attachments are read, not moved"
+    );
+    assert_eq!(
+        (ink_of(&first), ink_of(&second)),
+        before,
+        "and the ink is where it was"
+    );
+
+    // Nothing this export made is left behind, in either note or beside the zip.
+    let strays = std::fs::read_dir(&first)
+        .expect("the note's folder")
+        .chain(std::fs::read_dir(&second).expect("the note's folder"))
+        .chain(std::fs::read_dir(&root).expect("the root"))
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.contains("tmp") || name.ends_with(".db.tmp") || name == "export.tmp.db")
+        .collect::<Vec<_>>();
+    assert!(strays.is_empty(), "the export left {strays:?} behind");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A selection that cannot be written leaves the notes it was about whole, and the file that was at
+/// the target where it was.
+#[test]
+fn a_failed_export_leaves_the_notes_and_the_old_target_alone() {
+    let root = scratch("selection-originals-failure");
+    let (first, second) = two_notes(&root);
+    let document = std::fs::read(first.join(NOTE_PDF)).expect("the document");
+
+    // The target is a folder, so the final rename onto it cannot happen — and every step before it did.
+    let target = root.join("chosen.zip");
+    std::fs::create_dir_all(&target).expect("a folder where the zip would go");
+
+    note::export_selection(&[first.clone(), second.clone()], &target)
+        .expect_err("a zip cannot be renamed onto a folder");
+
+    assert_eq!(
+        std::fs::read(first.join(NOTE_PDF)).expect("the document is still there"),
+        document,
+        "a failed export is no reason to lose a document"
+    );
+    assert!(
+        !second.join("export.tmp.db").exists(),
+        "the vacuums are its own, and it took them with it"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Restoring replaces the notes it names and leaves the ones it does not name alone: a selection is a
 /// copy of *those* notes, not a statement about the others.
 #[test]

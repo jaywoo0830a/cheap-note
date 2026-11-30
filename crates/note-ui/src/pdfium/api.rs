@@ -236,6 +236,8 @@ pub(super) struct Api {
         unsafe extern "C" fn(FpdfBitmap, c_int, c_int, c_int, c_int, FpdfDword) -> FpdfBool,
     pub(super) bitmap_buffer: unsafe extern "C" fn(FpdfBitmap) -> *mut c_void,
     pub(super) bitmap_stride: unsafe extern "C" fn(FpdfBitmap) -> c_int,
+    /// `FPDFBitmap_GetFormat`, which answers one of the `FPDFBitmap_*` format constants.
+    pub(super) bitmap_format: unsafe extern "C" fn(FpdfBitmap) -> c_int,
     pub(super) bitmap_width: unsafe extern "C" fn(FpdfBitmap) -> c_int,
     pub(super) bitmap_height: unsafe extern "C" fn(FpdfBitmap) -> c_int,
     pub(super) bitmap_destroy: unsafe extern "C" fn(FpdfBitmap),
@@ -339,6 +341,7 @@ fn load_api() -> Result<Api> {
             bitmap_fill: resolve(&library, "FPDFBitmap_FillRect")?,
             bitmap_buffer: resolve(&library, "FPDFBitmap_GetBuffer")?,
             bitmap_stride: resolve(&library, "FPDFBitmap_GetStride")?,
+            bitmap_format: resolve(&library, "FPDFBitmap_GetFormat")?,
             bitmap_width: resolve(&library, "FPDFBitmap_GetWidth")?,
             bitmap_height: resolve(&library, "FPDFBitmap_GetHeight")?,
             bitmap_destroy: resolve(&library, "FPDFBitmap_Destroy")?,

@@ -42,6 +42,7 @@
 use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use zip::write::{ExtendedFileOptions, FileOptions, SimpleFileOptions};
@@ -67,6 +68,13 @@ pub const ATTACHMENTS: &str = "attachments";
 /// Inside the note folder, so the vacuum-and-pack happens on one volume: a copy across volumes is
 /// two writes of the whole note, and the temporary file is deleted either way.
 const EXPORT_TMP: &str = "export.tmp.db";
+
+/// Which export of a selection this is, within this process.
+///
+/// The number is part of the name of every temporary an export of a selection makes, so that two of
+/// them running at once — two windows, or one window exporting twice — never stage a zip where another
+/// will rename it, nor vacuum a note into a file another is still packing.
+static EXPORT_TICKET: AtomicU64 = AtomicU64::new(0);
 
 /// Where the notes this application has been given live.
 ///
@@ -608,6 +616,18 @@ fn is_note_path(path: &str) -> bool {
 /// The zip is built beside `target` and renamed onto it, so a failed selection leaves the file that was
 /// there rather than half of the new one — the same rule as [`export`], for the same reason.
 ///
+/// Two lists are kept apart, and the difference between them is the whole of the safety here: `temps`
+/// holds **only what this call made** (the staging zip and one vacuum per note) and removes them on
+/// every path that leaves, while `entries` names what goes *into* the zip — the vacuums beside the
+/// notes' own `source.pdf` and attachments. A zip needs the path of a file, not its ownership, so a
+/// note's document and attachments are read and left exactly as they were found: they are somebody's
+/// originals, and a cleanup that ranged over `entries` would take them with it.
+///
+/// Every temporary's name carries this process's id and a counter, so two exports at once — two
+/// windows, or one process exporting twice — do not stage, vacuum or clean up each other's files. The
+/// staging zip is *renamed onto* `target`, so it is released from the guard rather than removed by it,
+/// and the vacuums are removed by the guard as it goes out of scope.
+///
 /// Returns the folders written, in the order they were packed, which is what a caller counts.
 pub fn export_selection(folders: &[PathBuf], target: &Path) -> Result<Vec<String>> {
     // Every temporary this function makes, removed by whichever path leaves it.
@@ -617,6 +637,11 @@ pub fn export_selection(folders: &[PathBuf], target: &Path) -> Result<Vec<String
         fn keep(&mut self, path: PathBuf) -> PathBuf {
             self.0.push(path.clone());
             path
+        }
+
+        /// Takes a temporary back out of the guard: it has become, or is about to become, a real file.
+        fn release(&mut self, path: &Path) {
+            self.0.retain(|temp| temp != path);
         }
     }
 
@@ -628,9 +653,13 @@ pub fn export_selection(folders: &[PathBuf], target: &Path) -> Result<Vec<String
         }
     }
 
+    // One export at a time within this process, so the names below are this export's own even when two
+    // exports of the same note race with each other.
+    let ticket = EXPORT_TICKET.fetch_add(1, Ordering::Relaxed);
+    let stem = format!(".tmp-{}-{ticket}.selection", std::process::id());
+
     let mut temps = Temps(Vec::new());
-    let staging =
-        temps.keep(target.with_file_name(format!(".tmp-{}.selection.zip", std::process::id())));
+    let staging = temps.keep(target.with_file_name(format!("{stem}.zip")));
 
     let mut entries = Vec::new();
     let mut written = Vec::new();
@@ -654,8 +683,9 @@ pub fn export_selection(folders: &[PathBuf], target: &Path) -> Result<Vec<String
         };
 
         // The vacuum goes inside the note's own folder, on the volume the note is on, and is deleted
-        // whether the selection is written or not.
-        let vacuum = temps.keep(folder.join(EXPORT_TMP));
+        // whether the selection is written or not. Its name is this export's own, so a second export of
+        // the same note cannot take the file this one is still packing.
+        let vacuum = temps.keep(folder.join(format!("{stem}.db")));
         let _ = std::fs::remove_file(&vacuum);
         let store = NoteStore::open(&folder.join(NOTE_DB))?;
         store.export(&vacuum)?;
@@ -694,12 +724,12 @@ pub fn export_selection(folders: &[PathBuf], target: &Path) -> Result<Vec<String
             target.display()
         ))
     })?;
-
-    // The zip is the file it was asked for; every temporary has done its part.
-    std::mem::forget(temps);
-    for path in entries.iter().map(|(_, path, _)| path) {
-        let _ = std::fs::remove_file(path);
-    }
+    // The zip is the file it was asked for, so it is no longer a temporary; the vacuums it was packed
+    // from are, and the guard removes them here — on this path and on every early return above. Nothing
+    // that was here before this call — a note's `source.pdf`, its attachments — is touched, because none
+    // of them was ever in `temps`.
+    temps.release(&staging);
+    drop(temps);
 
     Ok(written)
 }

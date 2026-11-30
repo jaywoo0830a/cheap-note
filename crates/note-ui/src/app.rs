@@ -384,6 +384,25 @@ const BATCH_INTERVAL: Duration = Duration::from_millis(500);
 /// How much ink may wait in memory before it is handed over early.
 const BATCH_STROKES: usize = 200;
 
+/// Why a page is being looked at for a write, which decides what "there is something to write" means.
+///
+/// The two are different *intentions*, not two timings. The batch is the clock and the count — ink may
+/// wait in memory for up to [`BATCH_INTERVAL`] or [`BATCH_STROKES`], whichever comes first — and only a
+/// page that has something new to say passes it. A flush is a page that is being *left*: a page turn, a
+/// page-list move, an undo, an export. Waiting half a second there would unpin the work from the
+/// moment it was done, and a single stroke written just before leaving — inside the batch's window,
+/// so `stale` is false — would wait for a batch that a page away from the screen never meets. That is
+/// the one stroke an app written word by word can least afford to lose.
+///
+/// So a flush asks only whether anything is unsent; it never asks the clock. See [`write_due`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SaveTrigger {
+    /// The ink pump: a batch, on the clock or on the count.
+    Batch,
+    /// A page that is being left, or a command that should not wait: written now if anything is unsent.
+    Flush,
+}
+
 /// How long the pen has to be still before the write-ahead log is folded back into the note.
 const CHECKPOINT_QUIET_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -493,6 +512,29 @@ fn page_of_write(ink: &Notes) -> u64 {
 /// and appending to it is the cheap way to say so (see [STORE.md](../../doc/STORE.md)).
 fn page_owes_a_rewrite(count: usize, sent: usize, shift: u64, written: u64) -> bool {
     count < sent || shift > written
+}
+
+/// Whether a write is due: the rule [`NoteApp::persist`] applies, with the clock and the paper taken out.
+///
+/// The decision a write needs, lifted out of [`NoteApp::persist`] so that it can be asked without a
+/// window, a writer or a note — which is the only way the rule "a flush does not wait for the batch
+/// clock" is checked rather than merely described. [`SaveTrigger::Batch`] is the ink pump: the page
+/// is written when the count reaches [`BATCH_STROKES`], or when something is unsent and
+/// [`BATCH_INTERVAL`] has passed. [`SaveTrigger::Flush`] is a page being left: it is written the
+/// moment anything is unsent, rewrite or append alike.
+///
+/// `stale` is the caller's answer to "has [`BATCH_INTERVAL`] passed since the last write", and
+/// `rewrite` says the page is not a longer version of what the note holds (see [`page_owes_a_rewrite`]).
+fn write_due(trigger: SaveTrigger, waiting: usize, rewrite: bool, stale: bool) -> bool {
+    match trigger {
+        // A page that must be written again is worth a flush's write even when it has *nothing* appended:
+        // a move, an undo, an erase leaves the count where it was, and the page is still not the page on
+        // disk.
+        SaveTrigger::Flush => waiting > 0 || rewrite,
+        SaveTrigger::Batch => {
+            waiting >= BATCH_STROKES || (waiting > 0 && stale) || (rewrite && stale)
+        }
+    }
 }
 
 /// The sheet as the last frame drew it: its size in paper units, and where that was placed.
@@ -1802,6 +1844,9 @@ impl NoteApp {
                 }
 
                 if batch.readings.is_empty() {
+                    // `wait` is ready with nothing to take only when the queue has closed, which is
+                    // what `PenInbox::wake` does on the service's way out: the view this loop was
+                    // drawing for is gone.
                     return;
                 }
 
@@ -1853,7 +1898,7 @@ impl NoteApp {
                     app.last_ink_at = woke;
                     // And the note: the ink is handed to the writer in batches rather than written
                     // per stroke, on the clock the design note sets. Nothing waits for it.
-                    app.persist(woke, false);
+                    app.persist(woke, SaveTrigger::Batch);
                 }
 
                 // The system pointer follows the ghost on every read, so the two can never disagree
@@ -2197,7 +2242,7 @@ impl NoteApp {
                 // The note's own housekeeping, on the same clock: ink still in memory is handed
                 // over when the pen has stopped (see `persist`), and whatever the writer has to say
                 // — an export finished, or a write that failed — reaches the status line here.
-                app.persist(now, false);
+                app.persist(now, SaveTrigger::Batch);
                 let reported = app.drain_writer_reports();
                 app.checkpoint_if_idle(now);
 
@@ -2525,8 +2570,14 @@ impl NoteApp {
         true
     }
 
-    /// Hands the ink the pen laid to the note, on the design note's clock.
-    fn persist(&mut self, now: Instant, worth_flushing: bool) {
+    /// Hands the ink the pen laid to the note: on the batch clock, or at once when a page is being left.
+    ///
+    /// `now` is the instant the caller judges the wait against, and `trigger` says why it is asking
+    /// (see [`SaveTrigger`]). A [`SaveTrigger::Flush`] writes the page whenever anything is unsent —
+    /// including a page that has been *moved* or *undone* and has nothing appended — because its caller
+    /// is leaving that page, and the batch that would have caught it may never come. A
+    /// [`SaveTrigger::Batch`] waits for the clock or the count, as it always has.
+    fn persist(&mut self, now: Instant, trigger: SaveTrigger) {
         if self.writer.is_none() {
             // Nothing is open, so the ink on screen has nowhere to go — unless it is not the first
             // stroke of a note this app has not made yet. See `ensure_note`: the ink makes the note,
@@ -2560,11 +2611,7 @@ impl NoteApp {
         let waiting = count.saturating_sub(sent);
         let rewrite = self.rewritten.contains(&page);
         let stale = now.saturating_duration_since(self.saved_at) >= BATCH_INTERVAL;
-        let due = waiting >= BATCH_STROKES
-            || (waiting > 0 && stale)
-            || (rewrite && (worth_flushing || stale));
-
-        if !due {
+        if !write_due(trigger, waiting, rewrite, stale) {
             return;
         }
 
@@ -2719,7 +2766,7 @@ impl NoteApp {
         // Written out at once rather than on the batch clock: this is a deliberate command, and leaving it in
         // memory for half a second is how it is lost if the app is closed in that half-second — the same
         // reason an undo is written at once.
-        self.persist(Instant::now(), true);
+        self.persist(Instant::now(), SaveTrigger::Flush);
 
         self.report(format!(
             "deleted {removed} stroke{}",
@@ -3572,7 +3619,7 @@ impl NoteApp {
 
         if self.ink.undo() {
             self.rewritten.insert(page_of_write(&self.ink));
-            self.persist(Instant::now(), true);
+            self.persist(Instant::now(), SaveTrigger::Flush);
             self.touch_status();
             cx.notify();
         }
@@ -3584,7 +3631,7 @@ impl NoteApp {
             // A redo is the mirror of an undo, for the same reason: it changes the *order* of the page as much as
             // its length.
             self.rewritten.insert(page_of_write(&self.ink));
-            self.persist(Instant::now(), true);
+            self.persist(Instant::now(), SaveTrigger::Flush);
             self.touch_status();
             cx.notify();
         }
@@ -3854,7 +3901,7 @@ impl NoteApp {
     fn clear(&mut self, cx: &mut Context<Self>) {
         if !self.ink.is_blank() {
             self.ink.clear();
-            self.persist(Instant::now(), true);
+            self.persist(Instant::now(), SaveTrigger::Flush);
             cx.notify();
         }
     }
@@ -3918,8 +3965,14 @@ impl NoteApp {
     }
 
     /// Writes what a page still owes the note, and folds its ink into chunks: the page is closing.
+    ///
+    /// The write is a [`SaveTrigger::Flush`] and not a batch: whatever is unsent is written **now**, on
+    /// the way out. The page is about to leave the screen, so a batch that only looks at the clock will
+    /// never see it again — a single stroke laid inside the last half-second, or a page that was moved or
+    /// undone with its count unchanged, would ride on a batch that never comes. `touched` then decides
+    /// whether the page is worth compacting: it was written here, or it still holds ink on disk.
     fn close_page(&mut self) {
-        self.persist(Instant::now(), true);
+        self.persist(Instant::now(), SaveTrigger::Flush);
 
         // The page being closed is the one the ink is on, for the reason [`Self::persist`] reads it
         // from there: an index that had already moved would compact a page nobody is leaving.
@@ -5256,8 +5309,8 @@ impl NoteApp {
 
     /// Asks the writer for the file, and says so when it has it.
     fn write_transfer(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let now = Instant::now();
-        self.persist(now, true);
+        // Closing the page writes what it owes — the flush is `close_page`'s own first act — and folds it
+        // into chunks, so the export below takes the page as it is on the sheet.
         self.close_page();
 
         match &self.writer {
@@ -5302,7 +5355,7 @@ impl NoteApp {
             return;
         }
 
-        self.persist(Instant::now(), true);
+        self.persist(Instant::now(), SaveTrigger::Flush);
 
         let count = folders.len();
         let suggested = if count == 1 {

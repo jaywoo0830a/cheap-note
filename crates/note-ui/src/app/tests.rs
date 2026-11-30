@@ -5,13 +5,14 @@ use super::{
     page_of_write, page_owes_a_rewrite, palette_at, palette_centre, palette_colours, palette_face,
     palette_id, palette_in_hand, palette_pick_answers, palette_point, parse_zoom, pdf_render_due,
     pen_cursor_shows, pinch_zoom_factor, quantise_width, scale_label, screen_in_front, scroll_of,
-    sheet_is_front, sheet_matches, spun, touches_paper, vitals_clause, window_px, zoom_text,
-    BoxRect, Confirmation, ControlPlace, Controls, Edge, EdgeSwipe, NibOwner, PaletteGeometry,
-    PalettePart, PenGesture, Screens, SwatchGeometry, Swipe, Turn, WeightControl, EDGE_SWIPE_BAND,
-    EDGE_SWIPE_TRAVEL, PALETTE_DISC, PALETTE_DISC_BOX, PALETTE_DISC_PAD, PALETTE_DISC_RING,
-    PALETTE_HUB, PALETTE_HUB_RING, PALETTE_MARGIN, PALETTE_RADIUS, PALETTE_REACH,
-    PALETTE_RING_RADIUS, PALETTE_TOOLS, PALETTE_TOOL_DISC, PALETTE_TOOL_RADIUS, PALETTE_WELL,
-    PALETTE_WELL_PAD, PDF_QUIET_INTERVAL, WHEEL_PAN_PER_LINE,
+    sheet_is_front, sheet_matches, spun, touches_paper, vitals_clause, window_px, write_due,
+    zoom_text, BoxRect, Confirmation, ControlPlace, Controls, Edge, EdgeSwipe, NibOwner,
+    PaletteGeometry, PalettePart, PenGesture, SaveTrigger, Screens, SwatchGeometry, Swipe, Turn,
+    WeightControl, BATCH_STROKES, EDGE_SWIPE_BAND, EDGE_SWIPE_TRAVEL, PALETTE_DISC,
+    PALETTE_DISC_BOX, PALETTE_DISC_PAD, PALETTE_DISC_RING, PALETTE_HUB, PALETTE_HUB_RING,
+    PALETTE_MARGIN, PALETTE_RADIUS, PALETTE_REACH, PALETTE_RING_RADIUS, PALETTE_TOOLS,
+    PALETTE_TOOL_DISC, PALETTE_TOOL_RADIUS, PALETTE_WELL, PALETTE_WELL_PAD, PDF_QUIET_INTERVAL,
+    WHEEL_PAN_PER_LINE,
 };
 use crate::canvas::{HIGHLIGHTER_COLORS, INK_COLORS};
 use crate::design::{LayoutMetrics, ScaleStep};
@@ -772,6 +773,59 @@ fn a_page_is_written_out_again_when_an_append_cannot_say_what_changed() {
         "and not twice for one move"
     );
     assert!(page_owes_a_rewrite(10, 10, 2, 1));
+}
+
+/// A page being left is written at once; the batch is written on the clock or the count.
+///
+/// This is the rule that makes a stroke laid just before a page turn reach the disk. The batch's clock
+/// only sees a page that is still in front, and the pen pump's wake is up to a millisecond away — while
+/// a page that has been turned away from is not looked at again until it is turned back to. So a flush
+/// asks whether *anything* is unsent and nothing else, and it writes a page that was only *moved* too:
+/// its count is unchanged, and the page on disk is still the page before the move.
+#[test]
+fn a_flush_writes_whatever_is_unsent_and_a_batch_waits_for_its_clock() {
+    // The case the batch could not catch: one stroke, laid inside the last half-second, then a turn.
+    assert!(
+        write_due(SaveTrigger::Flush, 1, false, false),
+        "a flush does not wait for the batch's clock"
+    );
+    assert!(
+        !write_due(SaveTrigger::Batch, 1, false, false),
+        "and the batch does, so the same stroke waits for it on the sheet"
+    );
+
+    // Nothing unsent is nothing to write, on either trigger.
+    assert!(!write_due(SaveTrigger::Flush, 0, false, false));
+    assert!(!write_due(SaveTrigger::Batch, 0, false, true));
+
+    // Moved, undone, erased: the count can be unchanged (or lower) and the page still not the one on disk.
+    assert!(write_due(SaveTrigger::Flush, 0, true, false));
+    assert!(!write_due(SaveTrigger::Batch, 0, true, false));
+    assert!(write_due(SaveTrigger::Batch, 0, true, true));
+
+    // The batch's own two rules, unchanged: the count, and the clock.
+    assert!(write_due(SaveTrigger::Batch, BATCH_STROKES, false, false));
+    assert!(!write_due(
+        SaveTrigger::Batch,
+        BATCH_STROKES - 1,
+        false,
+        false
+    ));
+    assert!(write_due(SaveTrigger::Batch, 1, false, true));
+
+    // A flush is never *less* willing than a batch.
+    for waiting in [0, 1, BATCH_STROKES - 1, BATCH_STROKES] {
+        for rewrite in [false, true] {
+            for stale in [false, true] {
+                if write_due(SaveTrigger::Batch, waiting, rewrite, stale) {
+                    assert!(
+                        write_due(SaveTrigger::Flush, waiting, rewrite, stale),
+                        "a flush writes what a batch would: {waiting} {rewrite} {stale}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// The palette's ring is a clock face: a table's first colour at the top, and the table's own order

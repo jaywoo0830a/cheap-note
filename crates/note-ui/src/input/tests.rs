@@ -1,4 +1,5 @@
 use super::*;
+use std::future::Future as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Wake};
@@ -86,6 +87,98 @@ fn a_reused_batch_does_not_keep_the_previous_readings() {
     inbox.take_into(&mut batch);
     assert_eq!(batch.readings.len(), 1, "the old batch was cleared");
     assert!(inbox.take().readings.is_empty(), "the queue is drained");
+}
+
+/// A waker that reads the inbox it is woken about does not deadlock it: the bell is rung with no lock
+/// held.
+///
+/// An executor may run the woken task on this thread, and this app's task takes its batch the moment it
+/// is woken — so `wake` is called by somebody who will immediately ask for the queue's lock. Rung under
+/// the lock, that is a deadlock (a `Mutex` here is not reentrant), and the pen stops drawing from the
+/// first batch that arrives while the pump is parked.
+#[test]
+fn a_waker_that_reenters_the_inbox_is_not_held_up_by_its_lock() {
+    /// A waker that takes the inbox it was made for, as a task run inline would.
+    struct Taking(Arc<PenInbox>, AtomicUsize);
+
+    impl Wake for Taking {
+        fn wake(self: Arc<Self>) {
+            let _ = self.0.take();
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let inbox = Arc::new(PenInbox::default());
+    let taking = Arc::new(Taking(Arc::clone(&inbox), AtomicUsize::new(0)));
+    let waker = Waker::from(Arc::clone(&taking));
+    let context = Context::from_waker(&waker);
+
+    assert!(inbox.poll_ready(context.waker()).is_pending(), "parked");
+
+    // On another thread, so that a deadlock is a timeout rather than a test run that never ends.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let pushing = {
+        let inbox = Arc::clone(&inbox);
+        std::thread::spawn(move || {
+            inbox.push(&[reading()]);
+            let _ = sender.send(());
+        })
+    };
+
+    receiver
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the push finished: the bell was rung outside the lock");
+    pushing.join().expect("the pen thread stops");
+
+    // The woken task took the batch the bell was about — so the poll after it is parked, not ready.
+    assert_eq!(taking.1.load(Ordering::Relaxed), 1, "one wake, one batch");
+    assert!(inbox.poll_ready(context.waker()).is_pending());
+}
+
+/// Shutdown releases a task parked on a queue that will never be filled, and the task sees it.
+///
+/// `wake` is rung for exactly this: an executor cannot release a task that is parked on an inbox the
+/// service is about to drop, so the service rings the bell once on the way out. The test drives the
+/// promise `wait` makes rather than a real executor: a poll parks, one `wake` makes the poll after it
+/// ready, and it is ready with *no readings* — the whole point being that the task wakes to find its
+/// view gone rather than a batch to draw.
+#[test]
+fn a_wake_releases_a_reader_parked_on_a_queue_that_will_never_fill() {
+    /// A waker that counts, as the first test's does.
+    #[derive(Default)]
+    struct Counting(AtomicUsize);
+
+    impl Wake for Counting {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let inbox = PenInbox::default();
+    let counting = Arc::new(Counting::default());
+    let waker = Waker::from(Arc::clone(&counting));
+    let mut wait = std::pin::pin!(inbox.wait());
+    let mut context = Context::from_waker(&waker);
+
+    assert!(
+        wait.as_mut().poll(&mut context).is_pending(),
+        "an empty queue parks the reader"
+    );
+
+    inbox.wake();
+    assert_eq!(
+        counting.0.load(Ordering::Relaxed),
+        1,
+        "the bell was rung once"
+    );
+    assert!(
+        wait.as_mut().poll(&mut context).is_ready(),
+        "the parked reader is released without a reading"
+    );
+    assert!(
+        inbox.take().readings.is_empty(),
+        "and there is nothing to draw: the view it was waiting for is gone"
+    );
 }
 
 /// The wait is measured from the *newest* reading: that is the one whose ink the user is waiting

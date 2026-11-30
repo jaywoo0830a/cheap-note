@@ -237,6 +237,7 @@ sequenceDiagram
 | pay for the page the view is waiting for, in slices | a slice is bounded by `pdf::SLICE_BUDGET` (~4 ms); a whole page is 16.9 ms at 2880 px wide, so a synchronous render would be a frame that never arrives |
 | skip that page render while the pen is laying ink | the ink pump shares the thread; a page render is paid for out of `PDF_QUIET_INTERVAL` (120 ms) of stillness |
 | hand over ink still in memory | `BATCH_INTERVAL` 500 ms / `BATCH_STROKES` 200, whichever comes first |
+| write the page being left, at once | a page turn, a page-list move, an undo, a clear, an export: whatever is unsent is written *now* (`SaveTrigger::Flush`), because the page is leaving the screen and the batch that looks only at the clock may never meet it again |
 | drain what the writer has to say | an export that finished, or a write that failed — a writer that failed silently would be ink that is not being saved and an app that looks like it is |
 | fold the WAL back into the note file | only when the pen has been still for `CHECKPOINT_QUIET_INTERVAL` (5 s) and at most every `CHECKPOINT_INTERVAL` (5 min) |
 | repaint, if any of that changed what is on screen | a page arriving does; the counters do not — the status line is rebuilt by the change that makes it stale, never by a clock |
@@ -263,7 +264,10 @@ Four decisions keep that from being the thing that makes writing stutter:
   of its own that would then have to be copied out — on a 4K page that copy is about 31.6 MiB, paid
   each time a PDF is opened or zoomed. The buffer outlives the bitmap handle (the job's `Drop`
   destroys the handle before releasing it), and it is already filled with paper before Pdfium is
-  handed it, because the progressive renderer draws *over* what it finds. Grayscale stays on the
+  handed it, because the progressive renderer draws *over* what it finds. The buffer is a `Box` — sole
+  ownership, writable — for exactly as long as Pdfium may write it, and becomes the shared `Arc` the
+  renderer gets only after the render call has returned: a `&[u8]` handed to a C writer would promise
+  pixels that do not change, and Pdfium changes every one of them. Grayscale stays on the
   other path: one channel becomes four on the way out, so that copy is the conversion rather than an
   avoidable one.
 * **A slice's budget is checked before Pdfium is entered.** `advance` answers `Unfinished` without

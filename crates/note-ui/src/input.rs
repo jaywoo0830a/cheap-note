@@ -249,6 +249,12 @@ struct Queue {
     /// channel because that is the whole of what a channel would be for: the queue itself is the
     /// message, and a waker is the doorbell.
     waker: Option<Waker>,
+    /// The queue will never be filled again: [`PenInbox::wake`] has been rung for shutdown.
+    ///
+    /// A wait that wakes to find nothing here parks again, so "wake the reader" needs a fact for the
+    /// reader to find as well as a bell to ring — otherwise a task parked on an empty inbox stays parked
+    /// through its own shutdown and the executor cannot release it.
+    closed: bool,
 }
 
 /// The queue the pen thread fills and the UI thread drains.
@@ -291,15 +297,25 @@ impl PenInbox {
 
     /// Appends a batch. Called by the pen thread, and by nothing else.
     pub fn push(&self, readings: &[Reading]) {
-        let mut queue = self.lock();
-        queue.readings.extend_from_slice(readings);
-        queue.newest_at = Some(Instant::now());
+        // The doorbell is taken out of the queue while it is locked, so a reader cannot be woken before
+        // its readings are in it — and it is *rung* after the lock is released (`wake_after`), so a
+        // waker that re-enters the inbox (a task that takes its batch straight away) does not deadlock
+        // against a queue this thread still holds.
+        let waker = {
+            let mut queue = self.lock();
 
-        // The doorbell. It is rung *after* the readings are in the queue and while the queue is
-        // locked, so a reader woken by it cannot look and find nothing there.
-        if let Some(waker) = queue.waker.take() {
-            waker.wake();
-        }
+            // Read after the view is gone. A batch queued here would never be taken, and the wait that
+            // knows the queue has closed would be answering a promise it just broke.
+            if queue.closed {
+                return;
+            }
+
+            queue.readings.extend_from_slice(readings);
+            queue.newest_at = Some(Instant::now());
+            queue.waker.take()
+        };
+
+        Self::wake_after(waker);
     }
 
     /// Parks until something is queued.
@@ -313,22 +329,40 @@ impl PenInbox {
         std::future::poll_fn(move |context| self.poll_ready(context.waker()))
     }
 
-    /// Wakes whoever is parked, if anyone is.
+    /// Wakes whoever is parked, if anyone is, and closes the queue: this is shutdown.
     ///
-    /// For shutdown: a task parked on a queue that will never be filled again is a task the executor
-    /// cannot release, so the service rings the bell once on its way out and the parked task finds
-    /// its view gone.
+    /// The service rings the bell once on its way out, because an executor cannot release a task parked
+    /// on a queue that will never be filled again. The bell alone is not enough — a woken wait that finds
+    /// an empty queue would park again — so the queue is marked [`Queue::closed`] as well, and the
+    /// reader's next poll is ready with nothing to take, which is how it learns its view is gone.
+    ///
+    /// A [`Self::push`] after this is ignored: the capture is the only writer, and it has no reason to
+    /// produce readings once the view that would show them has gone.
     pub fn wake(&self) {
-        if let Some(waker) = self.lock().waker.take() {
+        let waker = {
+            let mut queue = self.lock();
+            queue.closed = true;
+            queue.waker.take()
+        };
+
+        Self::wake_after(waker);
+    }
+
+    /// Rings the bell a caller took out of the queue, with no lock held.
+    ///
+    /// A `Waker::wake` is somebody else's code — an executor's, and behind it a task that may call
+    /// straight back into this inbox — so it is never called with `self.queue` locked.
+    fn wake_after(waker: Option<Waker>) {
+        if let Some(waker) = waker {
             waker.wake();
         }
     }
 
-    /// One poll of [`Self::wait`]: ready when there is something to take.
+    /// One poll of [`Self::wait`]: ready when there is something to take, or when the queue has closed.
     fn poll_ready(&self, waker: &Waker) -> Poll<()> {
         let mut queue = self.lock();
 
-        if !queue.readings.is_empty() {
+        if !queue.readings.is_empty() || queue.closed {
             return Poll::Ready(());
         }
 

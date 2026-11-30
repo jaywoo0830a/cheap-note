@@ -150,6 +150,85 @@ unsafe extern "C" fn need_to_pause_now(pause: *mut Pause) -> c_int {
     }
 }
 
+/// The memory a colour page is rendered into: Pdfium writes it, and the finished pixels are shared.
+///
+/// The states are the whole of the ownership story, and the move between them is what makes handing a
+/// pointer to a C writer sound: a `&[u8]` promises the bytes will not change, and Pdfium changes every
+/// one of them. So the buffer is a `Box<[u8]>` — sole, mutable ownership — for exactly as long as
+/// Pdfium may write it (`Writing`), and the shared slice the renderer wants is made only once the render
+/// has finished (`Shared`), when no pointer into it is left with anybody.
+///
+/// `Failed` is a render that errored: the pixels are not a page, so they are not handed on.
+enum Buffer {
+    /// Pdfium's to write. The only state in which the pixels are mutable, and the only one in which a
+    /// render may be started or continued.
+    Writing(Box<[u8]>),
+    /// A finished page: the same allocation, now immutable.
+    Shared(Arc<[u8]>),
+    /// A render that did not finish: there is no page to show.
+    Failed,
+}
+
+impl Buffer {
+    /// Starts the memory off filled with paper: `stride * height` bytes, four a pixel.
+    ///
+    /// Paper is written before Pdfium is handed the buffer, because the progressive renderer draws
+    /// *over* what is there and never clears it, so a page with nothing on it would be a transparent
+    /// hole in the window (see `RenderJob::new`). Doing it here rather than through
+    /// `FPDFBitmap_FillRect` is the same bytes written once, in memory this side of the boundary.
+    ///
+    /// A row of four bytes is one pixel, and `as_chunks_mut` is how that is said without an iterator
+    /// that has to handle a remainder that cannot exist (the length is `stride * height`, checked here).
+    fn writing(stride: usize, height: usize) -> Option<(Self, c_int)> {
+        let length = stride.checked_mul(height)?;
+        let mut pixels = vec![0u8; length].into_boxed_slice();
+
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.copy_from_slice(&PAPER_BYTES);
+        }
+
+        Some((Buffer::Writing(pixels), c_int::try_from(stride).ok()?))
+    }
+
+    /// The pointer Pdfium writes through.
+    ///
+    /// `None` once the page is finished: there is no mutable access to a shared buffer, which is what
+    /// keeps a render from writing through a pointer anybody else may be reading.
+    fn writer(&mut self) -> Option<*mut std::ffi::c_void> {
+        match self {
+            Buffer::Writing(pixels) => Some(pixels.as_mut_ptr().cast()),
+            Buffer::Shared(_) | Buffer::Failed => None,
+        }
+    }
+
+    /// Closes the writing: no pointer is left with Pdfium, so the pixels may be shared.
+    ///
+    /// Called when a render finishes — after the call that finished it has returned — and never
+    /// earlier. The allocation is moved, not copied: `Arc::from` on a `Box<[u8]>` reuses its memory.
+    fn wrote(&mut self) {
+        if matches!(self, Buffer::Writing(_)) {
+            let taken = std::mem::replace(self, Buffer::Failed);
+
+            if let Buffer::Writing(pixels) = taken {
+                *self = Buffer::Shared(Arc::from(pixels));
+            }
+        }
+    }
+
+    /// A render of this buffer did not finish: the pixels are not a page.
+    fn failed(&mut self) {
+        *self = Buffer::Failed;
+    }
+
+    /// The finished pixels, shared with no copy.
+    fn shared(&self) -> Option<Arc<[u8]>> {
+        match self {
+            Buffer::Shared(pixels) => Some(Arc::clone(pixels)),
+            Buffer::Writing(_) | Buffer::Failed => None,
+        }
+    }
+}
+
 /// A bitmap Pdfium renders into, and the format it was created with.
 ///
 /// Destroying the bitmap is what ends a render that has not finished, so the owner's field order is
@@ -164,18 +243,15 @@ unsafe extern "C" fn need_to_pause_now(pause: *mut Pause) -> c_int {
 struct Bitmap {
     /// The handle Pdfium handed out.
     handle: FpdfBitmap,
-    /// The format the bytes are in, which decides how they are read out.
+    /// The format the bitmap was asked for. The bytes are read back as the format Pdfium reports
+    /// for this bitmap (`Bitmap::reported`), so this is what to *expect* rather than what to trust.
     format: Format,
     /// The pixels, when this bitmap was made over a buffer of this app's own.
     ///
     /// `None` for a grayscale bitmap, which asks Pdfium to allocate and widens on the way out: one
     /// channel becomes four, so there is no arrangement of it that the renderer could use as it
     /// stands. The copy that path makes is a conversion rather than an avoidable one.
-    ///
-    /// An `Arc` rather than a `Vec` because the finished pixels leave while the bitmap may still
-    /// exist: [`Bitmap::pixels`] shares the buffer with the caller instead of copying it out, and
-    /// the last of the two references to drop is what frees it.
-    buffer: Option<Arc<[u8]>>,
+    buffer: Option<Buffer>,
 }
 
 impl Bitmap {
@@ -185,57 +261,45 @@ impl Bitmap {
     /// the buffer. Either way the caller gets a sentence rather than a handle it cannot use.
     ///
     /// A BGRA bitmap is made over a buffer allocated here, already filled with paper — see
-    /// [`Bitmap::fill`] for why it is written before Pdfium ever sees it.
+    /// [`Buffer::writing`] for why it is written before Pdfium ever sees it — and owned outright
+    /// until the render says it has finished with it.
     fn new(width: c_int, height: c_int, format: Format) -> Option<Self> {
         let api = api().ok()?;
 
         // Rendering into an external buffer needs a stride this app decides, and Pdfium's own advice
         // is to pass it: a row is exactly its pixels with no alignment padding, which is what makes
         // the buffer the renderer's own bytes rather than something it has to unpick.
-        let buffer: Option<(Arc<[u8]>, c_int)> = match format {
+        let (mut buffer, stride) = match format {
             Format::Bgra => {
                 let row = usize::try_from(width).ok()?.checked_mul(4)?;
-                let length = row.checked_mul(usize::try_from(height).ok()?)?;
-                let mut pixels = vec![0u8; length].into_boxed_slice();
+                let height = usize::try_from(height).ok()?;
+                let (buffer, stride) = Buffer::writing(row, height)?;
 
-                // Paper, written before Pdfium is handed the buffer: the progressive renderer draws
-                // *over* what is there and never clears it, so a page with nothing on it would be a
-                // transparent hole in the window (see `RenderJob::new`). Doing it here rather than
-                // through `FPDFBitmap_FillRect` is the same bytes written once, in memory this side
-                // of the boundary.
-                //
-                // A row of four bytes is one pixel, and `as_chunks` is how that is said without an
-                // iterator that has to handle a remainder that cannot exist (the length is
-                // `width * 4`, checked above).
-                let (rows, _) = pixels.as_chunks_mut::<4>();
-
-                for pixel in rows {
-                    pixel.copy_from_slice(&PAPER_BYTES);
-                }
-
-                Some((Arc::from(pixels), row as c_int))
+                (Some(buffer), stride)
             }
-            Format::Grayscale => None,
+            Format::Grayscale => (None, 0),
         };
 
-        let (first_scan, stride) = match &buffer {
-            Some((pixels, row)) => (pixels.as_ptr() as *mut std::ffi::c_void, *row),
-            None => (std::ptr::null_mut(), 0),
-        };
+        let first_scan = buffer
+            .as_mut()
+            .and_then(|buffer| buffer.writer())
+            .unwrap_or(std::ptr::null_mut());
 
         // SAFETY: `first_scan` is either null — Pdfium allocates, and nothing of ours is involved —
-        // or the first byte of `buffer`, which is `stride * height` bytes by construction and is kept
-        // alive by the `Arc` stored beside the handle. Pdfium's contract for an external buffer is
-        // that the caller keeps it valid until `FPDFBitmap_Destroy`, and it is: `Bitmap::drop`
-        // destroys the handle, and the `Arc` lives exactly as long as this struct. The buffer is
-        // `u8`, so no alignment is required of it.
+        // or the first byte of the buffer `Buffer::writing` allocated, which is `stride * height`
+        // bytes by construction and is kept alive by the `Box` stored beside the handle. Pdfium's
+        // contract for an external buffer is that the caller keeps it valid until
+        // `FPDFBitmap_Destroy`, and it is: `Bitmap::drop` destroys the handle, and the `Box` (or the
+        // `Arc` it became) lives exactly as long as this struct. The buffer is `u8`, so no alignment
+        // is required of it, and it is sole-owned until `Buffer::wrote` shares it — so the mutable
+        // pointer handed over here is the only way to the bytes while Pdfium has it.
         let handle =
             unsafe { (api.bitmap_create_ex)(width, height, format.code(), first_scan, stride) };
 
         (!handle.is_null()).then_some(Bitmap {
             handle,
             format,
-            buffer: buffer.map(|(pixels, _)| pixels),
+            buffer,
         })
     }
 
@@ -245,12 +309,15 @@ impl Bitmap {
     /// the whole image would be exactly the cost the external buffer exists to remove. One Pdfium
     /// allocated is filled through Pdfium, because this side cannot see inside it.
     ///
+    /// A buffer that is no longer Pdfium's to write (`Shared`, `Failed`) answers `false`: a finished
+    /// bitmap cannot be handed to a renderer by accident.
+    ///
     /// The colour is widened to Pdfium's `FPDF_DWORD` here, explicitly: the declaration takes a
     /// `unsigned long` because the header says so, and a `u32` that reached it without a widening
     /// would be the wrong width the day one is added.
     fn fill(&self) -> bool {
-        if self.buffer.is_some() {
-            return true;
+        if let Some(buffer) = &self.buffer {
+            return matches!(buffer, Buffer::Writing(_));
         }
 
         let Ok(api) = api() else {
@@ -273,6 +340,35 @@ impl Bitmap {
             }
     }
 
+    /// Closes the writing after a render finished, or gives the pixels up after one failed.
+    ///
+    /// Called once the Pdfium call that could still write through the buffer has returned — see
+    /// [`RenderJob::advance`] — which is what lets a finished page's pixels become `Shared` and a failed
+    /// one's be abandoned.
+    fn settled(&mut self, finished: bool) {
+        if let Some(buffer) = &mut self.buffer {
+            if finished {
+                buffer.wrote();
+            } else {
+                buffer.failed();
+            }
+        }
+    }
+
+    /// The format Pdfium reports for this bitmap, so that bytes which are not what this app asked for
+    /// are not read as if they were.
+    fn reported(&self) -> Format {
+        let Ok(api) = api() else {
+            return self.format;
+        };
+
+        match unsafe { (api.bitmap_format)(self.handle) } {
+            BITMAP_GRAY => Format::Grayscale,
+            BITMAP_BGRA => Format::Bgra,
+            _ => self.format,
+        }
+    }
+
     /// The rendered pixels: width, height, and rows of BGRA.
     ///
     /// For a colour bitmap this is a *share* of the buffer Pdfium drew into — no copy, and no second
@@ -292,15 +388,10 @@ impl Bitmap {
             return None;
         }
 
-        // The buffer this bitmap was made over, when it has one: its stride is the row written by
-        // `Bitmap::new`, so its bytes are already the shape the renderer wants and can be shared
-        // rather than read back out.
-        if let Some(pixels) = &self.buffer {
-            return Some((
-                width as u32,
-                height as u32,
-                Pixels::Shared(Arc::clone(pixels)),
-            ));
+        // A page rendered into this app's own buffer is handed on as the buffer itself, shared and not
+        // copied. Only once it is `Shared`, which is only after the render finished.
+        if let Some(pixels) = self.buffer.as_ref().and_then(Buffer::shared) {
+            return Some((width as u32, height as u32, Pixels::Shared(pixels)));
         }
 
         self.copied(width, height)
@@ -324,7 +415,7 @@ impl Bitmap {
 
         // How many bytes of a row are pixels rather than Pdfium's alignment padding. The stride may
         // be wider than a row, and handing GPUI the padding as pixels would shear the page.
-        let source_row = match self.format {
+        let source_row = match self.reported() {
             Format::Bgra => width.checked_mul(4)?,
             Format::Grayscale => width,
         };
@@ -358,7 +449,7 @@ impl Bitmap {
         for line in bytes.chunks_exact(stride) {
             let row = &line[..source_row];
 
-            match self.format {
+            match self.reported() {
                 Format::Bgra => pixels.extend_from_slice(row),
                 Format::Grayscale => {
                     for value in row {
@@ -380,7 +471,8 @@ impl Drop for Bitmap {
             //
             // The order is what makes the external buffer sound: Pdfium requires the caller's buffer
             // to stay valid until the bitmap is destroyed, and `drop` runs *before* the fields are
-            // dropped, so `buffer` is still held here and is released only afterwards.
+            // dropped, so `buffer` is still held here and is released only afterwards. Pdfium has not
+            // been given a pointer since `Bitmap::settled` ran, so nothing here can still be writing.
             unsafe { (api.bitmap_destroy)(self.handle) }
         }
     }
@@ -681,6 +773,9 @@ impl RenderJob {
 
             (CALL_CONTINUE, status)
         } else {
+            // The buffer is this app's own and is about to be written by C: `Bitmap::settled` is what
+            // shares the pixels back, and it runs after this call — the only one that could still be
+            // writing through the buffer — has returned.
             self.started = true;
             let status = unsafe {
                 (api.render_start)(
@@ -698,6 +793,10 @@ impl RenderJob {
 
             (CALL_START, status)
         };
+
+        // The render has returned: no pointer this app handed Pdfium can still be written through, so
+        // a finished page's pixels become the shared buffer and a failed one's are given up.
+        self.bitmap.settled(status == RENDER_DONE);
 
         match status {
             RENDER_DONE => {

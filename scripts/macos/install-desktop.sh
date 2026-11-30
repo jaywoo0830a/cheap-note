@@ -312,9 +312,23 @@ cp apps/macos/Launcher-Info.plist "$LAUNCHER_APP/Contents/Info.plist"
 run codesign --force --sign - "$LAUNCHER_APP"
 
 # Both bundles, so that the zip carries the pair and the checks below look at what is installed.
+#
+# Packed from a staging folder rather than as `ditto -c -k --sequesterRsrc "$APP" "$LAUNCHER_APP" "$BOTH_ZIP"`:
+# `ditto` does not take several sources with one archive destination — asked to, it stops without writing
+# anything — and one folder is also what a person wants to unpack, since the launcher looks for the app
+# beside itself and nowhere else (see its source).
+#
+# The staging folder's name is the one the archive unpacks into, so it is the name of the thing being carried
+# (`CheapNote-0.1.0-macos-arm64/`), and not a dot folder: what unpacks out of a zip is all somebody sees.
+PAIR_STAGE="dist/CheapNote-$VERSION-macos-$ARCH"
+rm -rf "$PAIR_STAGE"
+mkdir -p "$PAIR_STAGE"
+ditto "$APP" "$PAIR_STAGE/$(basename "$APP")"
+ditto "$LAUNCHER_APP" "$PAIR_STAGE/$(basename "$LAUNCHER_APP")"
 echo "— packing $BOTH_ZIP"
 rm -f "$BOTH_ZIP"
-ditto -c -k --sequesterRsrc "$APP" "$LAUNCHER_APP" "$BOTH_ZIP"
+ditto -c -k --sequesterRsrc --keepParent "$PAIR_STAGE" "$BOTH_ZIP"
+rm -rf "$PAIR_STAGE"
 
 echo "— done: $APP"
 du -sh "$APP" | cut -f1 | xargs -I{} echo "  {} on disk"
@@ -322,6 +336,9 @@ echo "  launch it with: open \"$APP\""
 echo "— done: $ZIP"
 du -sh "$ZIP" | cut -f1 | xargs -I{} echo "  {} to carry"
 echo "  check it with: ditto -x -k \"$ZIP\" /tmp/cheap-note-check && open \"/tmp/cheap-note-check/Cheap Note.app\""
+echo "— done: $BOTH_ZIP"
+du -sh "$BOTH_ZIP" | cut -f1 | xargs -I{} echo "  {} to carry, app and launcher"
+echo "  unpack it with: ditto -x -k \"$BOTH_ZIP\" /tmp/cheap-note-pair && open \"/tmp/cheap-note-pair/CheapNote-$VERSION-macos-$ARCH/Cheap Note 새 창.app\""
 
 # 5. The copies to open from the desktop — the app and the launcher beside it.
 #

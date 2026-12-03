@@ -288,13 +288,17 @@ pub struct Ruling {
     /// How many times the geometry has actually been built.
     ///
     /// Counted here rather than inferred by the caller: whether a request was served from the cache
-    /// is the one thing about this type that its caller cannot see, and it is exactly what the
-    /// frame's own measurements need to know.
+    /// is the one thing about this type that its caller cannot see, and a test that asks "was this a
+    /// build" is exactly what needs to know.
+    #[cfg(test)]
     rebuilds: u64,
 }
 
 impl Ruling {
     /// How many times the geometry has been built since the app started.
+    ///
+    /// Read by tests only: nothing in a frame needs it, and the count is kept only where it is asked.
+    #[cfg(test)]
     pub fn rebuilds(&self) -> u64 {
         self.rebuilds
     }
@@ -328,7 +332,10 @@ impl Ruling {
             // pan is added by whoever draws it, so moving the sheet never rebuilds this.
             self.rules = Arc::new(place(rules, at, (0.0, 0.0)));
             self.built_for = Some(key);
-            self.rebuilds += 1;
+            #[cfg(test)]
+            {
+                self.rebuilds += 1;
+            }
         }
 
         Arc::clone(&self.rules)

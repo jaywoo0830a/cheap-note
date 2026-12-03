@@ -1064,25 +1064,6 @@ impl Model {
             })
             .sum()
     }
-
-    /// How many of a set of places the model calls ink, out of how many were asked.
-    ///
-    /// A whole scenario in one number, which is what a test wants to assert on: `(1.0, 1.0)` is a stroke whose
-    /// readings are all inked.
-    pub fn inked_share(&self, places: impl IntoIterator<Item = (f32, f32)>) -> (usize, usize) {
-        let mut inked = 0;
-        let mut total = 0;
-
-        for (x, y) in places {
-            total += 1;
-
-            if self.is_ink(x, y) {
-                inked += 1;
-            }
-        }
-
-        (inked, total)
-    }
 }
 
 /// The boundary of a stroke's ink, from the model that was already worked out.

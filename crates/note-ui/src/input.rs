@@ -40,11 +40,6 @@ impl Point {
     pub const fn new(x: f32, y: f32) -> Self {
         Point { x, y }
     }
-
-    /// The pair, for an API that wants an array.
-    pub const fn as_array(self) -> [f32; 2] {
-        [self.x, self.y]
-    }
 }
 
 /// How the pen leans, in degrees per axis: `x` positive to the right, `y` positive toward the user.

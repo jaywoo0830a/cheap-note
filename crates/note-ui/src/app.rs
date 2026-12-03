@@ -2017,8 +2017,6 @@ impl NoteApp {
         };
 
         if page.is_none() {
-            let started = Instant::now();
-            let before = self.ruling.rebuilds();
             let rules = self.ruling.rules(
                 RulingSheet {
                     paper: paper_bounds,
@@ -2028,13 +2026,6 @@ impl NoteApp {
                 self.settings.page_color,
                 sheet.zoom,
             );
-
-            // A cache hit is not a build, and recording one as a build would hide the cost of the builds
-            // that do happen behind the many frames that do not.
-            if self.ruling.rebuilds() != before {
-                self.timings.ruling.record(started.elapsed());
-                self.timings.count_ruling();
-            }
 
             for rule in Ruling::rules_at(&rules, sheet.origin) {
                 self.canvas.rule(rule);
@@ -5623,8 +5614,6 @@ impl NoteApp {
 
         let page = self.pdf.render_page(request)?;
 
-        self.timings
-            .count_rasterised(self.pdf.rasterised() - before);
         if self.pdf.rasterised() != before {
             self.timings.pdf.record(started.elapsed());
         }

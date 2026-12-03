@@ -116,15 +116,6 @@ pub use note_format::ink::{
     alpha_of, detail_of, detail_zoom, editable, with_alpha, Bounds, InkPoint, Stroke, Tip,
 };
 
-/// The rest of the detail ladder: the pieces the tests measure the ink's geometry with, and the
-/// names this module's own documentation refers to.
-///
-/// Not called by the app's paths — a stroke is closed through [`Stroke::close`], and a page is
-/// rebuilt from [`detail_zoom`] — but a test that asks *what the outline is* has to be able to
-/// build one, and it is the same arithmetic the app is drawing.
-#[allow(unused_imports)]
-pub use note_format::ink::{densified, outline_of, ribbon_outline, steadied, steps_for, FACET};
-
 /// Where the pen is, in the sheet's own coordinates.
 ///
 /// Three coordinate systems meet here, and this is the one place they are brought together:
@@ -561,7 +552,7 @@ pub struct InkDocument {
     /// The detail the finished strokes' outlines were built for, if they have been built.
     ///
     /// A stroke's outline depends on the zoom it is drawn at — not its shape, but how finely the
-    /// curves in it are cut (see [`FACET`]) — and a page of ink is far too much to re-derive per
+    /// curves in it are cut (see [`note_format::ink::FACET`]) — and a page of ink is far too much to re-derive per
     /// frame. So it is rebuilt when the *detail* moves rather than when the zoom does: the zoom is
     /// rounded up to a rung first, and a frame whose zoom falls in the rung the page is already drawn
     /// for pays nothing at all. `None` until something has asked (see [`Self::set_zoom`]).
@@ -938,7 +929,7 @@ impl InkDocument {
 
     /// The detail rung the page's outlines are actually built for, as bits.
     ///
-    /// The pair [`Self::detail`] reports: what the strokes were detailed at, and what a frame has asked
+    /// The pair `detail` reports: what the strokes were detailed at, and what a frame has asked
     /// for. A renderer compares the first; the second is what the pump still owes.
     pub fn detailed_at(&self) -> Option<f32> {
         self.detailed_at
@@ -1076,8 +1067,8 @@ impl InkDocument {
     /// The pair is what tells "drawn at the rung the zoom wants" from "drawn at the rung it had while
     /// the pump is told what to build" — see [`Self::request_detail`].
     ///
-    /// Read by this module's tests, which is why the library build sees it as unused.
-    #[allow(dead_code)]
+    /// Read by this module's tests, which is why it is only built for them.
+    #[cfg(test)]
     pub fn detail(&self) -> (Option<f32>, Option<f32>) {
         (self.detailed_at, self.wanted_at)
     }
@@ -1088,7 +1079,7 @@ impl InkDocument {
     /// The detail a page is built for is [`detail_zoom`]'s, from the rung the zoom falls in.
     ///
     /// A stroke's outline depends on the zoom it is being drawn at: not its *shape*, which depends on
-    /// its points alone, but how finely the curves in it are cut (see [`FACET`]). A page of ink is far
+    /// its points alone, but how finely the curves in it are cut (see [`note_format::ink::FACET`]). A page of ink is far
     /// too much to re-derive per frame — and a zoom *is* per frame, while a pinch is on — so what is
     /// tracked is the detail rather than the zoom: it moves in rungs, and a gesture across the whole
     /// range asks for a handful of rebuilds.
@@ -1098,7 +1089,7 @@ impl InkDocument {
     /// --release -- --nocapture measures_the_rung_costs`), which is three and a half frames at 144 Hz:
     /// done here, in the frame that renders, it is a hitch every rung. Done after, the page keeps the
     /// rung it has until the pump can afford the new one, and the only thing that changes in between
-    /// is how finely a curve is cut — under a quarter of a pixel, by [`FACET`]'s arithmetic.
+    /// is how finely a curve is cut — under a quarter of a pixel, by [`note_format::ink::FACET`]'s arithmetic.
     ///
     /// What it does not touch is the ink. The points, the colours, and what the eraser hit-tests are
     /// exactly what was written; the outline and the bounds are derived from them.
@@ -2241,9 +2232,9 @@ impl Notes {
 
     /// The ink of a page the note is holding but not showing, for the tests that check what it kept.
     ///
-    /// Read by this module's tests, which is why the library build sees it as unused — the same reason
+    /// Read by this module's tests, which is why it is only built for them — the same reason
     /// [`InkDocument::detail`] is annotated the same way.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn held(&self, page: usize) -> Option<&InkDocument> {
         self.taken.get(&page)
     }

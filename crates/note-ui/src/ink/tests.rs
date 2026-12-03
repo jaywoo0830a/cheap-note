@@ -1,6 +1,7 @@
 use super::*;
 use crate::history::HISTORY_EDITS;
 use crate::input::{Phase, Point, Reading};
+use note_format::ink::{densified, outline_of, steadied, steps_for, FACET};
 use note_format::settings::{HighlighterWeight, PenWeight};
 
 /// A reading on a turned page is stored in the page's own coordinates, and reads back where it was

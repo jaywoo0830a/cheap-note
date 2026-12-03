@@ -624,8 +624,6 @@ pub struct Timings {
     /// can take a frame's time. Averaging them together is how the page render's number came to stand for
     /// work that was not being measured at all.
     pub pdf_slice: Meter,
-    /// Building the rule geometry for a sheet that changed.
-    pub ruling: Meter,
     /// The wait between the digitizer and this process acting on a reading.
     pub pen_latency: Meter,
     /// The gap between two wakes of the ink pump: how often the pen reported.
@@ -650,10 +648,6 @@ pub struct Timings {
     pub vertices: AtomicU64,
     /// Strokes the last frame skipped because they were outside the sheet.
     pub culled: AtomicU64,
-    /// Sheets' worth of rule geometry built over the session.
-    pub rulings_built: AtomicU64,
-    /// PDF pages rasterised over the session.
-    pub pages_rasterised: AtomicU64,
 }
 
 impl Timings {
@@ -665,16 +659,6 @@ impl Timings {
         self.painted.store(0, Ordering::Relaxed);
         self.vertices.store(0, Ordering::Relaxed);
         self.culled.store(0, Ordering::Relaxed);
-    }
-
-    /// Adds one to the count of sheets' rule geometry built.
-    pub fn count_ruling(&self) {
-        self.rulings_built.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Adds to the count of PDF pages rasterised.
-    pub fn count_rasterised(&self, pages: u64) {
-        self.pages_rasterised.fetch_add(pages, Ordering::Relaxed);
     }
 
     /// Adds what a frame asked the canvas to draw.

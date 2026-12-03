@@ -45,7 +45,10 @@ use objc2_foundation::{NSPoint, NSSize};
 /// The system pointer, invisible exactly while the pen has a mark of its own.
 pub struct SystemCursor {
     /// A cursor that draws nothing: what the arrow is replaced by.
-    transparent: Option<Retained<NSCursor>>,
+    ///
+    /// Not an `Option`: making it is a pair of allocations and no failure, so the `None` a caller would
+    /// have to handle is one that cannot happen.
+    transparent: Retained<NSCursor>,
     /// Whether the pointer is ours to give back.
     ///
     /// Shared with the cursor-update monitor, which runs while this is set and is the one place AppKit's
@@ -57,16 +60,18 @@ pub struct SystemCursor {
 
 impl SystemCursor {
     /// Installs the pointer, and the monitor that answers AppKit's cursor updates for it.
-    pub fn install() -> Option<Self> {
+    pub fn install() -> Self {
         let transparent = transparent();
         let hidden = Arc::new(AtomicBool::new(false));
+        // `None` is AppKit refusing a monitor, not a failure of this one: the pointer then falls back to
+        // the per-reading `set` in [`SystemPointer::follow`] alone (see `watch_cursor_updates`).
         let monitor = watch_cursor_updates(Arc::clone(&hidden), transparent.clone());
 
-        Some(SystemCursor {
+        SystemCursor {
             transparent,
             hidden,
             monitor,
-        })
+        }
     }
 }
 
@@ -74,14 +79,10 @@ impl SystemCursor {
 ///
 /// One pixel and not none: a cursor needs a size to be a cursor, and the strategy's whole point is that the
 /// arrow is replaced by something *valid* that draws nothing — not removed, which is what costs a frame.
-fn transparent() -> Option<Retained<NSCursor>> {
+fn transparent() -> Retained<NSCursor> {
     let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(1.0, 1.0));
 
-    Some(NSCursor::initWithImage_hotSpot(
-        NSCursor::alloc(),
-        &image,
-        NSPoint::ZERO,
-    ))
+    NSCursor::initWithImage_hotSpot(NSCursor::alloc(), &image, NSPoint::ZERO)
 }
 
 /// Answers AppKit's cursor updates with the transparent cursor while the pen has the pointer.
@@ -97,13 +98,11 @@ fn transparent() -> Option<Retained<NSCursor>> {
 /// alone.
 fn watch_cursor_updates(
     hidden: Arc<AtomicBool>,
-    transparent: Option<Retained<NSCursor>>,
+    transparent: Retained<NSCursor>,
 ) -> Option<Retained<AnyObject>> {
     let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
         if hidden.load(Ordering::Relaxed) {
-            if let Some(cursor) = &transparent {
-                cursor.set();
-            }
+            transparent.set();
 
             // Returning null from a local monitor is how an event is consumed: the cursor rect is not
             // applied for this update, so the arrow — or a button's pointing hand — cannot come back
@@ -124,9 +123,7 @@ fn watch_cursor_updates(
 impl SystemPointer for SystemCursor {
     fn follow(&mut self, pen_has_its_own_cursor: bool) {
         if pen_has_its_own_cursor {
-            if let Some(transparent) = &self.transparent {
-                transparent.set();
-            }
+            self.transparent.set();
 
             if !self.hidden.swap(true, Ordering::Relaxed)
                 && std::env::var_os("CHEAP_NOTE_TRACE").is_some()

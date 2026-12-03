@@ -76,6 +76,3 @@ objc2-metal = { version = "0.3", features = [
     "MTLTypes",
 ] }
 objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSProcessInfo", "NSString"] }
-foreign-types-shared = "0.3"
-# The canvas itself: geometry on the GPU, drawn by `metal.rs`.
-core-graphics = { version = "0.25", features = ["highsierra"] }

@@ -825,8 +825,6 @@ name = "cheap-note-macos"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
- "core-graphics 0.25.0",
- "foreign-types-shared",
  "gpui-kit",
  "libc",
  "note-format",

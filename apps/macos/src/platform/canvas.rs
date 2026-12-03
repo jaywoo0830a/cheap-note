@@ -3,12 +3,12 @@
 //! Everything about how the pixels are made lives in [`crate::platform::metal`]; this is the part that
 //! belongs to a window — the subview, its size, and the frame's description of what to draw.
 
-use core_graphics::base::CGFloat;
 use note_ui::ink_layer::Canvas;
 use note_ui::platform::InkSurface;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWindowOrderingMode};
+use objc2_core_foundation::CGFloat;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::Arc;
 

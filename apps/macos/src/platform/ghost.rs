@@ -36,23 +36,29 @@ struct State {
 }
 
 /// The pen's mark on the screen, as the canvas needs it.
+///
+/// `Send` is left to the compiler rather than asserted: the only field is a `Mutex`, so it follows from
+/// `State` being `Send`, and a field that is not would stop the build instead of being asserted over.
 pub struct Ghost {
     state: Mutex<State>,
 }
 
-// SAFETY: every method is called on the main thread — `offer` from the pen's tap inside AppKit's own event
-// delivery, `set_screen` and `mark` from the view's frame — and the state is a plain `Mutex`.
-unsafe impl Send for Ghost {}
-
-impl Ghost {
-    /// Makes the pen's state. Nothing to install, now that the mark is the canvas's.
-    pub fn install() -> Option<Self> {
-        Some(Ghost {
+impl Default for Ghost {
+    /// The state before any reading has arrived: no pen, and a screen nobody has described.
+    fn default() -> Self {
+        Ghost {
             state: Mutex::new(State {
                 cursor: None,
                 screen: Screen::default(),
             }),
-        })
+        }
+    }
+}
+
+impl Ghost {
+    /// Makes the pen's state. Nothing to install, now that the mark is the canvas's.
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// The mark to draw, or `None` when there is nothing to show.
@@ -73,16 +79,12 @@ impl Ghost {
         // bar, or over either pill at the foot of the window, the system pointer is the cursor and the
         // ghost is not drawn. Beside a pill is desk — the row is full-width and the pills do not fill it
         // — so the box each pill reported is what decides, not a line across the window. This is the same
-        // answer the ink gives for the nib (see `note_ui::app`, `Controls::ui_at`).
+        // answer the ink gives for the nib (see `note_ui::app`, `Controls::ui_at`), and the same question
+        // the frame asks of the same boxes (`ControlRects::held`).
         let scale = note_ui::paint::finite_or_one(screen.scale);
         let at = cursor.position();
-        let (x, y) = (at[0], at[1]);
 
-        let inside = |box_: Option<note_ui::platform::ControlRect>| {
-            box_.is_some_and(|box_| box_.contains((x * scale, y * scale)))
-        };
-
-        if inside(screen.controls.toolbar) || screen.controls.pills.iter().copied().any(inside) {
+        if screen.controls.held((at[0] * scale, at[1] * scale)) {
             return None;
         }
 

@@ -35,7 +35,7 @@ impl PenService {
     /// Must be called on the thread that owns the window: the monitor's block is AppKit's to call, on
     /// that thread, and it converts coordinates with the window's view. A capture that cannot attach is
     /// not an error: the app keeps running and says why the pen is silent.
-    pub fn attach<W: HasWindowHandle>(window: &W, ghost: Option<Arc<Ghost>>) -> Self {
+    pub fn attach<W: HasWindowHandle>(window: &W, ghost: Arc<Ghost>) -> Self {
         let inbox = Arc::new(PenInbox::default());
         let capabilities = Arc::new(AtomicU64::new(0));
 
@@ -52,9 +52,7 @@ impl PenService {
 
             // The ghost goes first, and from the same reading: it follows the pen rather than the frame, so
             // the disc and the stroke it belongs to are never a frame apart.
-            if let Some(ghost) = &ghost {
-                note_ui::platform::GhostFeed::offer(&**ghost, std::slice::from_ref(&reading));
-            }
+            note_ui::platform::GhostFeed::offer(&*ghost, std::slice::from_ref(&reading));
 
             tapped.push(&[reading]);
         });

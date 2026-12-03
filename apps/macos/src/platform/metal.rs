@@ -256,6 +256,9 @@ pub struct Surface {
     /// is *this* one's, which is what a test can hold a figure about. Counted where `refresh_ink` decides a
     /// rebuild — a reuse, an append and a build the surface did before the test started are not counted —
     /// so "the page was built exactly twice" is a fact about the sequence rather than about a return value.
+    ///
+    /// Only read by tests (`builds()`), so it is only kept and only paid for there.
+    #[cfg(test)]
     builds: u64,
     /// The open stroke's buffers, one per frame in flight.
     open_buffers: [Option<Retained<ProtocolObject<dyn MTLBuffer>>>; 3],
@@ -390,6 +393,7 @@ impl Surface {
             stage_uploaded: std::time::Duration::ZERO,
             uploaded_bytes: 0,
             upload_count: 0,
+            #[cfg(test)]
             builds: 0,
             stage_refresh: std::time::Duration::ZERO,
             open_buffers: [None, None, None],
@@ -638,7 +642,10 @@ impl Surface {
         if std::env::var_os("CHEAP_NOTE_TRACE").is_some() {
             report::trace(reason);
         }
-        self.builds += 1;
+        #[cfg(test)]
+        {
+            self.builds += 1;
+        }
         // Counted whether or not the trace is on: the status line reads this the same way, and "how many times
         // did this page rebuild" is not a fact that should need an environment variable to exist. The *print*
         // is what the variable turns on, not the count.
@@ -1289,6 +1296,7 @@ impl Surface {
             stage_uploaded: std::time::Duration::ZERO,
             uploaded_bytes: 0,
             upload_count: 0,
+            #[cfg(test)]
             builds: 0,
             stage_refresh: std::time::Duration::ZERO,
             open_buffers: [None, None, None],

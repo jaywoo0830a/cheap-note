@@ -16,7 +16,7 @@ use gpui_kit::{
     div, rgba, App, Context, Div, IntoElement, Refineable as _, Render, Stateful, StyleRefinement,
     Styled as _, Window, WindowBackgroundAppearance,
 };
-use note_ui::platform::{GhostFeed, Installer, Platform};
+use note_ui::platform::{GhostFeed, Installer, Platform, SystemPointer};
 
 use crate::platform::canvas::InkCanvas;
 use crate::platform::ghost::Ghost;
@@ -70,14 +70,14 @@ fn install(window: &mut Window) -> Platform {
     window.set_background_appearance(WindowBackgroundAppearance::Transparent);
 
     // The pen's mark first: the pen's tap is handed it, and the tap has to exist when the capture starts.
-    let ghost = Arc::new(Ghost::install().expect("the pen's state"));
+    let ghost = Arc::new(Ghost::new());
 
     // The capture must be attached on the thread that owns the window, which is this one: the monitor's
     // block is AppKit's to call, on that thread, and it converts coordinates with the window's view.
-    let pen = PenService::attach(window, Some(Arc::clone(&ghost)));
+    let pen = PenService::attach(window, Arc::clone(&ghost));
 
     // After the capture, so the pointer has the last word on a window that is activated or entered.
-    let pointer = SystemCursor::install().map(|cursor| Box::new(cursor) as Box<_>);
+    let pointer = Some(Box::new(SystemCursor::install()) as Box<dyn SystemPointer>);
 
     // The canvas, which is the platform's own renderer here rather than the frame's. The app cannot run
     // without one: the frame leaves the desk to it (see `NoteApp::render`).

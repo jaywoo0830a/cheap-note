@@ -1496,7 +1496,7 @@ impl NoteApp {
             PenWeight::ALL
                 .iter()
                 .map(|weight| weight.describe(settings.no_pressure_width))
-                .collect(),
+                .collect::<Vec<String>>(),
             PenWeight::ALL
                 .iter()
                 .position(|weight| *weight == settings.pen_weight),

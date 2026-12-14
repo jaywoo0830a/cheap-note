@@ -145,7 +145,7 @@ fn a_frame_cap_is_named_by_its_own_label() {
 /// A weight is named by its own multiplier, and by nothing else.
 ///
 /// The note stores a *number* for the pen — a multiplier, meaningful whatever the nib is — so this is
-/// the row's round trip. A row that is not one of the five is not the nearest pen: it is a row this
+/// the row's round trip. A row that is not one of the six is not the nearest pen: it is a row this
 /// build does not understand, and answering with a guess is how a note comes back written in a pen
 /// nobody chose.
 #[test]
@@ -186,6 +186,32 @@ fn the_pens_are_ordered_by_how_heavy_they_are() {
     assert!(
         heaviest / lightest >= 4.0,
         "the range is only {lightest}..{heaviest}"
+    );
+}
+
+/// The thinnest pen is a hairline: under a third of a millimetre on the shipped nib, and the thinnest there is.
+///
+/// The needle exists for the line a pencil cannot make — a note squeezed between a sheet's own rules, or a
+/// correction in a margin. Pinned in millimetres rather than as a scale, because the millimetre is what the
+/// chooser shows and what the pen is chosen by.
+#[test]
+fn the_thinnest_pen_is_a_hairline() {
+    let nib = Settings::default().no_pressure_width;
+
+    assert_eq!(PenWeight::ALL[0], PenWeight::Needle);
+    assert!(
+        PenWeight::Needle.scale() < PenWeight::Fine.scale(),
+        "the needle is thinner than the fine pen"
+    );
+
+    let thinnest = PenWeight::ALL
+        .iter()
+        .map(|weight| weight.millimetres(nib))
+        .fold(f32::INFINITY, f32::min);
+
+    assert!(
+        thinnest < 0.3,
+        "the thinnest pen is {thinnest} mm, which is a fine pen and not a needle"
     );
 }
 
@@ -569,29 +595,31 @@ fn the_lightest_touch_still_leaves_a_mark() {
     assert!(graze < 1.0, "a graze should be fainter than a press");
 }
 
-/// The fine pen is the pencil: its ink is the colour chosen, laid down at less than full strength.
+/// The needle and the fine pen are the pencil: their ink is the colour chosen, laid down at less than full strength.
 ///
 /// Every other pen is opaque, and the *number* it is stored as keeps no top byte — which is what
 /// [`alpha_of`] reads as fully opaque, and what every stroke written before this existed is. Soft ink is a
 /// ceiling on top of this rather than a replacement for it, so a weight's own alpha is still the most the line can
 /// reach.
 #[test]
-fn the_fine_pen_is_the_pencil_and_the_rest_are_opaque() {
-    assert!(
-        PenWeight::Fine.alpha() < 1.0,
-        "the fine pen should read as graphite, not ink"
-    );
+fn the_fine_pens_are_the_pencil_and_the_rest_are_opaque() {
+    for pencil in [PenWeight::Needle, PenWeight::Fine] {
+        assert!(
+            pencil.alpha() < 1.0,
+            "{pencil:?} should read as graphite, not ink"
+        );
 
-    // Lighter than a pen, and still dark enough to write a margin note in — a hair over four fifths of the
-    // colour reaching the page leaves a soft grey rather than a ghost.
-    assert!(
-        PenWeight::Fine.alpha() >= 0.75,
-        "a fine pen at {} is too pale to read",
-        PenWeight::Fine.alpha()
-    );
+        // Lighter than a pen, and still dark enough to write a margin note in — a hair over four fifths of the
+        // colour reaching the page leaves a soft grey rather than a ghost.
+        assert!(
+            pencil.alpha() >= 0.75,
+            "{pencil:?} at {} is too pale to read",
+            pencil.alpha()
+        );
+    }
 
     for weight in PenWeight::ALL {
-        if weight == PenWeight::Fine {
+        if matches!(weight, PenWeight::Needle | PenWeight::Fine) {
             continue;
         }
 

@@ -35,7 +35,7 @@
 //! | `min_width`, `max_width`, `no_pressure_width` | numbers: logical pixels |
 //! | `erase_radius` | a number: logical pixels |
 //! | `ink_color`, `highlighter_color`, `page_color` | whole numbers, `0xRRGGBB` |
-//! | `pen_weight` | a name: `Fine`, `Light`, `Normal`, `Bold`, `Heavy` |
+//! | `pen_weight` | a number: the multiplier on the nib's line (`0.3` … `2.25`) |
 //! | `highlighter_weight` | a number: the multiplier on the marker's tip (`0.5` … `2.0`) |
 //! | `canvas_size` | a name: `A4`, `A5`, `Letter`, `Legal`, `Square`, `Wide` |
 //! | `canvas_style` | a name: `Plain`, `Ruled`, `Grid`, `Dots` |
@@ -86,6 +86,7 @@ use crate::paper::{CanvasSize, CanvasStyle, FrameCap, MemoryMode};
 ///
 /// | Weight | Lightest press | Heaviest press | No pressure sensor |
 /// |---|---|---|---|
+/// | `Needle` | 0.3 px | 1.1 px  | 0.6 px |
 /// | `Fine`   | 0.5 px | 2.3 px  | 1.0 px |
 /// | `Light`  | 0.8 px | 3.4 px  | 1.5 px |
 /// | `Normal` | 1.0 px | 4.5 px  | 2.0 px |
@@ -98,6 +99,12 @@ use crate::paper::{CanvasSize, CanvasStyle, FrameCap, MemoryMode};
 /// its colour (see [`crate::ink`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PenWeight {
+    /// The thinnest pen: a hairline, for ruled paper's own grid and the finest of margin notes.
+    ///
+    /// Thinner than [`PenWeight::Fine`], which is the pencil: a *needle* rather than a pencil. It is the same
+    /// graphite (`Self::alpha`) at half the width, so a note that needs a line under a third of a millimetre
+    /// has one, and a margin note squeezed between a sheet's rules still leaves the rules readable.
+    Needle,
     /// A fine pen: margin notes and small writing.
     Fine,
     /// A little lighter than the shipped pen.
@@ -112,7 +119,8 @@ pub enum PenWeight {
 
 impl PenWeight {
     /// Every weight the bar offers, in the order it offers them.
-    pub const ALL: [PenWeight; 5] = [
+    pub const ALL: [PenWeight; 6] = [
+        PenWeight::Needle,
         PenWeight::Fine,
         PenWeight::Light,
         PenWeight::Normal,
@@ -141,6 +149,7 @@ impl PenWeight {
     /// settings of one pen; they are two different tools, and the range has to reach both.
     pub fn scale(self) -> f32 {
         match self {
+            PenWeight::Needle => 0.3,
             PenWeight::Fine => 0.5,
             PenWeight::Light => 0.75,
             PenWeight::Normal => 1.0,
@@ -155,7 +164,7 @@ impl PenWeight {
     /// top byte, and a line written years ago must not go pale because a weight learned about alpha after it was
     /// drawn.
     ///
-    /// [`PenWeight::Fine`] is the exception, and it is the pencil. A fine nib pressed lightly lays *graphite*
+    /// [`PenWeight::Needle`] and [`PenWeight::Fine`] are the exceptions, and they are the pencil. A fine nib pressed lightly lays *graphite*
     /// rather than ink: the paper's tooth shows through it, so the stroke is the same colour as a pen's but not
     /// all of it reaches the page. At `0.82` a fine line over white paper reads as a soft grey while still being
     /// unmistakably the colour the reader chose — dark enough to write a margin note in, and visibly lighter than
@@ -168,7 +177,7 @@ impl PenWeight {
     /// existing.
     pub fn alpha(self) -> f32 {
         match self {
-            PenWeight::Fine => 0.82,
+            PenWeight::Needle | PenWeight::Fine => 0.82,
             PenWeight::Light | PenWeight::Normal | PenWeight::Bold | PenWeight::Heavy => 1.0,
         }
     }
@@ -188,14 +197,14 @@ impl PenWeight {
 
     /// The label a chooser shows: how thick this pen is, in millimetres — a number and its unit, and no name.
     ///
-    /// A name is what the *setting* is called, and nobody choosing a pen is choosing a word: five boxes reading "Fine,
-    /// Light, Normal, Bold, Heavy" say nothing about what they will draw, while five numbers say exactly the one thing
-    /// that matters. It also settles where each pen's own width sits, which is the question a person with a 0.5 mm
-    /// nib is actually asking.
+    /// A name is what the *setting* is called, and nobody choosing a pen is choosing a word: six boxes reading "Needle,
+    /// Fine, Light, Normal, Bold, Heavy" say nothing about what they will draw, while six numbers say exactly the one
+    /// thing that matters. It also settles where each pen's own width sits, which is the question a person with a
+    /// 0.5 mm nib is actually asking.
     ///
-    /// Two decimals, because the thin end of the range is where a difference is worth being able to see: a fine pen is
-    /// 0.29 mm and the next one up is 0.44, and one decimal would print those as 0.3 and 0.4 — a 50% difference
-    /// rounded away.
+    /// Two decimals, because the thin end of the range is where a difference is worth being able to see: the needle is
+    /// 0.18 mm and the fine pen above it is 0.29, and one decimal would print those as 0.2 and 0.3 — the same
+    /// rounding a fine pen and the light one already share, on the pens where the difference is thinnest.
     pub fn describe(self, no_pressure_width: f32) -> String {
         format!("{:.2} mm", self.millimetres(no_pressure_width))
     }
@@ -343,7 +352,7 @@ impl HighlighterWeight {
 
 /// How far a row's multiplier may sit from a weight's own and still be that weight.
 ///
-/// The values are exact in binary (0.5, 0.75, 1, 1.5, 2.25) so the tolerance is not doing arithmetic's work — it is
+/// The values are exact in binary (0.3, 0.5, 0.75, 1, 1.5, 2.25) so the tolerance is not doing arithmetic's work — it is
 /// there so that a row written by hand, or by a build that printed fewer digits, still reads as the pen it named.
 const SCALE_TOLERANCE: f32 = 0.005;
 
@@ -943,11 +952,12 @@ mod tests {
             Some(PenWeight::Normal)
         );
 
-        // A number between two pens names neither of them rather than the nearer one.
+        // A number between two pens names neither of them rather than the nearer one: half-way between the light
+        // pen and the normal one is 1.75 px, which is 0.51 mm.
         assert_eq!(
-            PenWeight::from_label("0.36 mm", width),
+            PenWeight::from_label("0.51 mm", width),
             None,
-            "half-way between the fine pen and the light one is not either of them"
+            "half-way between the light pen and the normal one is not either of them"
         );
 
         assert_eq!(PenWeight::from_label("Marker", width), None);
@@ -970,10 +980,14 @@ mod tests {
             PenWeight::from_label(&PenWeight::Normal.describe(finer), finer),
             Some(PenWeight::Normal)
         );
+        // And a thin pen on a narrow nib is a thicker one on a wide one: a nib five times as wide draws the
+        // needle at exactly the fine pen's own line (0.3 × 5 = 1.5 px, and 0.5 × 3), so the fine pen's label names
+        // the needle there.
+        let hairline = PenWeight::Fine.describe(width);
         assert_eq!(
-            PenWeight::from_label(&PenWeight::Normal.describe(finer), width),
-            Some(PenWeight::Fine),
-            "and on a note with the wider nib, that thickness is the fine pen"
+            PenWeight::from_label(&hairline, width * 5.0 / 3.0),
+            Some(PenWeight::Needle),
+            "on a note whose nib is five thirds as wide, that thickness is the needle"
         );
     }
 
@@ -996,8 +1010,9 @@ mod tests {
             );
         }
 
-        // Between two weights is not either of them: the gap is a quarter, and the tolerance is a two-hundredth.
-        assert_eq!(PenWeight::from_scale("0.62"), None);
+        // Between two weights is not either of them: the narrowest gap is a fifth (needle to fine), and the
+        // tolerance is a two-hundredth.
+        assert_eq!(PenWeight::from_scale("0.4"), None);
     }
 
     /// The zoom lock holds off the gestures, and a fresh note is unlocked.

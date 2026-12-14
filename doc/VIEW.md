@@ -113,7 +113,7 @@ Three details in it are load-bearing:
   `cx.listener` takes a mutable borrow of the context and one long builder chain would hold them all at
   once.
 
-**Why the second row is boxes and swatches rather than buttons.** Six sizes, four rulings and five pens
+**Why the second row is boxes and swatches rather than buttons.** Six sizes, four rulings and six pens
 as buttons was more than a narrow window holds, and the one that was current had to be found among its
 neighbours rather than read off the control — so size, ruling and pen are *choosers*, each a single box
 showing what is in use with the alternatives in a list under it, while the twelve colours stay a row of
@@ -124,15 +124,17 @@ guess which of the two runs of squares is the paper and which the ink. The pen's
 ink's colour because the two are one answer — the colour is *which* pen, the weight is *how heavy* it
 is — and its caption is a property (`Gray`) rather than a thing (`Pen`), since `Ink` already captions
 the colours. **The weight is spelled out in millimetres, and in nothing else**: each box in the list reads
-`0.58 mm`, because a name is a label and a thickness is what a reader is actually choosing between — five
-boxes reading Fine, Light, Normal, Bold, Heavy say nothing about what they will draw. The number is measured on the
+`0.58 mm`, because a name is a label and a thickness is what a reader is actually choosing between — six
+boxes reading Needle, Fine, Light, Normal, Bold, Heavy say nothing about what they will draw. The number is measured on the
 paper (`settings::PenWeight::millimetres`), on the app's own millimetre — the scale every canvas size is drawn at — and
 it is
 the line a pen lays *without* pressure, which is the nib's own thickness: a pen that reports pressure draws thinner and
 thicker either side of it. The note stores the pen as the *multiplier* rather than as that number
 (`settings::PenWeight::scale`, which is what `pen_weight` holds), because a thickness belongs to a nib and a
-multiplier does not: the same "0.29 mm" is the fine pen on one note and the light one on a note whose plain
-nib is wider, and a row that held a measurement would mean a different pen on each.
+multiplier does not: the same "0.29 mm" is the fine pen on one note and the needle on a note whose plain
+nib is wider, and a row that held a measurement would mean a different pen on each. The needle is the
+thinnest of the six (`PenWeight::Needle`, `0.3` of the nib): 0.18 mm on the shipped sheet, for a line a
+pencil cannot make — a margin note squeezed between a sheet's rules.
 
 A chooser's width is set on the **row**, not on the select: a `Select` fills its parent by design (it is
 a form field, and a form field is as wide as the field it is on), so in a row it would take the whole
@@ -669,7 +671,7 @@ under it would be an underline rather than a highlight.
 the *stroke* rather than from the tool in hand, because the tool may have been changed since the stroke was
 begun. Three things say it is a band: its ink is translucent, its width is one of the marker's tips, and that
 width has not moved since the first point. The second is what tells a band from the pencil, which is
-translucent too (`PenWeight::Fine`).
+translucent too (`PenWeight::Fine`, and the needle above it).
 
 **The band is freehand, always.** It follows the nib exactly as a line does, over a document's text as much as over
 a blank sheet: what the hand draws is what is laid down, with no snapping to characters and no line-by-line

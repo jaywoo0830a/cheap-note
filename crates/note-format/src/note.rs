@@ -1329,12 +1329,13 @@ pub enum Report {
 /// not left beside a log with the last session in it. That job is sent by [`Jobs`] — the field holding
 /// the queue — rather than by a `Drop` on this struct: a field is dropped *after* the struct's own
 /// `Drop::drop` returns, so the ordering is kept by the type that owns the sender instead of by the
-/// order these two fields happen to be declared in. A `Drop` here that sent the checkpoint as well
+/// order the fields happen to be declared in. A `Drop` here that sent the checkpoint as well
 /// would send it twice, and the second one would arrive after the queue had closed.
 #[derive(Debug)]
 pub struct NoteWriter {
     /// The queue the UI thread puts work on, and the checkpoint that closes it.
     jobs: Jobs,
+    worker: std::thread::JoinHandle<()>,
     /// What the writer has to report, drained by the app on its frame tick.
     reports: Receiver<Report>,
 }
@@ -1380,7 +1381,7 @@ impl NoteWriter {
         let (jobs, queue) = mpsc::channel::<Job>();
         let (reporter, reports) = mpsc::channel::<Report>();
 
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name(String::from("cheap-note-writer"))
             .spawn(move || {
                 // The queue is the lifetime: when the app drops the writer, the loop ends and the
@@ -1397,8 +1398,24 @@ impl NoteWriter {
 
         Ok(NoteWriter {
             jobs: Jobs { sender: jobs },
+            worker,
             reports,
         })
+    }
+
+    /// Finish queued writes and the final checkpoint before releasing the note directory.
+    /// Reports the first undrained failure. Ordinary UI drops still detach without waiting.
+    pub fn finish(self) -> Result<()> {
+        drop(self.jobs);
+        self.worker
+            .join()
+            .map_err(|_| Error::Note("the note writer panicked".into()))?;
+        for report in self.reports {
+            if let Report::Failed(message) = report {
+                return Err(Error::Note(message));
+            }
+        }
+        Ok(())
     }
 
     /// Adds ink to a page, and tells the note what its history did. Nothing waits for it.

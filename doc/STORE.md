@@ -173,7 +173,9 @@ rather than read as one of its own.
 `ord` counts a page's edits and never restarts, and the pair of columns on `pages` is the **cursor**:
 `history_at` is the ordinal of the last applied edit, `history_count` is how many strokes the page had
 when that edit was made. The rows at or below the cursor are the page as it stands; the rows above it
-are the redo branch. So:
+are the redo branch. A cursor of zero means every stored edit is available for redo.
+On reopen, load the nearest edits above the cursor first. The lowest of those ordinals must
+be the next redo, even when only part of the branch fits in memory.
 
 * **Undo** moves the cursor back one and reverts that edit; **redo** moves it forward and applies one.
   Rows are never rewritten to do it — the cursor *is* the state.
@@ -270,13 +272,14 @@ whichever comes first — laid out as three separate arrays rather than as a lis
   width array: | w0 (4 bytes) | Δw1 Δw2 ... |
 ```
 
-Everything except the four-byte starting values is a variable-length integer, and everything is a
-*delta*: the difference from the previous point. Both choices matter because of what a pen actually
-produces. A resampled path steps a pixel or two at a time, so a delta is a small number, and a small
-number is one or two bytes as a varint where an `f32` is always four; and the values are fixed point
-at **1/64 of a pixel** (`chunk::QUANTUM`), which is finer than any digitizer reports and finer than one
-pixel at 400% zoom. The result is about **2 bytes for `x`, 2 for `y`, 1 for `width`** — four to five
-bytes per point, where JSON spent forty-seven.
+Counts and palette colours are unsigned varints. Each stroke references its colour with
+one byte. Before allocating the points, the reader checks that the per-stroke counts add
+up to the declared total.
+
+For each axis, the first sample of a nonempty stroke is a little-endian signed 32-bit
+integer. Subsequent samples store the difference from the previous sample as a zigzag
+varint. Coordinates and widths use **1/64 of a pixel** (`chunk::QUANTUM`). Small steps
+between samples typically take one or two bytes per axis.
 
 Fixed point is also a *lattice*: decode gives back exactly the values that were written, so a note that
 is read and written again produces byte-identical chunks and cannot drift a little further from the

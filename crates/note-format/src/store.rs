@@ -442,7 +442,7 @@ impl NoteStore {
         let now = now_millis();
 
         if !strokes.is_empty() {
-            let mut seq = next_dirty_seq(&tx, id)?;
+            let first = next_dirty_seq(&tx, id)?;
 
             {
                 let mut insert = tx
@@ -451,10 +451,10 @@ impl NoteStore {
                     )
                     .map_err(sql)?;
 
-                for stroke in strokes {
+                for (index, stroke) in strokes.iter().enumerate() {
+                    let seq = sequence_at(first, index)?;
                     let blob = sealed_dirty(stroke)?;
                     insert.execute(params![id, seq, blob, now]).map_err(sql)?;
-                    seq += 1;
                 }
             }
 
@@ -807,6 +807,12 @@ fn sqlite_count(n: usize) -> Result<i64> {
     i64::try_from(n).map_err(|_| Variant::Misfiled.said("count exceeds SQLite's integer range"))
 }
 
+fn sequence_at(first: i64, index: usize) -> Result<i64> {
+    first
+        .checked_add(sqlite_count(index)?)
+        .ok_or_else(|| Variant::Misfiled.said("ink sequence exceeds SQLite's integer range"))
+}
+
 fn shifted_ordinal(at: u64) -> Result<i64> {
     i64::try_from(at)
         .ok()
@@ -887,7 +893,7 @@ enum StoredInk {
     Chunk {
         strokes: usize,
         codec: u32,
-        raw_len: usize,
+        raw_len: u32,
         crc32: u32,
         data: Vec<u8>,
     },
@@ -918,7 +924,13 @@ impl StoredInk {
                 codec,
                 strokes,
                 crc32,
-            } => chunk::decode(data, *raw_len, Codec::from_id(*codec)?, *strokes, *crc32),
+            } => chunk::decode(
+                data,
+                *raw_len as usize,
+                Codec::from_id(*codec)?,
+                *strokes,
+                *crc32,
+            ),
         }
     }
 }
@@ -1680,9 +1692,7 @@ fn write_chunks(
         insert
             .execute(params![
                 id,
-                seq_start
-                    .checked_add(sqlite_count(index)?)
-                    .ok_or_else(|| Variant::Misfiled.said("chunk sequence overflow"))?,
+                sequence_at(seq_start, index)?,
                 start + range.start,
                 slice.len(),
                 encoded.codec.id(),

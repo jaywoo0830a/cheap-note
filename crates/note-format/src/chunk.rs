@@ -47,7 +47,7 @@
 //! second pass lands on the same lattice points and produces the identical bytes. That test is what
 //! makes the quantisation safe to rely on — it cannot drift on every save.
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::ops::Range;
 
 use crate::error::{Error, Result, Variant};
@@ -74,6 +74,7 @@ pub const CHUNK_MAX_STROKES: usize = 512;
 
 /// The most distinct colours one chunk can describe.
 const MAX_COLORS: usize = u8::MAX as usize;
+
 /// The compressor a chunk was written with.
 ///
 /// Recorded per chunk in the store's `codec` column, because the right one is a property of the ink
@@ -138,17 +139,14 @@ pub struct Encoded {
 ///
 /// An empty slice is refused rather than encoded: `chunks.data` never holds a blob with nothing in
 /// it, and a chunk that decodes to no strokes is indistinguishable from a damaged one.
-pub fn encode<T: std::borrow::Borrow<Stroke>>(strokes: &[T]) -> Result<Encoded> {
+pub fn encode<T: Borrow<Stroke>>(strokes: &[T]) -> Result<Encoded> {
     if strokes.is_empty() {
         return Err(Error::Note(String::from(
             "a chunk of no strokes is not written",
         )));
     }
 
-    // One pass over the slice, as references: a page's ink is `Arc<Stroke>` while a page being written out is
-    // `Stroke`, and both are encoded by the same walk rather than by copying the ink into the other shape.
-    let strokes: Vec<&Stroke> = strokes.iter().map(std::borrow::Borrow::borrow).collect();
-    let raw = arrays(&strokes)?;
+    let raw = arrays(strokes)?;
     let len = u32::try_from(raw.len())
         .map_err(|_| Variant::Misfiled.said("this chunk exceeds the format's 32-bit length"))?;
 
@@ -307,11 +305,17 @@ fn estimated_raw(stroke: &Stroke) -> usize {
     let tables = 3 * std::mem::size_of::<i32>() + 2;
     tables + points * 3 * 2
 }
+
 /// The lines of one page, split into the three arrays and the tables that describe them.
-fn arrays(strokes: &[&Stroke]) -> Result<Vec<u8>> {
-    let points: usize = strokes.iter().map(|stroke| stroke.points.len()).sum();
+fn arrays(strokes: &[impl Borrow<Stroke>]) -> Result<Vec<u8>> {
+    // Iterate over borrowed strokes without building a temporary vector of references.
+    let ink = || strokes.iter().map(Borrow::borrow);
+    let mut points = 0usize;
+    let mut capacity = 64usize;
     let mut colors: Vec<u32> = Vec::new();
-    for stroke in strokes {
+    for stroke in ink() {
+        points += stroke.points.len();
+        capacity += estimated_raw(stroke);
         if !colors.contains(&stroke.color) {
             if colors.len() == MAX_COLORS {
                 return Err(Variant::Misfiled
@@ -321,7 +325,7 @@ fn arrays(strokes: &[&Stroke]) -> Result<Vec<u8>> {
         }
     }
 
-    let mut out = Vec::with_capacity(estimated_raw_of(strokes));
+    let mut out = Vec::with_capacity(capacity);
     put_varint(&mut out, points as u64);
     put_varint(&mut out, strokes.len() as u64);
 
@@ -330,7 +334,7 @@ fn arrays(strokes: &[&Stroke]) -> Result<Vec<u8>> {
         put_varint(&mut out, u64::from(*color));
     }
 
-    for stroke in strokes {
+    for stroke in ink() {
         let index = colors
             .iter()
             .position(|&color| color == stroke.color)
@@ -339,8 +343,8 @@ fn arrays(strokes: &[&Stroke]) -> Result<Vec<u8>> {
         put_varint(&mut out, stroke.points.len() as u64);
     }
 
-    for axis in 0..3 {
-        for stroke in strokes {
+    for axis in Axis::ORDER {
+        for stroke in ink() {
             put_stream(&mut out, stroke, axis);
         }
     }
@@ -349,18 +353,16 @@ fn arrays(strokes: &[&Stroke]) -> Result<Vec<u8>> {
 }
 
 /// One stroke's values of one axis: the first as an exact integer, the rest as deltas from it.
-fn put_stream(out: &mut Vec<u8>, stroke: &Stroke, axis: usize) {
-    let mut previous = 0i32;
-
-    for (index, point) in stroke.points.iter().enumerate() {
-        let value = quantised(point, axis);
-        if index == 0 {
-            out.extend_from_slice(&value.to_le_bytes());
-            previous = value;
-        } else {
-            put_varint(out, zigzag(value.wrapping_sub(previous)));
-            previous = value;
-        }
+fn put_stream(out: &mut Vec<u8>, stroke: &Stroke, axis: Axis) {
+    let Some((first, rest)) = stroke.points.split_first() else {
+        return;
+    };
+    let mut previous = axis.quantised(first);
+    out.extend_from_slice(&previous.to_le_bytes());
+    for point in rest {
+        let value = axis.quantised(point);
+        put_varint(out, zigzag(value.wrapping_sub(previous)));
+        previous = value;
     }
 }
 
@@ -419,16 +421,16 @@ fn read_arrays(raw: &[u8], expected: Option<usize>) -> Result<Vec<Stroke>> {
         .map(|&(_, count)| vec![InkPoint::new(0.0, 0.0, 0.0); count])
         .collect();
 
-    for axis in 0..3 {
+    for axis in Axis::ORDER {
         for stroke in &mut ink {
             let Some((first, rest)) = stroke.split_first_mut() else {
                 continue;
             };
             let mut previous = i32::from_le_bytes(cursor.word()?);
-            set(first, axis, previous);
+            axis.set(first, previous);
             for point in rest {
                 previous = previous.wrapping_add(unzigzag(cursor.varint()?));
-                set(point, axis, previous);
+                axis.set(point, previous);
             }
         }
     }
@@ -446,41 +448,35 @@ fn read_arrays(raw: &[u8], expected: Option<usize>) -> Result<Vec<Stroke>> {
         .map(|((color, _), points)| Stroke::from_points(points, color))
         .collect())
 }
-/// Puts one axis's value into a point of a stroke being rebuilt.
-fn set(point: &mut InkPoint, axis: usize, value: i32) {
-    let value = unquantised(value);
-    match axis {
-        0 => point.x = value,
-        1 => point.y = value,
-        _ => point.width = value,
+
+#[derive(Clone, Copy)]
+enum Axis {
+    X,
+    Y,
+    Width,
+}
+
+impl Axis {
+    /// The wire order is shared by the encoder and decoder.
+    const ORDER: [Self; 3] = [Self::X, Self::Y, Self::Width];
+
+    fn quantised(self, point: &InkPoint) -> i32 {
+        let value = match self {
+            Self::X => point.x,
+            Self::Y => point.y,
+            Self::Width => point.width,
+        };
+        (value * QUANTUM).round() as i32
     }
-}
 
-/// What every stroke of a page is expected to cost, for the initial capacity.
-fn estimated_raw_of(strokes: &[&Stroke]) -> usize {
-    strokes
-        .iter()
-        .map(|stroke| estimated_raw(stroke))
-        .sum::<usize>()
-        .saturating_add(64)
-}
-
-/// One value of a point, in fixed point.
-fn quantised(point: &InkPoint, axis: usize) -> i32 {
-    let value = match axis {
-        0 => point.x,
-        1 => point.y,
-        _ => point.width,
-    };
-
-    (value * QUANTUM)
-        .round()
-        .clamp(i32::MIN as f32 + 1.0, i32::MAX as f32) as i32
-}
-
-/// A fixed-point value back in logical pixels.
-fn unquantised(value: i32) -> f32 {
-    value as f32 / QUANTUM
+    fn set(self, point: &mut InkPoint, value: i32) {
+        let value = value as f32 / QUANTUM;
+        match self {
+            Self::X => point.x = value,
+            Self::Y => point.y = value,
+            Self::Width => point.width = value,
+        }
+    }
 }
 
 /// The compressed blob plus the three columns that describe it.
@@ -680,7 +676,7 @@ mod tests {
             .map(|index| hand_stroke(index as u64 + 7, 40 + index % 31))
             .collect();
 
-        let raw = arrays(&strokes.iter().collect::<Vec<_>>()).expect("valid palette");
+        let raw = arrays(&strokes).expect("valid palette");
         let encoded = encode(&strokes).expect("the page encodes");
         let json = serde_json::to_vec(&strokes).expect("the strokes serialise");
 
@@ -896,7 +892,7 @@ mod tests {
     #[test]
     fn the_arrays_are_much_smaller_than_json() {
         let strokes = page(20);
-        let raw = arrays(&strokes.iter().collect::<Vec<_>>()).expect("valid palette");
+        let raw = arrays(&strokes).expect("valid palette");
 
         let json = serde_json::to_vec(&strokes).expect("the strokes serialise");
         assert!(
@@ -905,5 +901,22 @@ mod tests {
             raw.len(),
             json.len()
         );
+    }
+
+    #[test]
+    fn raw_bytes_follow_the_documented_axis_order_and_delta_encoding() {
+        let line = Stroke::from_points(
+            vec![InkPoint::new(1., 2., 0.5), InkPoint::new(1.5, 1.75, 0.5)],
+            7,
+        );
+        // Two points, one stroke, palette [7], colour index 0, length 2.
+        let bytes = [
+            2, 1, 1, 7, 0, 2, 64, 0, 0, 0, 64, // x starts at 64, then +32
+            128, 0, 0, 0, 31, // y starts at 128, then -16
+            32, 0, 0, 0, 0, // width stays at 32
+        ];
+        assert_eq!(arrays(&[&line]).unwrap(), bytes);
+        let decoded = read_arrays(&bytes, Some(1)).unwrap();
+        assert!(line.same_ink(&decoded[0]));
     }
 }

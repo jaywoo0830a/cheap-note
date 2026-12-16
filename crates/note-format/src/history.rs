@@ -198,13 +198,18 @@ fn insert(page: &mut Page<'_>, at: usize, strokes: &[Arc<Stroke>]) -> bool {
     true
 }
 
+fn valid_shift(indices: &[usize], by: (f32, f32)) -> bool {
+    by.0.is_finite()
+        && by.1.is_finite()
+        && !indices.is_empty()
+        && indices.is_sorted_by(|a, b| a < b)
+}
+
 /// Moves the strokes at `indices` by `by`, rebuilding the geometry a move invalidates.
 fn shift(page: &mut Page<'_>, indices: &[usize], by: (f32, f32)) -> bool {
     if by == (0.0, 0.0)
-        || !by.0.is_finite()
-        || !by.1.is_finite()
-        || !indices.last().is_some_and(|i| *i < page.strokes.len())
-        || !indices.is_sorted_by(|a, b| a < b)
+        || !valid_shift(indices, by)
+        || indices.last().is_some_and(|i| *i >= page.strokes.len())
     {
         return false;
     }
@@ -248,13 +253,13 @@ pub struct HistoryUpdate {
 pub struct History {
     /// The edits the page's ink has, oldest first. Bounded by [`HISTORY_EDITS`]: the oldest are dropped.
     done: VecDeque<Edit>,
-    /// The edits taken back, oldest first, waiting to be put forward again.
+    /// Undo order, with the next edit to redo at the back.
     undone: VecDeque<Edit>,
-    /// Where in [`Self::done`] the edits the note has not been told about begin.
-    ///
-    /// An index rather than a list, so that nothing has to be kept in step when the redo branch is dropped: the
-    /// edits that leave `done` leave the pending tail with it.
-    appended: usize,
+    /// Offset from the oldest in-memory edit to the cursor sent to the writer.
+    saved_cursor: usize,
+    /// Length of the saved prefix, including edits still available for redo.
+    /// Moving the cursor alone must never overwrite the rest of the redo branch.
+    saved_len: usize,
     /// How many edits have been applied: the cursor's own value.
     applied: u64,
 }
@@ -265,15 +270,9 @@ impl History {
         History::default()
     }
 
-    /// A history read out of the note: the edits the page has, the ones that were taken back, and how many had
-    /// been applied.
+    /// Restore the two stacks. The last entry in `done` is the next undo and the last
+    /// entry in `undone` is the next redo. `applied` is the absolute cursor on disk.
     pub fn loaded(done: Vec<Edit>, undone: Vec<Edit>, applied: u64) -> Self {
-        // Every edit that came out of the note is one the note already knows about, so nothing here is waiting to
-        // be told and `appended` starts where `done` ends. This is also what a *deeper* read is measured from: the
-        // app already holds the newest `done.len()` applied edits, so the next one to ask for is the one after
-        // them (see [`Self::in_note`]).
-        let appended = done.len();
-
         // The note's own log can be deeper than a session's memory, in the redo direction as much as the
         // undo one — and an edit one direction holds is ink the page has written twice. The newest are the
         // ones a reader is walking towards, so the oldest of them go first, exactly as `undo` sheds its own.
@@ -289,7 +288,8 @@ impl History {
         }
 
         History {
-            appended: appended.min(done.len()),
+            saved_cursor: done.len(),
+            saved_len: done.len() + undone.len(),
             done,
             undone,
             applied,
@@ -331,7 +331,7 @@ impl History {
     /// history, and the newest of them are the ones memory holds — so this is how far past them to look (see
     /// `NoteApp::deepen`).
     pub fn in_note(&self) -> usize {
-        self.appended
+        self.saved_cursor
     }
 
     /// Records an edit the page has already been given: what a command does with it once it has happened.
@@ -344,7 +344,7 @@ impl History {
         // told the same thing by the cursor it is given — the tail it is sent takes the place of everything it
         // holds from the first of those edits onwards — so nothing here has to count what was dropped.
         // An undo and a new edit can both happen before the next save.
-        self.appended = self.appended.min(self.done.len());
+        self.saved_len = self.saved_len.min(self.done.len());
         self.done.push_back(edit);
         self.applied += 1;
         self.undone.clear();
@@ -353,9 +353,10 @@ impl History {
         // *deepest* undo is lost. What is left is still a run of edits that follow one another, which is all a
         // stack needs — and while a write is in hand the run may stand over the limit rather than dropping an
         // edit the log would then never hear about (a write is a fraction of a second away).
-        while self.done.len() > HISTORY_EDITS && self.appended > 0 {
+        while self.done.len() > HISTORY_EDITS && self.saved_len > 0 {
             self.done.pop_front();
-            self.appended -= 1;
+            self.saved_len -= 1;
+            self.saved_cursor = self.saved_cursor.saturating_sub(1);
         }
     }
 
@@ -388,6 +389,7 @@ impl History {
         // branch is shorter than it was still has every redo that is left working exactly as it did.
         while self.undone.len() > HISTORY_EDITS {
             self.undone.pop_front();
+            self.saved_len = self.saved_len.min(self.done.len() + self.undone.len());
         }
 
         true
@@ -421,7 +423,8 @@ impl History {
 
         self.done.push_front(edit);
         // The front moved, so where the note's unseen tail begins moved with it.
-        self.appended += 1;
+        self.saved_len += 1;
+        self.saved_cursor += 1;
         true
     }
 
@@ -431,12 +434,13 @@ impl History {
     /// then no moment where the note has heard about an edit the ink has not, or the other way round.
     pub fn take_update(&mut self, count: usize) -> HistoryUpdate {
         let update = HistoryUpdate {
-            appended: self.done.iter().skip(self.appended).cloned().collect(),
+            appended: self.done.iter().skip(self.saved_len).cloned().collect(),
             applied: self.applied,
             count,
         };
 
-        self.appended = self.done.len();
+        self.saved_cursor = self.done.len();
+        self.saved_len = self.saved_len.max(self.saved_cursor);
         update
     }
 }
@@ -471,6 +475,11 @@ impl Edit {
             }
 
             Edit::Erased { removed } => {
+                if !ordered(removed) {
+                    return Err(
+                        Variant::Misfiled.said("erased strokes need strictly increasing indices")
+                    );
+                }
                 out.push(ERASED);
                 out.extend_from_slice(&word(removed.len())?);
                 for (index, _) in removed {
@@ -482,6 +491,9 @@ impl Edit {
             }
 
             Edit::Shifted { strokes, by } => {
+                if !valid_shift(strokes, *by) {
+                    return Err(Variant::Misfiled.said("invalid shift in a history row"));
+                }
                 out.push(SHIFTED);
                 out.extend_from_slice(&word(strokes.len())?);
                 for index in strokes {
@@ -518,6 +530,11 @@ impl Edit {
             ERASED => {
                 let count = read.count()?;
                 let indices = read.indices(count)?;
+                if !indices.is_sorted_by(|a, b| a < b) {
+                    return Err(
+                        Variant::Misfiled.said("erased strokes need strictly increasing indices")
+                    );
+                }
                 let strokes = open_strokes(read.bytes, Some(count))?;
 
                 Ok(Edit::Erased {
@@ -530,7 +547,7 @@ impl Edit {
                 let indices = read.indices(count)?;
 
                 let by = (read.decimal()?, read.decimal()?);
-                if !read.bytes.is_empty() || !by.0.is_finite() || !by.1.is_finite() {
+                if !read.bytes.is_empty() || !valid_shift(&indices, by) {
                     return Err(Variant::Misfiled.said("invalid shift in a history row"));
                 }
                 Ok(Edit::Shifted {
@@ -586,11 +603,7 @@ impl Reading<'_> {
         if count > self.bytes.len() / 4 {
             return Err(Variant::Truncated.said("a history row ends in the middle of its indices"));
         }
-        let indices: Vec<_> = (0..count).map(|_| self.count()).collect::<Result<_>>()?;
-        if !indices.is_sorted_by(|a, b| a < b) {
-            return Err(Variant::Misfiled.said("history indices must be strictly increasing"));
-        }
-        Ok(indices)
+        (0..count).map(|_| self.count()).collect()
     }
 }
 
@@ -871,5 +884,24 @@ mod tests {
         }
         .encode()
         .is_err());
+    }
+
+    #[test]
+    fn malformed_edits_cannot_be_saved() {
+        for edit in [
+            Edit::Shifted {
+                strokes: vec![1],
+                by: (f32::NAN, 0.),
+            },
+            Edit::Shifted {
+                strokes: vec![2, 2],
+                by: (1., 0.),
+            },
+            Edit::Erased {
+                removed: vec![(2, stroke(1., 0)), (0, stroke(2., 0))],
+            },
+        ] {
+            assert!(edit.encode().is_err());
+        }
     }
 }

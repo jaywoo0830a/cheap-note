@@ -607,6 +607,17 @@ fn reopening_a_fully_undone_page_replays_the_nearest_edits_first() {
         assert!(page.strokes.last().unwrap().same_ink(line));
     }
     assert!(!loaded.history.can_redo());
+
+    // The third edit never entered memory. Saving the cursor must leave it on disk.
+    let mut store = store;
+    let update = loaded.history.take_update(2);
+    assert!(update.appended.is_empty());
+    store.rewrite(0, &lines[..2], &update).unwrap();
+    drop(store);
+    let store = NoteStore::open(&path).unwrap();
+    let mut resumed = store.load_page(0, 2).unwrap();
+    assert!(resumed.history.redo(&mut page));
+    assert!(page.strokes[2].same_ink(&lines[2]));
 }
 
 #[test]
@@ -635,4 +646,28 @@ fn unsigned_positions_and_chunk_lengths_cannot_wrap() {
         .execute("UPDATE chunks SET raw_len = -1", [])
         .unwrap();
     assert!(store.load(0).is_err());
+}
+
+#[test]
+fn finishing_a_writer_waits_for_commits_and_reports_failures() {
+    let dir = scratch("finish-writer");
+    let note = note::Note::open(&dir).unwrap();
+    let writer = note::NoteWriter::spawn(&dir).unwrap();
+    writer.append(0, ink(1), plain(1));
+    writer.finish().unwrap();
+    let writer = note::NoteWriter::spawn(&dir).unwrap();
+    writer.append(0, ink(1), update(vec![], u64::MAX, 2));
+    assert!(writer.finish().is_err());
+    assert_eq!(note.store().stroke_count(0).unwrap(), 1);
+}
+
+#[test]
+fn an_overflowing_ink_sequence_rolls_back_the_whole_batch() {
+    let (mut store, path) = note("sequence-overflow");
+    store.append(0, &ink(1), &plain(1)).unwrap();
+    sql(&path)
+        .execute("UPDATE dirty_strokes SET seq = ?1", [i64::MAX - 1])
+        .unwrap();
+    assert!(store.append(0, &ink(2), &plain(3)).is_err());
+    assert_eq!(store.stroke_count(0).unwrap(), 1);
 }

@@ -1389,17 +1389,14 @@ mod tests {
         {
             let mut device = Device::new(hwnd).expect("a canvas for that window");
 
-            let mut stroke = Stroke {
-                points: vec![
+            let stroke = Stroke::from_points(
+                vec![
                     InkPoint::new(10.0, 10.0, 2.0),
                     InkPoint::new(90.0, 90.0, 2.0),
                     InkPoint::new(120.0, 40.0, 2.0),
                 ],
-                color: 0x1B_1B_1F,
-                outline: Vec::new(),
-                bounds: [0.0; 4].into(),
-            };
-            stroke.close();
+                Stroke::DEFAULT_COLOR,
+            );
 
             let canvas = Canvas {
                 scale: 1.0,
@@ -1635,13 +1632,7 @@ mod tests {
         use note_format::ink::InkPoint;
 
         let outline = |points: Vec<InkPoint>| {
-            let mut stroke = Stroke {
-                points,
-                color: Stroke::DEFAULT_COLOR,
-                outline: Vec::new(),
-                bounds: [0.0; 4].into(),
-            };
-            stroke.close();
+            let stroke = Stroke::from_points(points, Stroke::DEFAULT_COLOR);
             stroke.outline
         };
 

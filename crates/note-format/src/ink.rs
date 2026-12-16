@@ -364,14 +364,25 @@ impl Stroke {
 
     /// The colour a stroke beginning at one point is written in.
     pub fn new(point: InkPoint, color: u32) -> Self {
-        Stroke {
-            points: vec![point],
+        Self::unbuilt(vec![point], color, Bounds::at(point.x, point.y))
+    }
+
+    /// A finished stroke with its bounds and drawing geometry computed at 1:1.
+    pub fn from_points(points: Vec<InkPoint>, color: u32) -> Self {
+        let mut stroke = Self::unbuilt(points, color, Bounds::NOTHING);
+        stroke.close();
+        stroke
+    }
+
+    fn unbuilt(points: Vec<InkPoint>, color: u32, bounds: Bounds) -> Self {
+        Self {
+            points,
             color,
             outline: Vec::new(),
             sides: Vec::new(),
             discs: Vec::new(),
             pieces: None,
-            bounds: Bounds::at(point.x, point.y),
+            bounds,
             detailed_at: None,
         }
     }

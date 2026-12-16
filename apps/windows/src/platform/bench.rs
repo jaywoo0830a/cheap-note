@@ -403,13 +403,7 @@ fn page(strokes: usize) -> Canvas {
             })
             .collect();
 
-        let mut stroke = Stroke {
-            points,
-            color: 0x1B_1B_1F,
-            outline: Vec::new(),
-            bounds: [0.0; 4].into(),
-        };
-        stroke.close();
+        let stroke = Stroke::from_points(points, Stroke::DEFAULT_COLOR);
         list.push(Arc::new(stroke));
     }
     ink.strokes = Arc::new(list);

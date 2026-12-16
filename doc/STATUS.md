@@ -1,17 +1,17 @@
-# How to read the status line
+# Read the status line and logs
 
-The status line is the pill that hangs under the bar, at the top left of the window. It is a readout, not
-a control: nothing in it can be clicked, and it says what the open note and the page in front are made of.
+[Documentation](README.md) · [Project home](../README.md)
 
-This document is about **reading** it — what each clause means, and which figure to look at when something
-feels wrong. For why it exists where it does, and why it is on a clock, see
-[VIEW.md § The status line](VIEW.md#the-status-line). For what runs where, see [ARCHITECTURE.md](ARCHITECTURE.md).
+The readout below the toolbar describes the open page and the running process.
+Some fields appear only when relevant. For example, a page without bookmarks has no `marked` field.
 
-If you read only one paragraph, read this one:
+- **Something feels wrong?** Start with the [symptom table](#11-what-to-look-at-when-something-feels-wrong).
+- **Reading a number?** Check [PDF cache](#4-the-page-cache), [frame timings](#6-the-timings)
+  or [process memory and CPU](#7-the-machine).
+- **Collecting evidence?** Use the [pen trace](#9-reading-cheap_note_trace) or [status log](#10-reading-statuslog).
 
-> **A clause that is absent is not a zero.** The line carries only what is true and worth saying, so a page
-> with no marks has no `marked`, an unturned page has no `turned`, and a document that is not a PDF has no
-> `pdf cache`. When a clause disappears you have reached the ordinary case, not a broken counter.
+[View](VIEW.md#the-status-line) explains when the readout updates. [CLI](CLI.md) covers
+repeatable measurements outside the window.
 
 ## 1. The shape of the line
 
@@ -219,7 +219,7 @@ A file past 8 MB is rotated to `status.log.1` on the next launch. There is no co
 measurement leaves the app.
 
 ```sh
-# what the line said over the last minute
+# most recent 20 log entries
 tail -20 ~/Library/Application\ Support/cheap-note/status.log
 
 # the worst frame waits recorded in this log, largest last
@@ -244,154 +244,16 @@ grep -o 'present [0-9.]* ([0-9.]*)' ~/Library/Application\ Support/cheap-note/st
 | Two cursors on screen | `CHEAP_NOTE_TRACE` → `no pointer hook` | the system pointer could not be hooked |
 | A clause you expect is missing | §1 above | absent means zero or ordinary, not broken |
 
-## 12. Measuring memory across documents, and the ink
+## 12. When to run a separate measurement
 
-The status line says what this process holds *now*. To ask what opening and closing documents
-*costs* — the question behind "it climbs when I open PDFs" — and whether the ink and the note give their
-memory back, there is a separate command:
+| Question after checking the status line | Next step |
+|---|---|
+| Does memory keep growing after closing notes? | [Run a memory report](CLI.md#cheap-note---memory-report) and compare the baseline, close and end rows. |
+| How much time does a canvas rebuild take? | [Run the renderer benchmark](CLI.md#cheap-note---bench) and inspect `rebuild_work`. |
+| How much CPU time or energy does a rebuild use? | [Run the macOS power report](CLI.md#power-report). Energy measurements require a meter. |
 
-```sh
-cheap-note --memory-report [<note-folder> ...]
-```
+For earlier results, see [past measurements](MEASUREMENTS.md).
 
-No window opens. Each note is opened, measured, closed, and measured again, all in **one process**,
-because two processes would answer a question about the operating system rather than about the app.
-
-```
-                               RSS     delta     cache       gpu  pages
-baseline                    11 MiB         —      0 MB      0 MB      0
-open 화학-7f07d9fa            80 MiB   +69 MiB     11 MB      0 MB      1
-close 화학-7f07d9fa           63 MiB   -16 MiB      0 MB      0 MB      0
-ink: 16 pages written       64 MiB    +1 MiB      0 MB      0 MB      9
-ink: turned back through    64 MiB    +0 MiB      0 MB      0 MB      9
-ink: dropped                64 MiB    +0 MiB      0 MB      0 MB      0
-ink: 400 strokes drawn      75 MiB   +11 MiB      0 MB      0 MB      0
-ink: cleared, 0 left        75 MiB    +0 MiB      0 MB      0 MB      0
-ink: undone, 400 back       75 MiB    +0 MiB      0 MB      0 MB      0
-ink: page dropped           75 MiB    +0 MiB      0 MB      0 MB      0
-ink: 6 zoom rungs           76 MiB    +1 MiB      0 MB      0 MB      1
-ink: page dropped           76 MiB    +0 MiB      0 MB      0 MB      0
-note: 16 pages written      79 MiB    +2 MiB      0 MB      0 MB      0
-note: closed                79 MiB    +0 MiB      0 MB      0 MB      0
-end                         79 MiB    +0 MiB      0 MB      0 MB      0
-──────────────────────────────────────────────────────────────────────
-peak 80 MiB   final 79 MiB   growth +68 MiB   ok
-```
-
-- **`RSS`** — resident memory, read from the same counters the status line uses.
-- **`delta`** — against the row above. A `close` that reads `-16 MiB` gave memory back; one that reads
-  `+0 MiB` did not.
-- **`cache`** / **`pages`** — what the page cache holds, and how many bitmaps. Both go to zero on a
-  close, which is what makes a `close` row worth reading: the cache emptied, so any resident figure
-  still standing is something else. On an `ink:` row `pages` is the **note's** page count instead, which
-  is bounded by `ink::PAGES_KEPT + 1` — a figure that climbed there would be the page cache leaking.
-- **`gpu`** — the graphics ledger (`IOSurface` on macOS), when the platform can report it.
-
-**The ink and note rows run whether or not a note is given**, because they need none, and the ink is the
-larger half of what the app holds. They drive the scenarios a leak would have to show up in: writing past
-the page bound and turning back through it (`PAGES_KEPT`), clearing and undoing a page (`HISTORY_EDITS`),
-walking the zoom rungs, and writing a note through the writer thread.
-
-**The verdict is two figures, not one.** Documents are judged `baseline` → last `close` against 64 MiB; the
-ink is judged from where the scenarios started to `end` against 32 MiB. The run passes only if both do.
-Their legitimate costs are different sizes — Pdfium's fixed per-process cost against a page of derived
-geometry — and summed they straddle a single allowance, which made the verdict flip with the document and
-not with its size. On the local notes every one passes with room: documents 42–53 MiB of 64, ink 14 of 32.
-The reasoning and the tripwire tests are in [`CLI.md`](CLI.md), "The two halves".
-
-**Exit code** — `0` when both halves came back within their allowances, `1` when either did not (or the build
-cannot measure at all), `2` when the command could not run. That is what makes it usable in CI.
-
-On Windows the same command runs through `apps/windows/src/platform/report.rs`. A release image is a
-windows-subsystem program, so it attaches to the console that started it (or uses redirected stdout);
-with no console it writes `cheap-note-memory-report.txt` beside the executable, then to the temporary
-directory. The `gpu` column is `—` there because Windows has no `surface_bytes` implementation.
-
-### What it found
-
-Measuring the 1 218-page chemistry textbook: memory used to grow **with the document's size** —
-130 MiB left behind for a 62 MB PDF, 63 MiB for a 14 MB one — because the document's bytes were read
-into the heap, and macOS does not return a freed large block to the system. Mapping them instead (see
-`note_format::mapped`) took the 62 MB case to 70 MiB and the 14 MB case to 35 MiB, and a document
-opened twice now costs nothing the second time.
-
-Measuring the ink half found the thing the PDF half could not: a note held **every page ever written**
-in derived geometry, at 71x its readings, so opening a long note cost memory in proportion to how much
-had been written on it. `ink::PAGES_KEPT` (8 pages, LRU) fixed it, and the report now shows the count
-stopping at 9 rather than climbing with the pages written — 52 MB at 10, 20 or 40 pages instead of
-52/104/208, and 294 MB at 8x zoom instead of climbing again.
-
-### What it cannot see
-
-A headless run renders bitmaps but never presents them, so the `gpu` column reports what the process
-allocated rather than what a compositor pooled. Read it for its direction, not its size.
-
-**Resident memory cannot say whether a specific allocation was freed** — a freed block stays resident and
-the next one reuses it, so a page that gave its 12 MiB back reads `+0 MiB`. What the report is good at is
-the question that matters: does a figure *climb and stay climbed* by the `end` row. It was measured that
-way once: 156 MB of live ink read as `+0.1 MiB` in `ps`.
-
-### Checking with `leaks` rather than with the table
-
-The checker that ships with the instrument settles the question outright:
-
-```sh
-leaks --atExit -- ./target/release/cheap-note --memory-report
-leaks --atExit -- ./target/release/cheap-note --memory-report "$HOME/Library/Application Support/cheap-note/notes/<note>"
-```
-
-What it found:
-
-- **An ink-only report: 0 leaks for 0 bytes.** The page cache, the undo history, the zoom rebuilds and the
-  writer thread all give their memory back.
-- **A report that opens a note: 2 leaks for 208 bytes**, and the stack is `report::Options::parse` →
-  `RawVec<String>` growing — the command line's own path strings, which are alive until `process::exit`.
-  That is argument memory, not the document. Three notes in one run report 4 leaks for 400 bytes, so it
-  follows the arguments and not the pages.
-
-A binary built with `--profile release-sym` is what makes that stack readable; `[profile.release]` strips
-symbols on purpose, and a stripped binary's leak report names addresses only.
-
-
-The commands' full contract — arguments, exit codes, the shape a script can read, and what a new
-platform has to provide — is [`doc/CLI.md`](CLI.md).
-
-
-## Where this document and the code part company
-
-The clause order and the exact wording of each clause live in `compose_status` in
-`crates/note-ui/src/app.rs`; the timing and machine clauses are spelled by `Timings::summary` in
-`crates/note-ui/src/timing.rs`, and the cache clause by `PdfStats::summary` in `crates/note-ui/src/pdf.rs`.
-This document describes them. If the two disagree, the code is right.
-
-### `--bench --max-ms` — the frame budget, measured on work rather than on the display's clock
-
-`cheap-note --bench --max-ms 8.33` gates `rebuild_work` and `present`, and exits `1` when a row exceeds
-either. Verified on macOS: `8.33` → `FAILED — over the 8.33 ms budget: 8182 strokes rebuild_work 18.44` /
-`1`; `25` → `ok` / `0`; `--max-ms abc` → exit `2` with the usage.
-
-**Two corrections were needed to get here, and both are worth keeping written down.**
-
-*First*, every other duration in the bench (`warm`, `rebuild`, `frame`) is timed from the start of a draw,
-whose first act is to ask `CAMetalLayer` for a drawable — a call that waits for the display. `warm` and
-`rebuild` both read ~8.2 ms on an **empty** page, so a 120 Hz budget on them fails the app for the panel's
-clock. That is why `rebuild_work` exists: it is the rebuild's draw stage with the measured wait subtracted
-(0.09 ms at 0 strokes, 22.28 ms at 8 182, where `rebuild` is 8.42 and 30.78).
-
-*Second*, an earlier version gated `present` alone — a figure with no wait in it, but one that a renderer
-optimisation barely moves. The chunking work took 8 182 strokes of rebuild from 70.7 ms to 18.2 ms and moved
-`present` by **+1.6 ms**, so that gate passed identically before and after the improvement it was meant to
-protect. `rebuild_work` is the column that moves: 62.5 ms of work before, 10.0 ms after.
-
-**What this gate is not:** latency. A frame that meets it can still miss a tick, because reaching the glass
-within 8.33 ms also depends on the display's rate and the compositor. `frame` stays ungated for that reason.
-
-**What it currently reports:** at 8 182 strokes the rebuild's own work is 18.4–22.3 ms against an 8.33 ms
-budget, so the 120 Hz gate fails on the largest page by roughly 10 ms. That is a real remaining gap, not a
-measurement artefact — the gate is doing what it was built to do.
-
-The remaining budget flags (`--max-joules-per-op`, `--min-ops-per-joule`, `--require-energy`) are still
-documented as a future contract under `--power-report` and are not parsed; `doc/CLI.md` says so.
-
-
-
+The field order comes from `compose_status` in [app.rs](../crates/note-ui/src/app.rs).
+[Timing](../crates/note-ui/src/timing.rs) and [PDF cache](../crates/note-ui/src/pdf.rs)
+format their own readings.

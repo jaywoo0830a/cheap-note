@@ -1,51 +1,21 @@
-# cheap-note on macOS: how the build is put together
+# macOS setup and native services
 
-This is the macOS build's own document. The port is **done** — `apps/macos` is a full workspace member
-that builds and runs on a Mac — so this document says what it *is*, how each platform service is
-implemented, and what only a Mac can do. It is the companion to
-[ARCHITECTURE.md](ARCHITECTURE.md) (what runs where), read for the one platform that is not Windows. Its
-mirror image is [WINDOWS.md](WINDOWS.md): what the Windows build gained from the work recorded here, and
-the three places where a Mac-shaped assumption about the platform did not carry over.
+[Documentation](README.md) · [Project home](../README.md)
 
-If you have just cloned this on a Mac, [§2](#2-build-and-run-on-the-mac) is the whole of what you need.
-If you are changing a platform service, [§4](#4-the-platform-services-one-each) is the map.
+For a first build, go to [setup and packaging](#2-build-and-run-on-the-mac).
+For a code change, find the [native service](#4-the-platform-services-one-each) and run through
+the [acceptance checklist](#7-acceptance-checklist-for-the-mac).
+[Known issues](#8-known-snags-found-on-the-mac) and [port history](#10-how-we-got-here-the-history-in-order)
+give context for past decisions.
 
-If you read only one paragraph, read this one:
+## 1. What runs on macOS
 
-> **The Mac build is `apps/windows` rewritten behind the same seam.** `crates/note-format` and
-> `crates/note-ui` are unchanged and platform-free; `apps/macos` implements the traits `note-ui`'s
-> `platform.rs` declares — a pen, a ghost, a pointer, and a surface — with Metal instead of Direct2D,
-> `NSEvent` instead of `pen-windows`, and the ghost drawn in the canvas pass instead of in a window of
-> its own. The format a note is written in does not change, so a note written on the Mac opens on
-> Windows and the reverse.
+[The macOS app](../apps/macos) connects AppKit input and Metal drawing to the
+[shared UI](../crates/note-ui). [pen-macos](../apps/macos/pen-macos) translates tablet events.
+Metal draws the ghost cursor in the canvas pass. [Windows](WINDOWS.md) draws it in a separate window.
 
-## 1. The shape, in one paragraph
-
-The workspace contains five members.
-
-| Member | What it is | Portable? |
-|---|---|---|
-| `crates/note-format` | the note on disk: SQLite schema, the ink's byte format, the page list, the settings, the zip | **yes**, no window/pen/GPU/PDF |
-| `crates/note-ui` | everything the application *does*: the bar, the home screen, the sheet, the gestures, the PDF page cache, the ink model, the frame loop, the chords | **yes**, and it declares **no platform crate at all** |
-| `apps/windows` | the Windows platform: Direct2D canvas, `pen-windows` capture, the ghost cursor's layered window, the pointer hook, `main` | no, and it does not need to be |
-| `apps/macos` | the macOS platform: Metal canvas, `pen-macos` (`NSEvent`) capture, the ghost drawn in the canvas pass, the transparent-cursor pointer, `main` | no, and it does not need to be |
-| `apps/macos/pen-macos` | Tablet point capture and stroke boundaries from AppKit events | macOS only |
-
-The macOS app implements the [platform traits](../crates/note-ui/src/platform.rs) and uses
-`pen-macos` for input. Both apps include the same [process sampler](../apps/shared/process.rs)
-and [Pdfium build helper](../apps/shared/pdfium.rs).
-
-### Where we are
-
-| Piece | Where | State | Verified by |
-|---|---|---|---|
-| the note's format | `crates/note-format` | **done** | 154 tests (78 unit + 76 black-box) |
-| the view, and the seam | `crates/note-ui` | **done**, platform-free | 234 tests; dependency graph (§3) |
-| the chords (`⌘`/`Ctrl`) | `crates/note-ui/src/keys.rs` | **done** | the Windows text pinned, the mac text by `cfg(macos)` |
-| Pdfium loading | `crates/note-ui/src/pdfium/api.rs` | **done** on every platform | loads `libpdfium.dylib` through `libloading` |
-| the Windows platform | `apps/windows` | unchanged | 29 tests |
-| **the macOS platform** | `apps/macos` | **done** — builds and runs | 36 tests; `cargo check -p cheap-note-macos` |
-| the pen, on macOS | `apps/macos/pen-macos` | **done** | 5 tests; `examples/watch.rs` |
+See the [workspace map](../README.md#workspace-members) for shared packages and the
+[storage guide](STORE.md) for the file format both platforms use.
 
 ## 2. Build and run on the Mac
 
@@ -54,8 +24,8 @@ xcode-select --install            # libsqlite3-sys compiles SQLite with the C co
 git clone <this repository> cheap-note
 cd cheap-note                     # rustup installs the pinned toolchain on the first cargo run
 
-cargo run -p cheap-note-macos     # the app: it opens on the home list, and Escape returns to it
-cargo test --workspace            # every crate: 154 + 234 + 10 + 5 (+ 29 on Windows)
+cargo run -p cheap-note-macos --bin cheap-note  # the app: it opens on the home list, and Escape returns to it
+cargo test --workspace
 ```
 
 `rust-toolchain.toml` pins the compiler (1.99.1), so `cargo` in this directory uses it whether or not
@@ -69,12 +39,9 @@ modules are `#[cfg(windows)]`, and `pen-windows` is a `cfg(windows)` dependency)
 tests and the whole workspace goes green. If you only want one crate, name it:
 `cargo test -p note-format`, `-p note-ui`, `-p cheap-note-macos`, or `-p pen-macos`.
 
-The package is **`cheap-note-macos`** but the **binary is `cheap-note`** — Cargo refuses two packages of
-one name in a workspace, and both apps are one program as far as a person is concerned. To put the app on
-the desktop there is one script, `scripts/macos/install-desktop.sh`, which does all of it in order and stops
-at the first failure: a plain release build (never the PGO one — that is `--binary`,
-[COMPILE.md](../COMPILE.md) §2), the tests, the `.app` in `dist/`, the zip to carry, the desktop copy, and a
-check that the copy exists and still verifies.
+The package contains two binaries. Select `cheap-note` for the app and `cheap-note-adapter`
+for the [long-note test harness](../tests/long_note.py). The [desktop installer](../scripts/macos/install-desktop.sh)
+builds, tests and packages the app, then verifies the installed copy.
 
 ```bash
 scripts/macos/install-desktop.sh              # build → cargo test --workspace → bench → dist/ → ~/Desktop
@@ -390,7 +357,3 @@ by what the stack is doing rather than by a symbol.
 5. **The mac app was written** (`apps/macos` + `apps/macos/pen-macos`): the six platform services behind
    the seam, with a Metal canvas, a local-monitor pen, a transparent cursor, and the ghost folded into the
    canvas pass. It builds, runs, and its 15 tests pass on a Mac.
-
-
-
-

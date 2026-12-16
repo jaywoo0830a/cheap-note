@@ -1,26 +1,22 @@
-# What Windows has and has not
+# Windows setup and native services
 
-This is the Windows build's own document, and the counterpart to [MACOS.md](MACOS.md). The Windows
-application came first and then went quiet for a while: the Mac port happened, and the tuning that came
-with it was measured on a Mac. This document is the record of what that leaves behind — **which of
-those changes reached Windows, which did not, and what is still worth doing on Windows only.**
+[Documentation](README.md) · [Project home](../README.md)
 
-It is written to be *checked*, not trusted. Every row names the file that decides it, so a reader can
-disagree with a claim by opening one file. Where a number is quoted it is one the code or an earlier
-measurement produced, not an estimate.
+Start with [input and display issues](#3-what-was-broken-on-windows),
+[Direct2D rendering costs](#5-where-windows-cost-model-differs) or
+[the Windows benchmark](#64-measure-the-windows-canvas).
+The [platform comparison](#7-the-two-platforms-side-by-side) explains where macOS behavior differs.
 
-If you read only one paragraph, read this one:
+## Build and run on Windows
 
-> **Nothing in `crates/note-ui` is Mac-specific, so most of the tuning reached Windows for free** — the
-> parallel zoom rebuild, the pen-pan clamp, the jitter filter, the frame cap. What did *not* reach
-> Windows is the part whose meaning depends on the platform underneath: **`ScrollEvent.position` is a
-> different thing on Windows** (the live cursor, not where the gesture began), and **`set_vsync` is a
-> no-op** while the setting is still stored. The wheel, which used to be dropped, is now read on Windows
-> through a seam answer (`Platform::wheel_pans`), and the V-Sync switch is left out where the surface
-> cannot honour it (§3.2, §3.3). The Windows canvas also has a cost model of its own — baked Direct2D
-> realizations rather than a multisampled Metal pass — and a benchmark of its own (§6.4). One release
-> did not start at all: GPUI 0.3.12 took the DirectComposition layer the canvas lives in, and the
-> workspace now pins a one-line patched copy of that crate (§3.5).
+Use the [Windows run command](../README.md#run-the-app) with a hardware Direct3D 11 device.
+For PDF support, install [Pdfium](../vendor/README.md) before building.
+If startup fails during canvas setup, check the [DirectComposition dependency](#35-a-gpui-update-took-the-layer-the-canvas-lives-in).
+
+The release app opens without a console window. For [measurement commands](CLI.md), it uses
+redirected stdout or the parent console. If neither is available, it writes
+`cheap-note-memory-report.txt` or `cheap-note-bench.txt` beside the executable, falling back
+to the temporary directory. See [console.rs](../apps/windows/src/platform/console.rs).
 
 ## 1. How to read the tables
 

@@ -1,19 +1,20 @@
-# How cheap-note stores your ink
+# Note storage and export
 
-This document follows one stroke from the pen to the disk and back: what is written, when it is
-written, how it is encoded, and what it costs. No knowledge of SQLite, of compression, or of this
-code is assumed.
+[Documentation](README.md) · [Project home](../README.md)
 
-If you read only one paragraph, read this one:
+**Your working note is a folder.** The background writer batches ink into a SQLite database
+as you draw. **Save** packages the note as a portable archive.
 
-> **A note is a folder with one SQLite file in it.** Ink is written into that file *while you draw*,
-> in batches, on a background thread — nothing waits for a *Save*. Strokes are not stored as JSON but
-> as compressed structure-of-arrays blobs, so a page costs a few kilobytes rather than a few hundred.
-> *Save* does not "save" anything: it writes one portable file (a zip) you can carry to another
-> machine. It is on the home screen's list — tick the notes and save them — so the note screen has no
-> button for it (the `⌘S`/`Ctrl+S` chord still writes the note on the sheet).
+| Question | Read |
+|---|---|
+| Where are the files? | [Working folder](#1-what-a-note-is-on-disk) |
+| How do I move a note? | [Export and import](#8-moving-a-note-to-another-machine) |
+| Why did a note fail to open? | [Integrity and version checks](#9-versioning-integrity-and-old-notes) |
+| How is ink encoded? | [Stroke encoding](#4-how-a-stroke-becomes-bytes) and [database schema](#3-the-database) |
+| Which code changes the format? | [Module and test map](#11-where-the-code-is) |
 
----
+[View](VIEW.md#10-the-note-in-hand) covers the controls. [Architecture](ARCHITECTURE.md#7-where-the-ink-is-stored)
+covers how edits reach the writer.
 
 ## 1. What a note is on disk
 

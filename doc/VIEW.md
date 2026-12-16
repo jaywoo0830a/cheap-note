@@ -1,20 +1,17 @@
-# Why the view is the way it is
+# Controls and interaction
 
-This document is the reasoning behind `crates/note-ui/src/app.rs` — the arguments that used to be written out in the
-file itself. The code keeps one-line reasons where a reader needs them at the line they are reading;
-this keeps the arguments, in the order a person meets them.
+[Documentation](README.md) · [Project home](../README.md)
 
-It is meant to be read after [ARCHITECTURE.md](ARCHITECTURE.md) (what runs where) and beside
-[STORE.md](STORE.md) (where the ink goes).
+The canvas fills the window. Controls sit above it so a pen reading maps to the same place
+on the sheet when the toolbar changes height.
 
-If you read only one paragraph, read this one:
+- **Find a control** in the [top bar](#3-the-top-bar) or the [desk row](#4-the-desks-own-row).
+- **Check an action** under [pen tools](#5-the-pens-rules), [keyboard](#6-the-keyboard),
+  [page turns](#turning-a-page), [selection](#the-lasso) or [gestures](#9-gestures).
+- **Trace a redraw** through the [loop](#2-the-loop) and [canvas](#11-painting-the-canvas).
 
-> **The canvas fills the window and everything else floats over it**, because a pen reading then needs
-> no offset arithmetic to become a stroke. The pen's own wake draws the ink and presents it
-> immediately — the interface's frame is too expensive to wait for — and everything that is *not* the
-> ink (a page rasterised, the counters, the writer's reports) happens on a one-millisecond housekeeping
-> wake of its own. The status line's counters rebuild once a second and are written to a log file, the
-> bar can be turned off, and the pen is refused by a line or a state, never by a rectangle.
+[Design](DESIGN.md) defines sizes. [Architecture](ARCHITECTURE.md) explains thread ownership.
+[Storage](STORE.md) covers persistence and export.
 
 ## 1. The screen: an overlay, and what it costs
 
@@ -160,47 +157,17 @@ its own title into a field when it is double-clicked — and while a name is bei
 
 ### The status line
 
-The counters sit in a translucent pill **on the desk**, out of the bar, because it is a readout rather
-than a control — and because the line changes four times a second: text in the bar would re-lay-out the
-bar, while text in a pill of its own re-lays-out the pill. **For how to read what it says, see
-[STATUS.md](STATUS.md).**
+The readout sits below the toolbar at the top left. Its position follows the measured toolbar
+height. Hiding the toolbar moves the readout to the top margin. The text wraps at 60% of the
+window width, which keeps long measurements visible without changing the toolbar layout.
 
-It is rebuilt when the reader changes something, and once a second besides
-(`STATUS_REFRESH_INTERVAL`): the counters move on their own, and a person watching a stroke should see
-them move. The same line is appended to `status.log` beside the notes —
-`~/Library/Application Support/cheap-note/status.log` on macOS,
-`%LOCALAPPDATA%\cheap-note\status.log` on Windows — with a UTC timestamp and a session header. A file
-past 8 MB is rotated to `status.log.1` on the next launch; a log that cannot be opened says `log: off`
-in the line it was meant to record. The pill is a readout and nothing else: there is no copy button, so
-the line is not on the clipboard and cannot be pasted elsewhere — it leaves the app through the log
-alone, which is what the log is for.
+A change of page, tool or measurement session refreshes the text immediately. While a note is
+open, the app also samples counters once a second (`STATUS_REFRESH_INTERVAL`). This keeps live
+figures readable and avoids laying out the text on every pen frame.
 
-It wraps, and is allowed 60% of the window's width (`STATUS_PILL_WIDTH`), because of what the line
-carries: the document and the page, the ink's counts, the page cache's ratio, the zoom and the frame's
-own timings. Set on one nowrap line of 460 pixels — what this pill used to do — the timings were the
-part that fell off the end, and the timings are the whole reason to read the line while something is
-being measured. And it carries only what **both platforms can say**: a capture's own report (how it is
-attached, how coarsely it batches readings, which axes the digitizer has) and the pen's lean are
-diagnostic, and they are read under `CHEAP_NOTE_TRACE` instead, which is what keeps the line the same
-sentence on Windows and on the Mac. It hangs `STATUS_DROP` below the **bar**, at the top-left of the
-window, growing *downward* from the edge it is anchored to — the top edge is where a document's identity
-lives, since the bar says *which* note is open and the pill says what that note and its page are made of,
-and reading them at one edge makes them one subject. The bottom edge is left to navigation (the page pill
-and the zoom), which is also what keeps the pill off the corner a person writes in. It is offset by the
-bar's *measured* bottom edge, so it follows the bar's height when the sheet's settings add a second row,
-and follows the bar away when the bar is switched off — in which case it hangs from the window's own top
-margin instead.
-
-**It is on a one-second clock for the counters, and on the change for the rest.** The line is rebuilt
-by the change that made it stale — a key, a tool, a page, a session started or stopped — and once a
-second while a note is in front, because the counters move on their own. A line that moves on every
-frame is a line nobody can read, and re-shaping and re-laying-out text on every frame is exactly what
-made the top of the window look like it was flickering while writing. What needs a clock to be
-readable is a **session**, which a person starts and stops by hand: `Ctrl+M` for both, because a
-session is a stopwatch and starting it and stopping it are the same gesture a moment apart. While it
-runs it says only *that* it is running; what it measures — the wait between frames and the pen's own
-wait — is read once, afterwards. An error is the one thing allowed to force the line to be rebuilt at
-once, rather than waiting for the next second.
+Use **Ctrl+M** on Windows or **⌘M** on macOS to start and stop a session. [Status](STATUS.md)
+explains the readings, [trace fields](STATUS.md#9-reading-cheap_note_trace) and
+[log files](STATUS.md#10-reading-statuslog).
 
 ### Turning the bar off
 
@@ -246,23 +213,16 @@ The zoom pill holds two steps, the zoom itself, the two fits, and a lock. The zo
 read at, the number the page was laid out at — and stepping to 60% is a dozen presses, so a number typed
 into it is taken on Enter and understood as a percentage ("60" and "60%" are the same answer). It is given a
 fixed width so that stepping from 99% to 100% to 101% does not shuffle the buttons either side of it, and it
-shows the *view's* zoom at every frame (`sync_choosers`), whether the view changed by a press, a pinch, a
-pinch, a fit or a note being opened — a field that showed the number typed last would be showing a zoom the
+shows the *view's* zoom at every frame (`sync_choosers`), whether the view changed by a press, a pinch, a fit or a note being opened — a field that showed the number typed last would be showing a zoom the
 sheet is not drawn at. A click away puts the view's own number back rather than leaving a half-typed one, and
 a number the view will not take (nonsense, zero, or something outside its range) is refused out loud rather
 than snapped to the nearest limit. Zoom lives here rather than on the bar because it is reading, not writing,
 and the pill it sits in is the one the page commands left behind.
 
-**The lock holds the gestures off, and only the gestures** (`settings::Settings::zoom_locked`). A reader who
-has set a page to 60% and is writing on it wants it to stay at 60%: a palm settling onto a trackpad and a
-settling onto a trackpad and a stray pinch all move the zoom without being meant, and one of them landing
-mid-sentence takes the line being written away from the nib. Locked, a pinch, the right
-stick and Fit Width/Height do nothing — the fit says so on the status line rather than failing
-silently — while the two ways a zoom is
-*asked for*, the steps and the typed number, still work: a lock that stood in their way would be a lock with
-no key. It sits at the end of the pill, after a hairline, because it is not another way of moving the zoom but
-a statement about the gestures that do; it is the note's, like every other setting, and it says `(locked)` on
-the status line so that a Fit which did nothing reads as the lock rather than as a bug.
+**Zoom lock** (`settings::Settings::zoom_locked`) protects the current zoom from accidental
+pinches while writing. It also blocks Fit Width and Fit Height. The status line displays
+`(locked)` and explains why a fit request had no effect. You can still use the zoom steps
+or type a percentage. The note remembers the lock setting.
 
 The page's *own* commands — delete this page, turn it, and mark it — lead the bar's second row and stand
 bare on it, rather than in a pill: in the bar, every group does. They lead because a page *is* the sheet,
@@ -781,6 +741,10 @@ the unfinished bitmap.
 
 ## 9. Gestures
 
+Panning uses logical pixels. Scrolling toward the top moves the sheet down, bringing earlier
+content into view. Zooming keeps the point under the pointer fixed. The view stores the pan
+offset so the next frame can preserve that anchor. See [view.rs](../crates/note-ui/src/view.rs).
+
 The trackpad is the pointer this app's gesture rule was written for. A two-finger drag pans the sheet, and a
 pinch zooms about the point between the fingers, with the sheet moving the way the *view* was pushed.
 
@@ -806,7 +770,7 @@ accident:
   gesture *started* at with every reading of it, so the band is answered once per gesture. A scroll begun over the
   page begins outside it, and the paper fills the window. (That parenthetical is macOS' behaviour, not every
   platform's: Windows reports the *live cursor* per reading, which is why this gesture is not reliable there —
-  see [WINDOWS.md §3.1](WINDOWS.md#31-an-edge-swipe-never-turns-a-page).)
+  see [WINDOWS.md §3.1](WINDOWS.md#31-an-edge-swipes-origin-is-not-reliable).)
 - **The travel is signed and accumulated** (`EDGE_SWIPE_TRAVEL`, 80 logical px), and it has to be *away from* the
   edge that began it. A gesture that drifts out and comes back adds up to nothing, and a swipe pushing into the
   page from the rim is a pan, because the sign says so.
@@ -1333,31 +1297,3 @@ depends on, because the counters are an operating system's to give and `note-ui`
 ([MACOS.md](MACOS.md) §6). Both platforms answer with the same `Option<Vitals>`, so the two lines are
 comparable — which is the point, since the question "why does this feel different on Windows" is answered
 by numbers from both.
-
-## Where this document and the code part company
-
-`crates/note-ui/src/app.rs` keeps the reasoning where a reader needs it *at the line they are reading* — one line, and
-usually just the surprising half of it. This file keeps the argument: the measurements, the alternatives
-that were tried, and the failures that are the reason a rule exists.
-
-So if a change makes a sentence here false, **this is the file to change** — a stale reason is worse than
-no reason, because the next person will keep a rule whose justification has gone.
-
-
-
-Panning is a distance in logical pixels, in the direction of the scroll: up is earlier in the page, so a
-scroll taken away from the user moves the sheet *down* — the same rule a document viewer follows, applied
-to both axes. The left stick is the same distance asked for by a position rather than by a stream: it pans
-the *view*, so right is later in the page and the sheet moves left, and up is earlier in the page and the
-sheet moves down. The right stick's Y axis is the same kind of rate for the zoom, anchored on the window's
-centre; its X axis is not read for the zoom. While another application is in front, the same sticks are
-that application's pointer and scroll, and the shoulders are its buttons — the platform posts those
-events, and the view only decides how far. Zooming is *anchored* to a point, and the pan is stored rather than recomputed from a centre
-each frame for exactly that reason (`view.rs`).
-
-
-
-
-
-
-

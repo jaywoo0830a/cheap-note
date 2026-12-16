@@ -1,27 +1,17 @@
-# The interface's one scale
+# Interface scale and layout
 
-This document is the reasoning and the contract behind `crates/note-ui/src/design/`: the module that
-turns a design length into a whole number of logical pixels, whatever platform the app is running on.
-It is meant to be read beside [ARCHITECTURE.md](ARCHITECTURE.md) (what runs where) and
-[VIEW.md](VIEW.md) (why the view is arranged as it is).
+[Documentation](README.md) · [Project home](../README.md)
 
-> **Status.** The view consumes the module. `NoteApp` holds one `LayoutMetrics` snapshot and one
-> `TypeRamp`, the window-furniture and full-screen lengths are read from the snapshot, the bar's
-> **Scale** chooser replaces both in one transaction, and `crates/note-ui/src/prefs.rs` stores
-> `ScaleStep::index()` in `prefs.json` beside the notes. The palette follows the same step. The
-> type ramp's base is the theme's font size, which GPUI Kit also uses as the window's rem size, so
-> rem-based text, icons and control padding follow too. The bar's colour swatches and the ghost
-> cursor's body follow through `ScaleStep::factor`. What remains outside the scale is what §7.5
-> usually means: hairlines and selection rings, ink (including the cursor's nib mark), page zoom, and
-> the library's own theme radii and shadows.
+Use this guide when adding a control or changing spacing, text or icon sizes.
+Start with the [three kinds of scale](#1-three-different-things-called-scale), then choose
+a [token](#4-the-tokens) and check the [integration rules](#7-the-rules-for-wiring-it-in).
 
-If you read only one paragraph, read this one:
+Write lengths at 100% on a four-unit grid. The [design module](../crates/note-ui/src/design)
+maps seven quarter steps to whole logical pixels. The Scale chooser updates `LayoutMetrics`
+and `TypeRamp` together. [Preferences](../crates/note-ui/src/prefs.rs) stores the step locally.
 
-> **A design length is written once, in design units at 100%, on a four-unit grid. The person's scale
-> is one of seven quarter steps; a pure integer function turns the token and the step into whole
-> logical pixels. The platform's display density never enters the calculation. The same step
-> therefore produces the same logical layout on every machine, and the layout's arithmetic cannot
-> disagree with itself by a fraction of a pixel.**
+For the effect of a gesture on the sheet, see [page zoom](VIEW.md#9-gestures).
+For display density, see [platform services](MACOS.md#4-the-platform-services-one-each).
 
 ## 1. Three different things called “scale”
 

@@ -1,4 +1,4 @@
-"""Windowed acceptance suite for doc/CLI.md. Python 3.9+, standard library.
+"""Windowed acceptance suite for doc/LONG-NOTES.md. Python 3.9+, standard library.
 
 Run: python3 tests/long_note.py --base PATH --candidate PATH --profile mac4k120
      --output NEW_DIRECTORY [--timeout 600]

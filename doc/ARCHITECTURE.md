@@ -1,18 +1,17 @@
-# How cheap-note is put together
+# Architecture and data flow
 
-This document is the *shape* of the program: what runs where, which thread owns what, what crosses a
-thread boundary, and where each kind of work is allowed to happen. It is written to be read before
-changing something structural — the reasoning behind the view is in [VIEW.md](VIEW.md), and one
-stroke's journey to the disk and back is in [STORE.md](STORE.md). The diagrams are Mermaid, so they
-render where the file is read on GitHub.
+[Documentation](README.md) · [Project home](../README.md)
 
-If you read only one paragraph, read this one:
+Start with the [system diagram](#1-the-shape-in-one-picture), then follow a
+[pen reading](#3-a-reading-from-the-digitizer-to-the-screen) or a [PDF request](#5-the-document-path).
+Before changing a thread or a cache, check the [module map](#9-the-modules-by-job) and
+[invariants](#11-invariants-worth-knowing-before-touching-anything).
 
-> **One window, three renderers, and nothing waiting on a clock.** GPUI draws the interface; a Direct2D
-> layer of the app's own draws the desk, the paper and the ink *behind* it; the pen's ghost cursor is a
-> layered window *above* everything, fed straight from the pen thread. Each is woken by what actually
-> changed — a pen reading, a key, a page arriving — rather than by a display, and every path that could
-> block is on a thread of its own: the pen has one, and the note's SQLite file has one.
+The shared UI processes input and prepares the canvas. Each platform draws it, and a background
+writer stores edits. The diagram uses **Windows** names for native services. On [macOS](MACOS.md),
+Metal draws the ghost cursor in the canvas pass. [Windows](WINDOWS.md) uses a separate overlay.
+
+For visible behavior see [View](VIEW.md). For the bytes written to disk see [Storage](STORE.md).
 
 ## 1. The shape, in one picture
 
@@ -609,42 +608,8 @@ See [the status line](VIEW.md#the-status-line) for scheduling and [STATUS.md](ST
 * **macOS**, and **a GPU with Metal** — every Mac that runs the supported macOS has one, so this is
   effectively "a Mac". The canvas is `CAMetalLayer` + Metal (`apps/macos/src/platform/metal.rs`); there is
   no software path here either. See [MACOS.md](MACOS.md).
-* **Rust 1.90+** (see `Cargo.toml`), and the pinned dependency versions in it.
-* **Workspace layout.** The [five members](../README.md#workspace-members) include two portable
-  crates, two native apps and the macOS pen library. The apps depend on the view, which depends
-  on the format. Each app implements the [platform traits](../crates/note-ui/src/platform.rs).
-* **Pdfium is not in the repository.** It is downloaded into `vendor/` (`vendor/README.md`; the current
-  build is 160.0.8179.0), and a build copies the platform's library (`pdfium.dll`; the loader also
-  knows `libpdfium.dylib` and `libpdfium.so`) from `vendor/lib` next to the executable it produces, so
-  a release build is a *pair* of files that work from anywhere. A fresh clone starts, draws and writes
-  ink without it; only opening a PDF needs it, and the status line says so when it is missing. The
-  loader is `libloading` — one `dlopen`/`LoadLibrary` behind one API — which is why this is the one
-  thing in the view that would otherwise have needed a platform crate: there is not one in its manifest
-  at all.
 
-```text
-cargo run  -p cheap-note --release          # Windows: opens on the home list; Escape returns to it
-cargo run  -p cheap-note-macos --release     # macOS:   the same binary, `cheap-note`
-cargo test --workspace                       # every crate, on either platform
-```
-
-`cargo test --workspace` works on both platforms: the app for the *other* one compiles to a stub (its
-platform modules are `#[cfg(windows)]` / only in `apps/macos`), so naming the crates by hand is no longer
-necessary. `cargo run` with a path argument opens that file's note and skips the list — which is what a
-file association, a shortcut, or a drag onto the executable becomes.
-
-The documents are meant to be read together:
-
-| Document | Answers |
-|---|---|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | this one: what runs where, and what may wait for what |
-| [VIEW.md](VIEW.md) | why the view is the way it is: the frame loop, the bar, the sheet, the gestures, the pen's rules |
-| [DESIGN.md](DESIGN.md) | the interface's one scale: design units, exact quarter steps, and how the view consumes them |
-| [STORE.md](STORE.md) | one stroke's journey to the disk and back |
-| [MACOS.md](MACOS.md) | the macOS port: what the seam gives you, and what only a Mac can do |
-
-
-
-
-
-
+For [run and test commands](../README.md#run-the-app), start at the project root.
+The [toolchain file](../rust-toolchain.toml) selects the build compiler. The package manifests
+declare the minimum Rust version. Both apps use the [same build helper](../apps/shared/pdfium.rs)
+to copy [Pdfium](../vendor/README.md) next to the executable.

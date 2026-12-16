@@ -32,16 +32,16 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::list::{List, ListDelegate, ListEvent, ListItem, ListState};
+use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, IndexPath};
 use gpui_kit::*;
 
-use crate::app::{window_px, NoteApp};
+use crate::app::NoteApp;
 use crate::bookmarks::Bookmarks;
 use crate::design::LayoutMetrics;
 use crate::keys;
+use crate::list_screen::{ListScreen, ListText};
 use crate::pages::Pages;
 use crate::pdfium::OutlineEntry;
 
@@ -158,43 +158,16 @@ fn flatten(
 /// The list itself — highlight, scrolling, keyboard — belongs to the component (see
 /// [`OutlineDelegate`]), as on the bookmark screen. What this type adds is the two things the app has to
 /// know: whether the sheet is hidden behind a screen, and whether the keyboard has been handed over.
-pub struct Outline {
-    /// The list that draws the document's contents.
-    list: Entity<ListState<OutlineDelegate>>,
-    /// Whether the screen is in front of the note.
-    open: bool,
-    /// Whether the keyboard still has to be put on the list, on a frame that has a window.
-    pending: bool,
-}
+pub type Outline = ListScreen<OutlineDelegate>;
 
 impl Outline {
-    /// The screen, built once: an empty list, with the app wired to it.
     pub fn new(window: &mut Window, cx: &mut Context<NoteApp>) -> Self {
-        // Taken from the *app's* context, before the list's own context exists: what the delegate holds a
-        // reference to is the app, not the list it belongs to.
-        let app = cx.weak_entity();
-        let list = cx.new(|cx| ListState::new(OutlineDelegate::new(app), window, cx));
-
-        // Escape means *cancel* to the list — it takes the highlight off the row — and to this screen it
-        // is the way back to the note, exactly as it is on the bookmark screen. The list eats that key, so
-        // the list is where the screen is closed from.
-        cx.subscribe(&list, |app, _, event: &ListEvent, cx| {
-            if matches!(event, ListEvent::Cancel) {
-                app.hide_outline(cx);
-            }
-        })
-        .detach();
-
-        Outline {
-            list,
-            open: false,
-            pending: false,
-        }
-    }
-
-    /// Whether the screen is in front of the note.
-    pub fn is_open(&self) -> bool {
-        self.open
+        Self::with_delegate(
+            OutlineDelegate::new(cx.weak_entity()),
+            NoteApp::hide_outline,
+            window,
+            cx,
+        )
     }
 
     /// Puts the screen in front of the note, holding the document's contents.
@@ -202,13 +175,7 @@ impl Outline {
     /// The rows are composed by the caller on the way in, and the highlight starts on the row for the page
     /// in front when there is one (see [`OutlineDelegate::start`]).
     pub fn show(&mut self, pages: OutlinePages, cx: &mut Context<NoteApp>) {
-        self.list.update(cx, |state, cx| {
-            state.delegate_mut().start(pages);
-            cx.notify();
-        });
-
-        self.open = true;
-        self.pending = true;
+        self.open(cx, |delegate| delegate.start(pages));
     }
 
     /// Tells a screen that is already up what the note says now, leaving the highlight where it was.
@@ -216,25 +183,7 @@ impl Outline {
     /// What bookmarking a row's page from the screen comes through: the row is still the row the reader
     /// is on, and only what its menu will do has changed.
     pub fn refresh(&mut self, pages: OutlinePages, cx: &mut Context<NoteApp>) {
-        self.list.update(cx, |state, cx| {
-            state.delegate_mut().set(pages);
-            cx.notify();
-        });
-    }
-
-    /// Takes the screen away, leaving the note exactly as it was.
-    pub fn hide(&mut self) {
-        self.open = false;
-    }
-
-    /// Hands the keyboard to the list, on the first frame that has a window to hand it with.
-    pub fn settle(&mut self, window: &mut Window, cx: &mut Context<NoteApp>) {
-        if !self.pending {
-            return;
-        }
-
-        self.pending = false;
-        self.list.update(cx, |state, cx| state.focus(window, cx));
+        self.update_rows(cx, |delegate| delegate.set(pages));
     }
 
     /// The *note* page the list has highlighted, which is what a bookmark command acts on while this
@@ -254,52 +203,6 @@ impl Outline {
         metrics: LayoutMetrics,
         cx: &mut Context<NoteApp>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (desk, ink, card, hairline, radius) = (
-            theme.background,
-            theme.foreground,
-            theme.title_bar,
-            theme.border,
-            px(window_px(metrics.radius_large)),
-        );
-
-        v_flex()
-            .id("outline")
-            .size_full()
-            .bg(desk)
-            .text_color(ink)
-            // The chords that are the app's rather than the list's: the bookmark chord still marks the page the list
-            // is pointing at. Everything else the keyboard does here belongs to the list, which has the
-            // focus. `title` is the note's name, which the app passes in rather than this screen reaching
-            // for it: the same arrangement the other screen uses.
-            .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
-                app.outline_key_down(event, window, cx)
-            }))
-            .child(self.header(title, metrics, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .w_full()
-                    .px(px(window_px(metrics.screen_margin)))
-                    .child(
-                        v_flex()
-                            .size_full()
-                            .rounded(radius)
-                            .bg(card)
-                            .border_1()
-                            .border_color(hairline)
-                            .shadow_md()
-                            .child(List::new(&self.list).size_full()),
-                    ),
-            )
-            .child(self.footer(message, metrics, cx))
-            .into_any_element()
-    }
-
-    /// The top of the screen: what this list is, and where it came from.
-    fn header(&self, title: &str, metrics: LayoutMetrics, cx: &mut Context<NoteApp>) -> AnyElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
         let (count, document) = {
             let delegate = self.list.read(cx).delegate();
             (delegate.pages.count(), delegate.pages.document.clone())
@@ -325,53 +228,22 @@ impl Outline {
             )
         };
 
-        v_flex()
-            .gap(px(window_px(metrics.space_1)))
-            .px(px(window_px(metrics.screen_margin)))
-            .pt(px(40.0))
-            .pb(px(18.0))
-            .child(
-                Label::new(if title.is_empty() {
+        self.layout(
+            "outline",
+            NoteApp::outline_key_down,
+            ListText {
+                heading: if title.is_empty() {
                     String::from("Contents")
                 } else {
                     format!("Contents \u{2014} {title}")
-                })
-                .text_lg()
-                .font_weight(FontWeight::BOLD),
-            )
-            .child(Label::new(caption).text_sm().text_color(muted))
-            .into_any_element()
-    }
-
-    /// The bottom line: what a row's menu holds, and whatever the app last said.
-    fn footer(
-        &self,
-        message: &str,
-        metrics: LayoutMetrics,
-        cx: &mut Context<NoteApp>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let hairline = theme.border;
-
-        let mut bar = StatusBar::new()
-            .w_full()
-            .px(px(window_px(metrics.screen_margin)))
-            .py(px(window_px(metrics.space_2)))
-            .bg(theme.transparent)
-            .border_t_1()
-            .border_color(hairline)
-            .left(
-                Label::new("right-click a row to bookmark its page, or take that bookmark off")
-                    .text_sm()
-                    .text_color(muted),
-            );
-
-        if !message.is_empty() {
-            bar = bar.right(Label::new(message.to_string()).text_sm().text_color(muted));
-        }
-
-        bar.into_any_element()
+                },
+                caption,
+                hint: "right-click a row to bookmark its page, or take that bookmark off",
+            },
+            message,
+            metrics,
+            cx,
+        )
     }
 }
 

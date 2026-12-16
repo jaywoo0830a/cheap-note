@@ -40,6 +40,7 @@
 //! | [`store`]   | the note's SQLite file: the schema, the batch write, the read path (the format's) |
 //! | [`note`]    | a note as a folder, the writer thread, and the file it is carried in (the format's) |
 //! | [`recent`]  | what has been opened, and the index of it the app keeps             |
+//! | `list_screen` | shared focus and layout for bookmarks and the document outline |
 //! | [`home`]    | the screen that offers what was opened, and what it does            |
 //! | [`app`]     | the view: the bar and the pills, canvas painting, the two pumps     |
 //! | [`timing`]  | what every hot path costs, measured rather than guessed            |
@@ -50,15 +51,11 @@
 //!
 //! ## Two boundaries, and they face opposite ways
 //!
-//! [`pages`], [`store`], [`note`] and [`settings`] are re-exports of the `note-format` crate: what a
-//! note *is* on disk is not the application's, and nothing in that crate knows about a window, a pen
-//! or a GPU. This crate depends on the format; the format depends on nothing here.
+//! The view imports `history`, `pages`, `store`, `note` and `settings` from `note_format`.
+//! The format owns the on-disk representation and has no dependency on the view.
 //!
-//! Below this crate is a platform, and it depends on this crate rather than the other way round. What
-//! a platform lends is in [`platform`] — a pen to read, a ghost cursor to follow the nib, a pointer to
-//! hide, and a surface to paint the desk and the ink on — and `apps/windows` is one implementation
-//! of those. A macOS build would be another, and would leave everything above the seam alone; the
-//! work that build needs is written down in `doc/MACOS.md`.
+//! The Windows and macOS apps implement [`platform`] for their respective input and graphics APIs.
+//! Both run the same [`bench`] workloads and supply their own backend timings.
 //!
 //! ## The documents
 //!
@@ -87,16 +84,16 @@ pub mod input;
 pub mod paint;
 pub mod platform;
 
+use note_format::{history, note, pages, settings, store};
+
 mod app;
 mod bookmarks;
 mod canvas;
-mod history;
 mod home;
 mod keys;
+mod list_screen;
 pub mod memory_report;
-mod note;
 mod outline;
-mod pages;
 mod pdf;
 mod pdfium;
 mod pen_gesture;
@@ -104,9 +101,7 @@ pub mod power_report;
 mod prefs;
 mod recent;
 pub mod report;
-mod settings;
 mod status_log;
-mod store;
 mod theme;
 mod timing;
 mod view;

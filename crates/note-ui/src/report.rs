@@ -140,16 +140,25 @@ pub enum Value {
     Absent(&'static str),
 }
 
+impl From<&Value> for serde_json::Value {
+    fn from(value: &Value) -> Self {
+        match *value {
+            Value::Count(n) => n.into(),
+            Value::Signed(n) => n.into(),
+            Value::Text(text) => text.into(),
+            // serde_json represents non-finite readings as null.
+            Value::Millis(n) | Value::Joules(n) => n.into(),
+            Value::Absent(_) => Self::Null,
+        }
+    }
+}
+
 impl Value {
-    /// The value as JSON, on its own.
+    /// A standalone cell keeps the compact spelling of integral measurements.
     pub fn json(&self) -> String {
         match self {
-            Value::Count(n) => n.to_string(),
-            Value::Millis(ms) => format!("{ms}"),
-            Value::Signed(n) => n.to_string(),
-            Value::Text(text) => format!("\"{}\"", json_escape(text)),
-            Value::Joules(energy) => format!("{energy}"),
-            Value::Absent(_) => String::from("null"),
+            Self::Millis(n) | Self::Joules(n) if n.is_finite() => n.to_string(),
+            _ => serde_json::Value::from(self).to_string(),
         }
     }
 
@@ -157,17 +166,20 @@ impl Value {
     pub fn cell(&self) -> String {
         match self {
             Value::Count(n) => n.to_string(),
-            Value::Millis(ms) => format!("{ms:.2}"),
+            Value::Millis(n) | Value::Joules(n) if n.is_finite() => format!("{n:.2}"),
             Value::Signed(n) => format!("{n:+}"),
             Value::Text(text) => String::from(*text),
-            Value::Joules(energy) => format!("{energy:.2}"),
-            Value::Absent(_) => String::from("—"),
+            Value::Millis(_) | Value::Joules(_) | Value::Absent(_) => String::from("—"),
         }
     }
 
     /// Whether this value was measured at all.
     pub fn is_present(&self) -> bool {
-        !matches!(self, Value::Absent(_))
+        match self {
+            Self::Absent(_) => false,
+            Self::Millis(n) | Self::Joules(n) => n.is_finite(),
+            _ => true,
+        }
     }
 }
 
@@ -308,27 +320,6 @@ impl Report {
     }
 }
 
-/// JSON string escaping, because these reports carry note names and paths.
-fn json_escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-
-    out
-}
-
 /// Renders `report` in `format`.
 ///
 /// The two shapes come from the same fields, so a number cannot differ between them.
@@ -408,80 +399,47 @@ fn table(report: &Report) -> String {
 /// Every field is always present, so a parser sees the same keys whatever the command or platform. What
 /// varies is the *values*: `null` for something not measured, and `unmeasured` naming why.
 fn json(report: &Report) -> String {
-    let mut out = String::from("{\n");
+    use serde_json::{json, Map, Value as Json};
 
-    let _ = writeln!(out, "  \"command\": \"{}\",", report.command.name());
-    let _ = writeln!(out, "  \"platform\": \"{}\",", report.platform);
-    let _ = writeln!(out, "  \"tool\": \"{}\",", json_escape(&report.tool));
-
-    let measured: Vec<String> = report
-        .measured()
+    let rows: Vec<_> = report
+        .rows
         .iter()
-        .map(|column| format!("\"{}\"", json_escape(column)))
-        .collect();
-    let _ = writeln!(out, "  \"measured\": [{}],", measured.join(", "));
-
-    let unmeasured: Vec<String> = report
-        .unmeasured
-        .iter()
-        .map(|(column, reason)| {
-            format!(
-                "{{ \"column\": \"{}\", \"reason\": \"{}\" }}",
-                json_escape(column),
-                json_escape(reason)
-            )
+        .map(|row| {
+            let mut fields = Map::new();
+            fields.insert("label".into(), Json::from(row.label.as_str()));
+            for (i, &column) in report.columns.iter().enumerate() {
+                fields.insert(
+                    column.into(),
+                    row.values.get(i).map_or(Json::Null, Json::from),
+                );
+            }
+            Json::Object(fields)
         })
         .collect();
-    let _ = writeln!(out, "  \"unmeasured\": [{}],", unmeasured.join(", "));
-
-    let columns: Vec<String> = report
-        .columns
-        .iter()
-        .map(|column| format!("\"{}\"", json_escape(column)))
-        .collect();
-    let _ = writeln!(out, "  \"columns\": [{}],", columns.join(", "));
-
-    out.push_str("  \"rows\": [\n");
-    for (at, row) in report.rows.iter().enumerate() {
-        let mut fields = vec![format!("\"label\": \"{}\"", json_escape(&row.label))];
-
-        for (position, column) in report.columns.iter().enumerate() {
-            let value = row
-                .values
-                .get(position)
-                .map_or_else(|| String::from("null"), Value::json);
-            fields.push(format!("\"{}\": {value}", json_escape(column)));
-        }
-
-        let comma = if at + 1 == report.rows.len() { "" } else { "," };
-        let _ = writeln!(out, "    {{ {} }}{comma}", fields.join(", "));
-    }
-    out.push_str("  ],\n");
-
-    let summary: Vec<String> = report
+    let summary: Map<_, _> = report
         .summary
         .iter()
-        .map(|(name, value)| format!("\"{}\": {}", json_escape(name), value.json()))
+        .map(|(name, value)| (name.clone(), Json::from(value)))
         .collect();
-    let _ = writeln!(out, "  \"summary\": {{ {} }},", summary.join(", "));
-
-    let verdict = match report.verdict {
-        Verdict::Ok => "ok",
-        Verdict::Failed => "failed",
-        Verdict::Skipped => "skipped",
-    };
-    let _ = writeln!(out, "  \"verdict\": \"{verdict}\",");
-    let _ = writeln!(out, "  \"exit_code\": {},", report.verdict.exit_code());
-
-    match &report.note {
-        Some(note) => {
-            let _ = writeln!(out, "  \"note\": \"{}\"", json_escape(note));
-        }
-        None => out.push_str("  \"note\": null\n"),
-    }
-
-    out.push_str("}\n");
-    out
+    let unmeasured: Vec<_> = report
+        .unmeasured
+        .iter()
+        .map(|(column, reason)| json!({"column": column, "reason": reason}))
+        .collect();
+    let output = json!({
+        "command": report.command.name(),
+        "platform": report.platform,
+        "tool": report.tool,
+        "measured": report.measured(),
+        "unmeasured": unmeasured,
+        "columns": report.columns,
+        "rows": rows,
+        "summary": summary,
+        "verdict": report.verdict.word().to_ascii_lowercase(),
+        "exit_code": report.verdict.exit_code(),
+        "note": report.note,
+    });
+    format!("{output:#}\n")
 }
 
 /// The arguments both commands share, taken off the front of a command line.
@@ -514,32 +472,28 @@ impl Options {
     /// is wrong. A `--` stops the scan, so a path that begins with a dash can still be passed.
     pub fn parse(args: &[String]) -> Result<Self, String> {
         let mut options = Options::default();
-        let mut at = 0;
-
-        while at < args.len() {
-            let arg = args[at].as_str();
-
-            match arg {
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let name = match arg.as_str() {
                 "--" => {
-                    options.rest.extend(args[at + 1..].iter().cloned());
+                    options.rest.extend(args.cloned());
                     break;
                 }
-                "--help" | "-h" => options.help = true,
-                "--format" => {
-                    at += 1;
-                    let name = args.get(at).ok_or("--format needs table or json")?;
-                    options.format = Format::from_name(name)
-                        .ok_or_else(|| format!("unknown format: {name} (table or json)"))?;
+                "--help" | "-h" => {
+                    options.help = true;
+                    continue;
                 }
-                other if other.starts_with("--format=") => {
-                    let name = &other["--format=".len()..];
-                    options.format = Format::from_name(name)
-                        .ok_or_else(|| format!("unknown format: {name} (table or json)"))?;
-                }
-                _ => options.rest.push(args[at].clone()),
-            }
-
-            at += 1;
+                "--format" => args.next().ok_or("--format needs table or json")?.as_str(),
+                other => match other.strip_prefix("--format=") {
+                    Some(name) => name,
+                    None => {
+                        options.rest.push(arg.clone());
+                        continue;
+                    }
+                },
+            };
+            options.format = Format::from_name(name)
+                .ok_or_else(|| format!("unknown format: {name} (table or json)"))?;
         }
 
         Ok(options)
@@ -600,12 +554,12 @@ impl Budget {
     /// the unearned success the module's third rule forbids, so it skips.
     pub fn judge(&self, columns: &[&'static str], rows: &[Row]) -> (Verdict, Option<String>) {
         let mut over: Vec<String> = Vec::new();
-        let mut missing = false;
+        let mut missing = rows.is_empty();
 
         for row in rows {
             for column in Self::COLUMNS {
                 match row.get(columns, column) {
-                    Some(Value::Millis(spent)) => {
+                    Some(Value::Millis(spent)) if spent.is_finite() && *spent >= 0.0 => {
                         if *spent > self.max_ms {
                             over.push(format!("{} {column} {spent:.2}", row.label));
                         }
@@ -645,12 +599,16 @@ impl Budget {
 
 /// Writes `report` to `out` in `format`, and returns the exit code it carries.
 ///
-/// Both commands end here, so an exit code cannot drift from the verdict in the table: it is read off
-/// the same [`Verdict`].
+/// An undelivered report exits with code 2, even when all measurements passed.
 pub fn emit(report: &Report, format: Format, out: &mut impl std::io::Write) -> i32 {
-    let _ = out.write_all(render(report, format).as_bytes());
-    let _ = out.flush();
-    report.verdict.exit_code()
+    write_output(out, &render(report, format), report.verdict.exit_code())
+}
+
+pub(crate) fn write_output(out: &mut impl std::io::Write, text: &str, code: i32) -> i32 {
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Ok(()) => code,
+        Err(_) => 2,
+    }
 }
 
 #[cfg(test)]
@@ -841,10 +799,28 @@ mod tests {
         assert!(zero.is_present(), "a measured zero is a measurement");
     }
 
-    /// The JSON is one object with every key, and it parses.
-    ///
-    /// Parsed with `serde_json` *in the test*, not in the command: the command's own rendering must not
-    /// need a JSON library to be right, and the test is what checks it is.
+    #[test]
+    fn an_empty_run_or_an_invalid_duration_cannot_earn_a_pass() {
+        let budget = Budget { max_ms: 10. };
+        assert_eq!(budget.judge(&Budget::COLUMNS, &[]).0, Verdict::Skipped);
+        for n in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.] {
+            let row = Row::new("bad", vec![Value::Millis(n), Value::Millis(1.)]);
+            assert_eq!(budget.judge(&Budget::COLUMNS, &[row]).0, Verdict::Skipped);
+        }
+        let mut report = Report::new(Command::Bench, "a\"b", "test").columns(&["time", "energy"]);
+        report.push(Row::new(
+            "bad",
+            vec![Value::Millis(f64::NAN), Value::Joules(f64::INFINITY)],
+        ));
+        let parsed: serde_json::Value =
+            serde_json::from_str(&render(&report, Format::Json)).unwrap();
+        assert_eq!(parsed["platform"], "a\"b");
+        assert_eq!(
+            parsed["rows"][0],
+            serde_json::json!({"label":"bad","time":null,"energy":null})
+        );
+    }
+
     #[test]
     fn the_json_is_one_object_with_every_key() {
         let parsed: serde_json::Value =
@@ -871,6 +847,13 @@ mod tests {
         assert_eq!(parsed["verdict"], "failed");
         assert_eq!(parsed["rows"][0]["gpu"], serde_json::Value::Null);
         assert_eq!(parsed["rows"][1]["delta"], 70);
+        let fields: Vec<_> = parsed["rows"][0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(fields, ["label", "rss", "delta", "cache", "gpu", "pages"]);
         assert_eq!(parsed["unmeasured"][0]["column"], "gpu");
         assert_eq!(
             parsed["measured"],
@@ -990,5 +973,31 @@ mod tests {
         );
         assert!(text.contains("FAILED"));
         assert!(text.contains("allowance 64 MiB"));
+    }
+
+    #[test]
+    fn a_failed_write_or_flush_cannot_pass() {
+        struct Sink {
+            fail_write: bool,
+        }
+        impl std::io::Write for Sink {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if self.fail_write {
+                    Err(std::io::ErrorKind::BrokenPipe.into())
+                } else {
+                    Ok(bytes.len())
+                }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                if self.fail_write {
+                    Ok(())
+                } else {
+                    Err(std::io::ErrorKind::BrokenPipe.into())
+                }
+            }
+        }
+        for fail_write in [true, false] {
+            assert_eq!(emit(&sample(), Format::Json, &mut Sink { fail_write }), 2);
+        }
     }
 }

@@ -43,8 +43,7 @@ pub fn run(paths: &[PathBuf], format: Format) -> i32 {
         }
     };
 
-    console::deliver(&report, FALLBACK_FILE);
-    code
+    console::deliver(&report, FALLBACK_FILE, code)
 }
 
 /// The name of the fallback report, beside the executable or in the temporary directory.

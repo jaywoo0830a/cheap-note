@@ -71,26 +71,28 @@ fn main() {
     }
 
     if args.first().map(String::as_str) == Some(note_ui::memory_report::FLAG) {
-        let options = match note_ui::report::Options::parse(&args[1..]) {
-            Ok(options) => options,
+        use note_ui::memory_report::Command;
+        let (paths, format) = match Command::parse(&args[1..]) {
+            Ok(Command::Help) => {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                let result = out
+                    .write_all(note_ui::memory_report::usage().as_bytes())
+                    .and_then(|()| out.flush());
+                std::process::exit(if result.is_ok() { 0 } else { 2 });
+            }
+            Ok(Command::Measure { paths, format }) => (paths, format),
             Err(error) => {
                 eprintln!("cheap-note: {error}");
                 std::process::exit(2);
             }
         };
-
-        let mut stats = platform::vitals::ProcessStats::install();
-
-        let code = match stats.as_mut() {
-            Some(stats) => note_ui::memory_report::run_in(
-                &options
-                    .rest
-                    .iter()
-                    .map(std::path::PathBuf::from)
-                    .collect::<Vec<_>>(),
-                stats,
+        let code = match platform::vitals::ProcessStats::install() {
+            Some(mut stats) => note_ui::memory_report::run_in(
+                &paths,
+                &mut stats,
                 &mut std::io::stdout(),
-                options.format,
+                format,
                 "macos",
             ),
             None => {

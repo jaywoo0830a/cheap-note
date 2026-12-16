@@ -39,7 +39,11 @@ device_query = "4"
 # the bundled palette (see `src/theme.rs`). A *note*'s JSON — its page list and its settings — is
 # serialised by `note-format`, which pins the same versions.
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "1"
+# Keep report fields in the same order as the table columns.
+serde_json = { version = "1", features = ["preserve_order"] }
+
+# The memory report owns a unique scratch note for the duration of the measurement.
+tempfile = "3"
 # Ergonomic custom error types.
 thiserror = "=2.0.21"
 # Ergonomic error propagation at the application boundary.

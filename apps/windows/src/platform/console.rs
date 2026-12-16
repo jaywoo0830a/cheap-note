@@ -18,8 +18,8 @@
 //! If neither exists — a launch from Explorer, or a terminal that refused the attach — the output is
 //! written beside the executable, with the temporary directory as the fallback. The caller names that
 //! file, because the two commands write different measurements: `cheap-note-memory-report.txt` and
-//! `cheap-note-bench.txt`. The exit code is the command's own either way, so a CI job sees the verdict
-//! even when it redirected the output itself.
+//! `cheap-note-bench.txt`. Successful delivery preserves the command exit code. If every destination fails,
+//! delivery returns code 2.
 //!
 //! ## SAFETY: module-wide
 //!
@@ -37,18 +37,15 @@ use std::path::PathBuf;
 /// The output is buffered rather than streamed because it has to be offered to a console and a file in
 /// turn: a writer that had already emitted half of it to a failing handle could not then put the whole
 /// of it in the fallback file. It is a handful of rows, so the buffer costs nothing worth naming.
-pub fn deliver(output: &[u8], fallback: &str) {
-    if write_to_console(output) {
-        return;
+pub fn deliver(output: &[u8], fallback: &str, code: i32) -> i32 {
+    if write_to_console(output)
+        || beside_exe(fallback).is_some_and(|path| std::fs::write(path, output).is_ok())
+        || std::fs::write(std::env::temp_dir().join(fallback), output).is_ok()
+    {
+        code
+    } else {
+        2
     }
-
-    if let Some(path) = beside_exe(fallback) {
-        if std::fs::write(&path, output).is_ok() {
-            return;
-        }
-    }
-
-    let _ = std::fs::write(std::env::temp_dir().join(fallback), output);
 }
 
 /// Attaches to the parent console when there is one, then writes to stdout or `CONOUT$`.
@@ -68,33 +65,25 @@ fn write_to_console(output: &[u8]) -> bool {
     // Note names can be Korean, and the console's default code page is not UTF-8. Save the old one:
     // this console belongs to the shell that started us, and a measuring command should not leave the
     // reader's next prompt in a different encoding than it found it.
+    struct RestoreCodePage(u32);
+    impl Drop for RestoreCodePage {
+        fn drop(&mut self) {
+            let _ = unsafe { SetConsoleOutputCP(self.0) };
+        }
+    }
     let previous = unsafe { GetConsoleOutputCP() };
-    let _ = unsafe { SetConsoleOutputCP(65001) };
+    let _restore =
+        (previous != 0 && previous != 65001 && unsafe { SetConsoleOutputCP(65001) }.is_ok())
+            .then_some(previous)
+            .map(RestoreCodePage);
 
-    let mut wrote = false;
-
-    {
-        let mut stdout = std::io::stdout().lock();
-        if stdout.write_all(output).is_ok() && stdout.flush().is_ok() {
-            wrote = true;
-        }
-    }
-
-    // The standard handle can be missing in a windows-subsystem image even after the attach. `CONOUT$`
-    // is the device itself, so it does not depend on what the image inherited.
-    if !wrote {
-        if let Ok(mut console) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
-            if console.write_all(output).is_ok() && console.flush().is_ok() {
-                wrote = true;
-            }
-        }
-    }
-
-    if previous != 0 && previous != 65001 {
-        let _ = unsafe { SetConsoleOutputCP(previous) };
-    }
-
-    wrote
+    let write = |target: &mut dyn Write| target.write_all(output).and_then(|()| target.flush());
+    write(&mut std::io::stdout().lock()).is_ok()
+        || std::fs::OpenOptions::new()
+            .write(true)
+            .open("CONOUT$")
+            .and_then(|mut console| write(&mut console))
+            .is_ok()
 }
 
 /// The fallback's first choice: beside the executable.

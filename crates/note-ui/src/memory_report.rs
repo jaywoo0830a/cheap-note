@@ -74,6 +74,29 @@ pub const INK_TOLERANCE_BYTES: u64 = 32 * 1024 * 1024;
 /// The flag that asks for this report rather than a window.
 pub const FLAG: &str = "--memory-report";
 
+/// A help request never opens a note or installs process counters.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Command {
+    Help,
+    Measure {
+        paths: Vec<PathBuf>,
+        format: crate::report::Format,
+    },
+}
+
+impl Command {
+    pub fn parse(args: &[String]) -> Result<Self, String> {
+        let options = crate::report::Options::parse(args)?;
+        if options.help {
+            return Ok(Self::Help);
+        }
+        Ok(Self::Measure {
+            paths: options.rest.into_iter().map(PathBuf::from).collect(),
+            format: options.format,
+        })
+    }
+}
+
 /// The command line this report accepts, for a mistaken invocation.
 ///
 /// One sentence rather than a line per platform: both mains dispatch on the same flag and both hand
@@ -346,14 +369,8 @@ pub fn run_in(
     match collect(paths, stats) {
         Ok(report) => match format {
             crate::report::Format::Table => {
-                let _ = write!(out, "{}", report.render());
-                let _ = out.flush();
-
-                if report.is_clean() {
-                    0
-                } else {
-                    1
-                }
+                let code = i32::from(!report.is_clean());
+                crate::report::write_output(out, &report.render(), code)
             }
             crate::report::Format::Json => {
                 let contract = to_contract(&report, platform);
@@ -547,7 +564,7 @@ pub fn collect(
         ));
     }
 
-    collect_ink(stats, &mut steps);
+    collect_ink(stats, &mut steps).map_err(|e| format!("ink measurement failed: {e}"))?;
 
     Ok(Report { steps })
 }
@@ -592,7 +609,8 @@ fn open(path: &Path) -> Result<Opened, String> {
     };
 
     if pdf.is_loaded() {
-        let _ = pdf.render_page(PageRequest::new(0, lean.pixel_ceiling()));
+        pdf.render_page(PageRequest::new(0, lean.pixel_ceiling()))
+            .map_err(|e| e.to_string())?;
     }
 
     Ok(Opened { _note: note, pdf })
@@ -644,16 +662,20 @@ const SCENARIO_RUNGS: usize = 6;
 ///
 /// The rows are written whether or not the run has notes to open, because these scenarios need none: an
 /// ink-only leak is invisible to a `--memory-report` of a textbook and is the larger of the two halves.
-fn collect_ink(stats: &mut dyn crate::platform::SystemStats, steps: &mut Vec<Step>) {
+fn collect_ink(
+    stats: &mut dyn crate::platform::SystemStats,
+    steps: &mut Vec<Step>,
+) -> note_format::Result<()> {
     collect_pages(stats, steps);
     collect_undo(stats, steps);
     collect_zoom(stats, steps);
-    collect_note_writes(stats, steps);
+    collect_note_writes(stats, steps)?;
 
     // The last row, so that the verdict is about the process after *everything* has been given up rather
     // than about whichever scenario happened to run last. Without it a reader has to know the order of
     // the scenarios to read the summary, and the summary is the line they will look at.
     steps.push(measure(String::from("end"), Kind::Ink, None, stats));
+    Ok(())
 }
 
 /// A few strokes of the shape a hand makes, for a scenario page to hold.
@@ -816,69 +838,41 @@ fn collect_zoom(stats: &mut dyn crate::platform::SystemStats, steps: &mut Vec<St
 /// The writer is a thread with its own SQLite connection, and the note is a folder — both are state that
 /// lives outside the page cache and would not be released with it. This is the one scenario that needs a
 /// note on disk, so it makes one in the temporary directory and removes it afterwards.
-fn collect_note_writes(stats: &mut dyn crate::platform::SystemStats, steps: &mut Vec<Step>) {
-    let Ok(folder) = scenario_note_folder() else {
+fn collect_note_writes(
+    stats: &mut dyn crate::platform::SystemStats,
+    steps: &mut Vec<Step>,
+) -> note_format::Result<()> {
+    let folder = tempfile::Builder::new()
+        .prefix("cheap-note-report-")
+        .tempdir()?;
+    {
+        let mut note = Note::open(folder.path())?;
+        // Hold both connections through the first reading. Synchronous writes
+        // keep the measurement independent of how quickly the queue drains.
+        let writer = crate::note::NoteWriter::spawn(note.dir())?;
+        let written = write_scenario_note(&mut note);
         steps.push(measure(
-            String::from("note: could not make one"),
+            format!("note: {SCENARIO_PAGES} pages written"),
             Kind::Ink,
             None,
             stats,
         ));
-        return;
-    };
-
-    let written = write_scenario_note(&folder);
-
-    steps.push(measure(
-        format!("note: {written} pages written"),
-        Kind::Ink,
-        None,
-        stats,
-    ));
-
-    // Dropping the note is what closes its writer thread and its connection — the drop the app performs
-    // when a reader leaves a note.
-    drop(open(&folder));
-
+        drop(note);
+        let finished = writer.finish();
+        written?;
+        finished?;
+    }
     steps.push(measure(
         String::from("note: closed"),
         Kind::Ink,
         None,
         stats,
     ));
-
-    // The folder is the report's, not the reader's: it was made to be measured and is not anyone's note.
-    let _ = std::fs::remove_dir_all(&folder);
+    folder.close()?;
+    Ok(())
 }
 
-/// Makes an empty folder in the temporary directory for a scenario note.
-fn scenario_note_folder() -> Result<PathBuf, std::io::Error> {
-    let base = std::env::temp_dir().join(format!("cheap-note-report-{}", std::process::id()));
-
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base)?;
-
-    Ok(base)
-}
-
-/// Writes [`SCENARIO_PAGES`] pages into `folder`, and waits for them to land.
-///
-/// The pages go through the store directly rather than through the writer thread, for the same reason a
-/// measurement should not race a queue: the figures are read after this returns, and a write still in
-/// flight would be a figure about the queue rather than about the note. The writer is spawned anyway and
-/// dropped at the end, because it is the other thing a note owns — a thread and its own connection — and
-/// it is part of what an open note costs.
-///
-/// Returns how many pages were written, for the row's label.
-fn write_scenario_note(folder: &Path) -> usize {
-    let Ok(mut note) = Note::placed_from(folder, folder) else {
-        return 0;
-    };
-
-    let writer = crate::note::NoteWriter::spawn(note.dir()).ok();
-
-    let mut written = 0;
-
+fn write_scenario_note(note: &mut Note) -> note_format::Result<()> {
     for page in 0..SCENARIO_PAGES {
         let strokes: Vec<Stroke> = scenario_strokes(page)
             .into_iter()
@@ -894,21 +888,9 @@ fn write_scenario_note(folder: &Path) -> usize {
             count: strokes.len(),
         };
 
-        if note
-            .store_mut()
-            .append(page as u64, &strokes, &history)
-            .is_ok()
-        {
-            written += 1;
-        } else {
-            break;
-        }
+        note.store_mut().append(page as u64, &strokes, &history)?;
     }
-
-    // Ends the writer's thread and closes its connection.
-    drop(writer);
-
-    written
+    Ok(())
 }
 
 /// A reading of the process, with a note's page count filled in.
@@ -1192,6 +1174,20 @@ mod tests {
             notes.taken_len(),
             crate::ink::PAGES_KEPT,
             "the scenario's pages are bounded by the note's own bound"
+        );
+    }
+
+    #[test]
+    fn help_is_only_a_path_after_the_separator() {
+        for flag in ["-h", "--help"] {
+            assert_eq!(Command::parse(&[flag.into()]).unwrap(), Command::Help);
+        }
+        assert_eq!(
+            Command::parse(&["--format=json".into(), "--".into(), "--help".into()]).unwrap(),
+            Command::Measure {
+                paths: vec![PathBuf::from("--help")],
+                format: crate::report::Format::Json
+            }
         );
     }
 }

@@ -94,8 +94,11 @@ fn main() {
             Err(error) => {
                 let mut out = format!("cheap-note: {error}\n").into_bytes();
                 out.extend_from_slice(note_ui::bench::USAGE.as_bytes());
-                platform::console::deliver(&out, platform::bench::FALLBACK_FILE);
-                std::process::exit(2);
+                std::process::exit(platform::console::deliver(
+                    &out,
+                    platform::bench::FALLBACK_FILE,
+                    2,
+                ));
             }
         };
 
@@ -107,25 +110,30 @@ fn main() {
             platform::bench::run(&options.rest, options.format, &mut out)
         };
 
-        platform::console::deliver(&out, platform::bench::FALLBACK_FILE);
-        std::process::exit(code);
+        std::process::exit(platform::console::deliver(
+            &out,
+            platform::bench::FALLBACK_FILE,
+            code,
+        ));
     }
 
     if args.first().map(String::as_str) == Some(note_ui::memory_report::FLAG) {
-        let options = match note_ui::report::Options::parse(&args[1..]) {
-            Ok(options) => options,
-            Err(error) => {
-                let mut out = format!("cheap-note: {error}\n").into_bytes();
-                out.extend_from_slice(note_ui::memory_report::usage().as_bytes());
-                platform::console::deliver(&out, platform::report::FALLBACK_FILE);
-                std::process::exit(2);
+        use note_ui::memory_report::Command;
+        let (output, code) = match Command::parse(&args[1..]) {
+            Ok(Command::Measure { paths, format }) => {
+                std::process::exit(platform::report::run(&paths, format))
             }
+            Ok(Command::Help) => (note_ui::memory_report::usage(), 0),
+            Err(error) => (
+                format!("cheap-note: {error}\n{}", note_ui::memory_report::usage()),
+                2,
+            ),
         };
-
-        let paths: Vec<std::path::PathBuf> =
-            options.rest.iter().map(std::path::PathBuf::from).collect();
-
-        std::process::exit(platform::report::run(&paths, options.format));
+        std::process::exit(platform::console::deliver(
+            output.as_bytes(),
+            platform::report::FALLBACK_FILE,
+            code,
+        ));
     }
 
     // The usage line below has always offered `-h | --help`, so it has to answer them: a flag an app

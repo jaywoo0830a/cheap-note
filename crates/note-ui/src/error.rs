@@ -44,11 +44,9 @@ pub enum AppError {
 
     /// A saved note — the zip holding the PDF and the ink — could not be read or written.
     ///
-    /// Mostly arrived from the format crate, whose own [`note_format::Error`] is converted into
-    /// this one by [`From`] below: the app decides what the status line says, but *what* can go
-    /// wrong with a note is the format's to name.
+    /// Keep the format error available to callers that need its cause or damage classification.
     #[error("the note file could not be read or written: {0}")]
-    Note(String),
+    Note(#[from] note_format::Error),
 
     /// A request that does not fit any of the cases above.
     #[error("{0}")]
@@ -58,24 +56,21 @@ pub enum AppError {
 /// `Result` with this application's [`AppError`].
 pub type Result<T> = std::result::Result<T, AppError>;
 
-/// A refusal from the format crate becomes one of the app's, with the sentence intact.
-///
-/// The two error types are deliberately not the same type: the format's cannot mention a pen, a
-/// Pdfium load or a PDF render, and this one has to (see [`AppError::Pen`] and [`AppError::Pdf`]).
-/// This is the one place they meet, so `?` works at every call that opens, reads or writes a note
-/// without either side knowing about the other.
-impl From<note_format::Error> for AppError {
-    fn from(error: note_format::Error) -> Self {
-        match error {
-            note_format::Error::Note(text) => AppError::Note(text),
-            // A refusal the format names, with the sentence it was given: the variant is what a
-            // caller could branch on, and the app's answer to every one of them is the status line.
-            note_format::Error::Variant(text, _) => AppError::Note(text),
-            // The two wrapped variants are the format's own plumbing — an io failure or a page of
-            // JSON that would not parse — and the app has never had a better sentence for either
-            // than the one the format already built.
-            note_format::Error::Io(error) => AppError::Note(error.to_string()),
-            note_format::Error::Json(error) => AppError::Note(error.to_string()),
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_format_error_keeps_its_cause_and_status_text() {
+        let error = AppError::from(note_format::Variant::Damaged.said("bad checksum"));
+        assert_eq!(
+            error.to_string(),
+            "the note file could not be read or written: bad checksum"
+        );
+        let cause = std::error::Error::source(&error).unwrap();
+        assert!(cause
+            .downcast_ref::<note_format::Error>()
+            .unwrap()
+            .is_damage());
     }
 }

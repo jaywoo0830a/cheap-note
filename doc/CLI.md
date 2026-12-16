@@ -12,7 +12,7 @@ Choose a command by the question you need to answer. Run `cheap-note --help` for
 
 The default output is a table. For scripts use [JSON](#machine-readable-output) and check
 the exit code. **0** means the run passed, **1** means failure, and **2** means the command
-could not run or a required measurement was unavailable. Check the command-specific rules
+could not run, could not deliver its report, or lacked a required measurement. Check the command-specific rules
 below, especially [memory report failures](#exit-codes).
 
 For interactive latency tests see [large-note qualification](LONG-NOTES.md).
@@ -21,8 +21,8 @@ For backend work see [platform responsibilities](#what-a-platform-has-to-provide
 ## `cheap-note --memory-report`
 
 Measure how much memory remains after closing documents, editing ink and writing a note.
-Use the examples below for syntax. In the current apps, `--memory-report --help` starts a
-measurement because the command consumes the help flag before it processes note paths.
+Use `--memory-report --help` or `--memory-report -h` to print usage without running measurements.
+Put `--` before a note path that starts with a dash.
 
 ```sh
 cheap-note --memory-report
@@ -53,8 +53,9 @@ Both apps accept `--format json`. For output redirection and the fallback file, 
 | `note: N pages written` / `closed` | the writer thread and its SQLite connection outliving the note |
 | `end` | the process after everything above was dropped |
 
-Every scenario drops what it built before the next starts, so a figure that does not return is one
-scenario's, not the run's.
+Each scenario releases its resources before the next starts. The temporary note holds both
+SQLite connections at `pages written`. The `closed` reading waits for the writer to finish its
+checkpoint and exit. The report then removes its temporary directory.
 
 ### What each column means
 
@@ -113,11 +114,7 @@ For an example of checking specific allocations, see [macOS leak checks](MEASURE
 |---|---|
 | `0` | both halves came back within their allowances |
 | `1` | one did not, or the build cannot measure memory at all |
-| `2` | the command could not run — a note that would not open |
-
-Two codes past success, because "the app leaked" (`1`) and "the command was wrong" (`2`) are different
-problems, and a CI job wants to tell them apart. A run that cannot measure at all exits `1`, not `0`: a pass
-it did not earn is worse than a failure.
+| `2` | invalid arguments, a failed open, render, write or cleanup, or no output destination |
 
 ## `cheap-note --bench`
 
@@ -365,7 +362,9 @@ A measurement is a claim, and a claim has to say what it measured and what it co
 ## Machine-readable output
 
 `--format json` is the shape a script should read. It prints only the object: no preamble, no timing
-chatter, nothing a JSON parser has to be taught to skip.
+chatter, nothing a JSON parser has to be taught to skip. Read rows by field name and use
+`columns` for display order. Non-finite measurements appear as `null`. An empty benchmark
+or an invalid required duration cannot pass a timing budget.
 
 ```json
 {

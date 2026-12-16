@@ -23,83 +23,13 @@
 
 use note_ui::platform::SystemStats;
 use note_ui::platform::Vitals;
-use sysinfo::{
-    get_current_pid, CpuRefreshKind, MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate,
-    RefreshKind, System,
-};
-
-/// The process's own counters, kept between calls.
-///
-/// `System` is held rather than made per call because a processor figure is a *difference* between two
-/// readings: a fresh `System` has no previous sample, so every reading would be the first and the CPU
-/// column would sit at zero forever. It also caches the process table, which is what makes a refresh of
-/// one PID cheap.
-pub struct ProcessStats {
-    system: System,
-    pid: Pid,
-    /// The last reading, so a refresh the platform refuses can answer with the one before it rather than
-    /// with nothing: a figure a second old is more useful in a line that is rebuilt every second than a
-    /// clause that flickers in and out.
-    last: Option<Vitals>,
-}
-
-impl ProcessStats {
-    /// Where the reading starts, or `None` when the system will not name this process at all.
-    ///
-    /// `Option` rather than a `Result`: a build that cannot number its own process is a status line
-    /// without a hardware clause, and there is nothing a person could do about it.
-    ///
-    /// `System::new_with_specifics` answers a `Result` since `sysinfo` 0.40, where it used to hand back
-    /// the `System` directly — the crate grew a fallible constructor, and a `None` here is the same
-    /// answer this function already gave for a process it could not name.
-    pub fn install() -> Option<Self> {
-        let pid = get_current_pid().ok()?;
-
-        // `nothing()` rather than `new()`: 0.40 renamed the empty constructor, and every `with_…` below
-        // is what adds back the three things this reads. Asking for only those is what keeps the
-        // refresh to one process's counters instead of the machine's whole table.
-        let system = System::new_with_specifics(
-            RefreshKind::nothing()
-                .with_memory(MemoryRefreshKind::everything())
-                // `with_usage`, not `with_cpu_usage`: 0.40 shortened the name.
-                .with_cpu(CpuRefreshKind::nothing().with_usage())
-                .with_processes(ProcessRefreshKind::nothing().with_cpu().with_memory()),
-        )
-        .ok()?;
-
-        Some(ProcessStats {
-            system,
-            pid,
-            last: None,
-        })
-    }
-}
+#[path = "../../../shared/process.rs"]
+mod process;
+pub use process::ProcessStats;
 
 impl SystemStats for ProcessStats {
     fn vitals(&mut self) -> Option<Vitals> {
-        // One process, not the table: `Some(&[pid])` is what stops this from walking every process on
-        // the machine once a second, which would be a status line that costs more than it reports.
-        //
-        // The `false` is `remove_dead_processes`, which 0.40 added as an explicit argument — it used to
-        // be implied by `ProcessesToUpdate::All`. This asks about one process that is this one, so
-        // there is never a dead one to drop: a `true` here would clear the entry it is about to read.
-        self.system
-            .refresh_processes(ProcessesToUpdate::Some(&[self.pid]), false);
-
-        let Some(process) = self.system.process(self.pid) else {
-            // The system would not describe this process. The previous reading, if any, rather than a
-            // clause that blinks out of the line.
-            return self.last;
-        };
-
-        let vitals = Vitals {
-            resident_bytes: process.memory(),
-            cpu_percent: process.cpu_usage(),
-            threads: thread_count(self.pid.as_u32()),
-        };
-
-        self.last = Some(vitals);
-        Some(vitals)
+        self.sample(thread_count)
     }
 
     fn surface_bytes(&mut self) -> Option<u64> {
@@ -123,9 +53,7 @@ impl ProcessStats {
     /// Kept off the [`SystemStats`] trait on purpose: the energy counter is a seam every platform answers,
     /// but the CPU-time reader is the app's, handed to the report through `Harness::cpu`.
     pub fn cpu_time(&mut self) -> Option<note_ui::power_report::CpuTime> {
-        self.system
-            .refresh_processes(ProcessesToUpdate::Some(&[self.pid]), false);
-        let process = self.system.process(self.pid)?;
+        let process = self.refresh()?;
         Some(note_ui::power_report::CpuTime {
             user_ms: process.accumulated_cpu_time(),
             system_ms: 0,

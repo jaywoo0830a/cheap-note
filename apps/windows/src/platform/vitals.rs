@@ -22,76 +22,13 @@
 
 use note_ui::platform::SystemStats;
 use note_ui::platform::Vitals;
-use sysinfo::{
-    get_current_pid, CpuRefreshKind, MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate,
-    RefreshKind, System,
-};
-
-/// The process's own counters, kept between calls.
-///
-/// `System` is held rather than made per call because the processor share is a *difference* against the
-/// previous reading: a fresh `System` has no previous sample, so every reading would be the first and the
-/// CPU column would read zero forever. Holding it also keeps the process table, which is what makes a
-/// refresh of one PID cheap.
-pub struct ProcessStats {
-    system: System,
-    pid: Pid,
-    /// The last reading, so a refresh the system refuses answers with the one before it rather than
-    /// nothing: a figure a second old is worth more in a line rebuilt every second than a clause that
-    /// blinks.
-    last: Option<Vitals>,
-}
-
-impl ProcessStats {
-    /// Where the reading starts, or `None` when the system will not name this process.
-    ///
-    /// `Option` rather than a `Result`: a build that cannot number its own process is a status line
-    /// without a hardware clause, and there is nothing a person could do about it.
-    ///
-    /// `System::new_with_specifics` answers a `Result` since `sysinfo` 0.40, and `RefreshKind::new` was
-    /// renamed to `nothing` — the same handful of changes the macOS half of this service took.
-    pub fn install() -> Option<Self> {
-        let pid = get_current_pid().ok()?;
-
-        let system = System::new_with_specifics(
-            RefreshKind::nothing()
-                .with_memory(MemoryRefreshKind::everything())
-                .with_cpu(CpuRefreshKind::nothing().with_usage())
-                .with_processes(ProcessRefreshKind::nothing().with_cpu().with_memory()),
-        )
-        .ok()?;
-
-        Some(ProcessStats {
-            system,
-            pid,
-            last: None,
-        })
-    }
-}
+#[path = "../../../shared/process.rs"]
+mod process;
+pub use process::ProcessStats;
 
 impl SystemStats for ProcessStats {
     fn vitals(&mut self) -> Option<Vitals> {
-        // One process, not the table: `Some(&[pid])` is what stops this from walking every process on
-        // the machine once a second, which would be a status line that costs more than it reports.
-        //
-        // The `false` is `remove_dead_processes`, which 0.40 made explicit. This asks about one process
-        // that is this one, so there is never a dead one to drop — and a `true` would clear the entry it
-        // is about to read.
-        self.system
-            .refresh_processes(ProcessesToUpdate::Some(&[self.pid]), false);
-
-        let Some(process) = self.system.process(self.pid) else {
-            return self.last;
-        };
-
-        let vitals = Vitals {
-            resident_bytes: process.memory(),
-            cpu_percent: process.cpu_usage(),
-            threads: thread_count(self.pid.as_u32()),
-        };
-
-        self.last = Some(vitals);
-        Some(vitals)
+        self.sample(thread_count)
     }
 }
 

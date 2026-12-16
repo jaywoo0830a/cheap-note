@@ -438,7 +438,7 @@ impl NoteStore {
     /// `seq` are where the order lives.
     pub fn append(&mut self, page: u64, strokes: &[Stroke], history: &HistoryUpdate) -> Result<()> {
         let tx = self.begin()?;
-        let id = page_row(&tx, page, true)?.expect("the row was just made");
+        let id = ensure_page_row(&tx, page)?;
         let now = now_millis();
 
         if !strokes.is_empty() {
@@ -485,7 +485,7 @@ impl NoteStore {
     /// page was worth rewriting at all.
     pub fn compact(&mut self, page: u64) -> Result<usize> {
         let tx = self.begin()?;
-        let Some(id) = page_row(&tx, page, false)? else {
+        let Some(id) = page_row(&tx, page)? else {
             return Ok(0);
         };
 
@@ -503,7 +503,7 @@ impl NoteStore {
             .map_err(sql)?;
         tx.execute(
             "UPDATE pages SET stroke_count = stroke_count + ?1 WHERE id = ?2",
-            params![written as i64, id],
+            params![written, id],
         )
         .map_err(sql)?;
         touch_bounds(&tx, id, &dirty)?;
@@ -527,11 +527,13 @@ impl NoteStore {
     ) -> Result<()> {
         let tx = self.begin()?;
 
-        let id = match page_row(&tx, page, !strokes.is_empty())? {
-            Some(id) => id,
-            // An empty page with no row is a page with nothing on it, which is what it was asked to
-            // become.
-            None => return Ok(()),
+        let id = if strokes.is_empty() {
+            let Some(id) = page_row(&tx, page)? else {
+                return Ok(());
+            };
+            id
+        } else {
+            ensure_page_row(&tx, page)?
         };
 
         tx.execute("DELETE FROM chunks WHERE page_id = ?1", params![id])
@@ -558,7 +560,7 @@ impl NoteStore {
                         bbox_min_x = NULL, bbox_min_y = NULL,
                         bbox_max_x = NULL, bbox_max_y = NULL
                   WHERE id = ?2",
-                params![strokes.len() as i64, id],
+                params![strokes.len(), id],
             )
             .map_err(sql)?;
             touch_bounds(&tx, id, strokes)?;
@@ -591,7 +593,6 @@ impl NoteStore {
             });
         };
 
-        let depth = depth as i64;
         Ok(LoadedPage {
             strokes,
             history: History::loaded(
@@ -613,7 +614,7 @@ impl NoteStore {
             return Ok(None);
         };
 
-        older_edit(&self.conn, id, at, skip as i64)
+        older_edit(&self.conn, id, at, skip)
     }
 
     /// How many edits a page's history holds, for the tests that check the depth is a depth.
@@ -622,7 +623,7 @@ impl NoteStore {
         self.conn
             .query_row(
                 "SELECT COUNT(*) FROM edits WHERE page_id = (SELECT id FROM pages WHERE ord = ?1)",
-                params![page as i64],
+                params![page],
                 |row| row.get(0),
             )
             .map_err(sql)
@@ -630,7 +631,7 @@ impl NoteStore {
 
     /// A page's row and its cursor, when its history is one this build can trust.
     ///
-    /// `None` for a page with no row, a page nothing has been done to, and a page whose log no longer describes
+    /// `None` for a page with no row, a negative cursor, and a page whose log no longer describes
     /// its ink — the three answers that all mean "there is no history here" (see [`Self::load_page`]). The count a
     /// cursor stands for is the page's *whole* ink, compacted strokes and write-ahead rows together, which is the
     /// same number [`Self::stroke_count`] answers with and the same one the app's write path measures against.
@@ -643,7 +644,7 @@ impl NoteStore {
                         + COALESCE((SELECT COUNT(*) FROM dirty_strokes d WHERE d.page_id = p.id), 0)
                    FROM pages p
                   WHERE p.ord = ?1",
-                params![page as i64],
+                params![page],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
@@ -660,7 +661,7 @@ impl NoteStore {
             return Ok(None);
         };
 
-        if at <= 0 || history_count != stroke_count {
+        if at < 0 || history_count != stroke_count {
             return Ok(None);
         }
 
@@ -709,32 +710,34 @@ impl NoteStore {
 /// replaced by it. That is also how a page's *redo branch* is dropped — an edit made over an undone one takes its
 /// place — without either side having to count what went.
 fn write_history(conn: &Connection, id: i64, update: &HistoryUpdate, now: i64) -> Result<()> {
-    if !update.appended.is_empty() {
-        // The tail replaces everything the note holds from its own first ordinal onwards (1-based: the tail's
-        // first edit is `applied - len + 1`), which is also how a page's redo branch is dropped when an edit is
-        // made over an undone one.
-        let first = (update.applied - update.appended.len() as u64 + 1) as i64;
+    let applied = i64::try_from(update.applied)
+        .map_err(|_| Variant::Misfiled.said("history cursor exceeds SQLite's integer range"))?;
+    let len = sqlite_count(update.appended.len())?;
+    if len > applied {
+        return Err(Variant::Misfiled.said("history starts before its first edit"));
+    }
+    if len > 0 {
+        // Replace the old redo branch, starting at the first new ordinal.
+        let first = applied - len + 1;
         conn.execute(
             "DELETE FROM edits WHERE page_id = ?1 AND ord >= ?2",
             params![id, first],
         )
         .map_err(sql)?;
-    }
-
-    for (index, edit) in update.appended.iter().enumerate() {
-        let ord = update.applied - update.appended.len() as u64 + 1 + index as u64;
-        conn.execute(
-            "INSERT INTO edits (page_id, ord, data, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![id, ord as i64, edit.encode()?, now],
-        )
-        .map_err(sql)?;
+        for (ord, edit) in (first..=applied).zip(&update.appended) {
+            conn.execute(
+                "INSERT INTO edits (page_id, ord, data, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![id, ord, edit.encode()?, now],
+            )
+            .map_err(sql)?;
+        }
     }
 
     // The cursor, and the stroke count it stands for: the second is what tells a later open whether the log still
     // describes this page (see [`NoteStore::history`]).
     conn.execute(
         "UPDATE pages SET history_at = ?1, history_count = ?2 WHERE id = ?3",
-        params![update.applied as i64, update.count as i64, id],
+        params![applied, update.count, id],
     )
     .map_err(sql)?;
 
@@ -742,14 +745,14 @@ fn write_history(conn: &Connection, id: i64, update: &HistoryUpdate, now: i64) -
 }
 
 /// The applied edits of a page: the newest `depth` of them at or below the cursor, oldest first.
-fn edits_applied(conn: &Connection, id: i64, at: i64, depth: i64) -> Result<Vec<Edit>> {
+fn edits_applied(conn: &Connection, id: i64, at: i64, depth: usize) -> Result<Vec<Edit>> {
     let mut edits = edits_at_most(conn, id, at, depth, 0)?;
     edits.reverse();
     Ok(edits)
 }
 
-/// The undone edits of a page: the newest `depth` of them above the cursor, oldest first.
-fn edits_undone(conn: &Connection, id: i64, at: i64, depth: i64) -> Result<Vec<Edit>> {
+/// Take the nearest redo entries first, then put the next edit at the back of the stack.
+fn edits_undone(conn: &Connection, id: i64, at: i64, depth: usize) -> Result<Vec<Edit>> {
     let mut statement = conn
         .prepare(
             "SELECT data FROM edits
@@ -763,22 +766,27 @@ fn edits_undone(conn: &Connection, id: i64, at: i64, depth: i64) -> Result<Vec<E
         .query_map(params![id, at, depth], |row| row.get::<_, Vec<u8>>(0))
         .map_err(sql)?;
 
-    let mut edits = Vec::new();
-    for row in rows {
-        edits.push(Edit::decode(&row.map_err(sql)?)?);
-    }
-
+    let mut edits = rows
+        .map(|row| Edit::decode(&row.map_err(sql)?))
+        .collect::<Result<Vec<_>>>()?;
+    edits.reverse();
     Ok(edits)
 }
 
 /// One applied edit of a page: the `skip`th newest line at or below the cursor, or nothing when the log does not
 /// reach that far.
-fn older_edit(conn: &Connection, id: i64, at: i64, skip: i64) -> Result<Option<Edit>> {
+fn older_edit(conn: &Connection, id: i64, at: i64, skip: usize) -> Result<Option<Edit>> {
     Ok(edits_at_most(conn, id, at, 1, skip)?.pop())
 }
 
 /// The newest `depth` edits of a page at or below `at`, newest first, missing the first `skip` of them.
-fn edits_at_most(conn: &Connection, id: i64, at: i64, depth: i64, skip: i64) -> Result<Vec<Edit>> {
+fn edits_at_most(
+    conn: &Connection,
+    id: i64,
+    at: i64,
+    depth: usize,
+    skip: usize,
+) -> Result<Vec<Edit>> {
     let mut statement = conn
         .prepare(
             "SELECT data FROM edits
@@ -792,12 +800,18 @@ fn edits_at_most(conn: &Connection, id: i64, at: i64, depth: i64, skip: i64) -> 
         .query_map(params![id, at, depth, skip], |row| row.get::<_, Vec<u8>>(0))
         .map_err(sql)?;
 
-    let mut edits = Vec::new();
-    for row in rows {
-        edits.push(Edit::decode(&row.map_err(sql)?)?);
-    }
+    rows.map(|row| Edit::decode(&row.map_err(sql)?)).collect()
+}
 
-    Ok(edits)
+fn sqlite_count(n: usize) -> Result<i64> {
+    i64::try_from(n).map_err(|_| Variant::Misfiled.said("count exceeds SQLite's integer range"))
+}
+
+fn shifted_ordinal(at: u64) -> Result<i64> {
+    i64::try_from(at)
+        .ok()
+        .and_then(|n| n.checked_add(SHIFT))
+        .ok_or_else(|| Variant::Misfiled.said("page position exceeds SQLite's integer range"))
 }
 
 /// The error type rusqlite gives, reported as a note problem.
@@ -816,16 +830,8 @@ impl NoteStore {
             .prepare("SELECT ord FROM pages ORDER BY ord")
             .map_err(sql)?;
 
-        let rows = statement
-            .query_map([], |row| row.get::<_, i64>(0))
-            .map_err(sql)?;
-
-        let mut pages = Vec::new();
-        for row in rows {
-            pages.push(row.map_err(sql)? as u64);
-        }
-
-        Ok(pages)
+        let rows = statement.query_map([], |row| row.get(0)).map_err(sql)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql)
     }
 
     /// How many strokes a page holds, chunks and dirty strokes together.
@@ -833,19 +839,16 @@ impl NoteStore {
     /// Counted by the database rather than by loading the page: the answer is wanted by the status
     /// line, and by nothing that needs the ink itself.
     pub fn stroke_count(&self, page: u64) -> Result<usize> {
-        let count: i64 = self
-            .conn
+        self.conn
             .query_row(
                 "SELECT COALESCE((SELECT p.stroke_count FROM pages p WHERE p.ord = ?1), 0)
                       + COALESCE((SELECT COUNT(*) FROM dirty_strokes d
                                     JOIN pages p ON p.id = d.page_id
                                    WHERE p.ord = ?1), 0)",
-                params![page as i64],
+                params![page],
                 |row| row.get(0),
             )
-            .map_err(sql)?;
-
-        Ok(count as usize)
+            .map_err(sql)
     }
 
     /// A page's ink: its chunks and its dirty strokes, in the order it was drawn.
@@ -858,7 +861,7 @@ impl NoteStore {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT ord, stroke_count, codec, raw_len, crc32, data, is_dirty
+                "SELECT stroke_count, codec, raw_len, crc32, data, is_dirty
                    FROM page_strokes
                   WHERE page_id = (SELECT id FROM pages WHERE ord = ?1)
                   ORDER BY ord, seq",
@@ -866,71 +869,58 @@ impl NoteStore {
             .map_err(sql)?;
 
         let rows = statement
-            .query_map(params![page as i64], |row| {
-                Ok(Row {
-                    strokes: row.get::<_, i64>(1)? as usize,
-                    codec: row.get::<_, i64>(2)?,
-                    raw_len: row.get::<_, i64>(3)? as usize,
-                    crc32: row.get::<_, i64>(4)? as u32,
-                    data: row.get::<_, Vec<u8>>(5)?,
-                    dirty: row.get::<_, i64>(6)? != 0,
-                })
-            })
+            .query_map(params![page], StoredInk::read)
+            .map_err(sql)?
+            .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(sql)?;
-
-        let mut loaded: Vec<Row> = Vec::new();
-        for row in rows {
-            loaded.push(row.map_err(sql)?);
-        }
-
-        if loaded.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        // The chunks are decoded in parallel and the dirty strokes are not: a chunk is a page's
-        // worth of ink and a dirty row is one stroke, so the pool would spend more on the hand-off
-        // than on the work.
-        let decoded: Result<Vec<Vec<Stroke>>> = loaded
+        let decoded = rows
             .par_iter()
-            .map(|row| {
-                if row.dirty {
-                    open_dirty(&row.data)
-                } else {
-                    chunk::decode(
-                        &row.data,
-                        row.raw_len,
-                        Codec::from_id(row.codec as u32)?,
-                        row.strokes,
-                        row.crc32,
-                    )
-                }
-            })
-            .collect();
-
-        let mut strokes: Vec<Stroke> = Vec::new();
-        for part in decoded? {
-            strokes.extend(part);
-        }
-
-        Ok(strokes)
+            .map(StoredInk::decode)
+            .collect::<Result<Vec<_>>>()?;
+        Ok(decoded.into_iter().flatten().collect())
     }
 }
 
-/// One row of the `page_strokes` view, as [`NoteStore::load`] reads it.
-#[derive(Debug)]
-struct Row {
-    /// How many strokes the row describes.
-    strokes: usize,
-    /// The compressor, for a chunk row.
-    codec: i64,
-    /// The length of the arrays before compression, for a chunk row.
-    raw_len: usize,
-    /// The checksum of the blob, for a chunk row.
-    crc32: u32,
-    /// The blob itself: a chunk, or one stroke.
-    data: Vec<u8>,
-    /// Whether this row is a dirty stroke rather than a chunk.
-    dirty: bool,
+/// Only compacted chunks have separate codec and checksum columns.
+enum StoredInk {
+    Dirty(Vec<u8>),
+    Chunk {
+        strokes: usize,
+        codec: u32,
+        raw_len: usize,
+        crc32: u32,
+        data: Vec<u8>,
+    },
+}
+
+impl StoredInk {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let data = row.get("data")?;
+        if row.get("is_dirty")? {
+            Ok(Self::Dirty(data))
+        } else {
+            Ok(Self::Chunk {
+                strokes: row.get("stroke_count")?,
+                codec: row.get("codec")?,
+                raw_len: row.get("raw_len")?,
+                crc32: row.get("crc32")?,
+                data,
+            })
+        }
+    }
+
+    fn decode(&self) -> Result<Vec<Stroke>> {
+        match self {
+            Self::Dirty(data) => open_dirty(data),
+            Self::Chunk {
+                data,
+                raw_len,
+                codec,
+                strokes,
+                crc32,
+            } => chunk::decode(data, *raw_len, Codec::from_id(*codec)?, *strokes, *crc32),
+        }
+    }
 }
 
 impl NoteStore {
@@ -952,12 +942,12 @@ impl NoteStore {
         for table in ["pages", "bookmarks"] {
             tx.execute(
                 &format!("UPDATE {table} SET ord = ord + ?1 WHERE ord >= ?2"),
-                params![SHIFT, at as i64],
+                params![SHIFT, at],
             )
             .map_err(sql)?;
             tx.execute(
                 &format!("UPDATE {table} SET ord = ord - ?1 WHERE ord >= ?2"),
-                params![SHIFT - 1, SHIFT + at as i64],
+                params![SHIFT - 1, shifted_ordinal(at)?],
             )
             .map_err(sql)?;
         }
@@ -977,20 +967,20 @@ impl NoteStore {
     pub fn delete_page(&mut self, at: u64) -> Result<()> {
         let tx = self.begin()?;
 
-        tx.execute("DELETE FROM pages WHERE ord = ?1", params![at as i64])
+        tx.execute("DELETE FROM pages WHERE ord = ?1", params![at])
             .map_err(sql)?;
-        tx.execute("DELETE FROM bookmarks WHERE ord = ?1", params![at as i64])
+        tx.execute("DELETE FROM bookmarks WHERE ord = ?1", params![at])
             .map_err(sql)?;
 
         for table in ["pages", "bookmarks"] {
             tx.execute(
                 &format!("UPDATE {table} SET ord = ord + ?1 WHERE ord > ?2"),
-                params![SHIFT, at as i64],
+                params![SHIFT, at],
             )
             .map_err(sql)?;
             tx.execute(
                 &format!("UPDATE {table} SET ord = ord - ?1 WHERE ord >= ?2"),
-                params![SHIFT + 1, SHIFT + at as i64],
+                params![SHIFT + 1, shifted_ordinal(at)?],
             )
             .map_err(sql)?;
         }
@@ -1015,12 +1005,12 @@ impl NoteStore {
                 .execute(
                     "INSERT INTO bookmarks (ord, created_at) VALUES (?1, ?2)
                      ON CONFLICT(ord) DO NOTHING",
-                    params![ord as i64, now_millis()],
+                    params![ord, now_millis()],
                 )
                 .map_err(sql)?;
         } else {
             self.conn
-                .execute("DELETE FROM bookmarks WHERE ord = ?1", params![ord as i64])
+                .execute("DELETE FROM bookmarks WHERE ord = ?1", params![ord])
                 .map_err(sql)?;
         }
 
@@ -1038,16 +1028,8 @@ impl NoteStore {
             .prepare("SELECT ord FROM bookmarks ORDER BY ord")
             .map_err(sql)?;
 
-        let rows = statement
-            .query_map([], |row| row.get::<_, i64>(0))
-            .map_err(sql)?;
-
-        let mut marks = Vec::new();
-        for row in rows {
-            marks.push(row.map_err(sql)? as u64);
-        }
-
-        Ok(marks)
+        let rows = statement.query_map([], |row| row.get(0)).map_err(sql)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql)
     }
 
     /// Folds the write-ahead log back into the note file.
@@ -1600,32 +1582,28 @@ fn normalize_title(name: &str) -> String {
     clean
 }
 
-/// The row id of the page at `ord`, making the row if it is asked for and is not there yet.
-///
-/// A page has no row until it has ink, which is what makes "the pages that hold ink" a query rather
-/// than a column to keep in step.
-fn page_row(conn: &Connection, ord: u64, create: bool) -> Result<Option<i64>> {
-    let found: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM pages WHERE ord = ?1",
-            params![ord as i64],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(sql)?;
+fn page_row(conn: &Connection, ord: u64) -> Result<Option<i64>> {
+    conn.query_row("SELECT id FROM pages WHERE ord = ?1", params![ord], |row| {
+        row.get(0)
+    })
+    .optional()
+    .map_err(sql)
+}
 
-    if found.is_some() || !create {
-        return Ok(found);
+/// Only create a page when it first receives ink.
+fn ensure_page_row(conn: &Connection, ord: u64) -> Result<i64> {
+    if let Some(id) = page_row(conn, ord)? {
+        return Ok(id);
     }
 
     let now = now_millis();
     conn.execute(
         "INSERT INTO pages (ord, created_at, updated_at, stroke_count) VALUES (?1, ?2, ?2, 0)",
-        params![ord as i64, now],
+        params![ord, now],
     )
     .map_err(sql)?;
 
-    Ok(Some(conn.last_insert_rowid()))
+    Ok(conn.last_insert_rowid())
 }
 
 /// The next sequence number for a page's dirty strokes.
@@ -1650,15 +1628,12 @@ fn next_chunk_seq(conn: &Connection, id: i64) -> Result<i64> {
 
 /// How many of a page's strokes are in its chunks, which is where the next chunk starts.
 fn strokes_in_chunks(conn: &Connection, id: i64) -> Result<usize> {
-    let count: i64 = conn
-        .query_row(
-            "SELECT stroke_count FROM pages WHERE id = ?1",
-            params![id],
-            |row| row.get(0),
-        )
-        .map_err(sql)?;
-
-    Ok(count as usize)
+    conn.query_row(
+        "SELECT stroke_count FROM pages WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )
+    .map_err(sql)
 }
 
 /// The strokes of every dirty row of a page, in the order they were appended.
@@ -1705,13 +1680,15 @@ fn write_chunks(
         insert
             .execute(params![
                 id,
-                seq_start + index as i64,
-                (start + range.start) as i64,
-                slice.len() as i64,
-                encoded.codec.id() as i64,
-                encoded.raw_len as i64,
+                seq_start
+                    .checked_add(sqlite_count(index)?)
+                    .ok_or_else(|| Variant::Misfiled.said("chunk sequence overflow"))?,
+                start + range.start,
+                slice.len(),
+                encoded.codec.id(),
+                encoded.raw_len,
                 encoded.data,
-                encoded.crc32 as i64,
+                encoded.crc32,
             ])
             .map_err(sql)?;
     }
@@ -1931,7 +1908,7 @@ mod tests {
                        JOIN pages p ON p.id = c.page_id
                       WHERE p.ord = ?1
                       ORDER BY c.seq LIMIT 1",
-                    params![page as i64],
+                    params![page],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .expect("a chunk");

@@ -47,10 +47,11 @@
 //! second pass lands on the same lattice points and produces the identical bytes. That test is what
 //! makes the quantisation safe to rely on — it cannot drift on every save.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::error::{Error, Result, Variant};
-use crate::ink::{Bounds, InkPoint, Stroke};
+use crate::ink::{InkPoint, Stroke};
 
 /// Fixed-point units per logical pixel.
 ///
@@ -147,19 +148,21 @@ pub fn encode<T: std::borrow::Borrow<Stroke>>(strokes: &[T]) -> Result<Encoded> 
     // One pass over the slice, as references: a page's ink is `Arc<Stroke>` while a page being written out is
     // `Stroke`, and both are encoded by the same walk rather than by copying the ink into the other shape.
     let strokes: Vec<&Stroke> = strokes.iter().map(std::borrow::Borrow::borrow).collect();
-    let raw = arrays(&strokes);
+    let raw = arrays(&strokes)?;
+    let len = u32::try_from(raw.len())
+        .map_err(|_| Variant::Misfiled.said("this chunk exceeds the format's 32-bit length"))?;
 
     let zstd = zstd::encode_all(&raw[..], ZSTD_LEVEL).ok();
     if let Some(data) = zstd.filter(|data| data.len() < raw.len()) {
-        return Ok(sealed(Codec::Zstd, raw.len(), data));
+        return Ok(sealed(Codec::Zstd, len, data));
     }
 
     let lz4 = lz4_flex::compress(&raw);
     if lz4.len() < raw.len() {
-        return Ok(sealed(Codec::Lz4, raw.len(), lz4));
+        return Ok(sealed(Codec::Lz4, len, lz4));
     }
 
-    Ok(sealed(Codec::Raw, raw.len(), raw))
+    Ok(sealed(Codec::Raw, len, raw))
 }
 
 /// The strokes of one chunk, from the columns the `chunks` row holds.
@@ -177,6 +180,16 @@ pub fn decode(
     stroke_count: usize,
     crc32: u32,
 ) -> Result<Vec<Stroke>> {
+    decode_chunk(data, raw_len, codec, Some(stroke_count), crc32)
+}
+
+fn decode_chunk(
+    data: &[u8],
+    raw_len: usize,
+    codec: Codec,
+    expected: Option<usize>,
+    crc32: u32,
+) -> Result<Vec<Stroke>> {
     let found = crc32fast::hash(data);
     if found != crc32 {
         return Err(Variant::Damaged.said(format!(
@@ -184,18 +197,19 @@ pub fn decode(
         )));
     }
 
+    let unpack_error = |reason: &dyn std::fmt::Display| {
+        Variant::Truncated.said(format!(
+            "a chunk of this note could not be unpacked: {reason}"
+        ))
+    };
     let raw = match codec {
-        Codec::Raw => data.to_vec(),
-        Codec::Lz4 => lz4_flex::decompress(data, raw_len).map_err(|error| {
-            Variant::Truncated.said(format!(
-                "a chunk of this note could not be unpacked: {error}"
-            ))
-        })?,
-        Codec::Zstd => zstd::bulk::decompress(data, raw_len).map_err(|error| {
-            Variant::Truncated.said(format!(
-                "a chunk of this note could not be unpacked: {error}"
-            ))
-        })?,
+        Codec::Raw => Cow::Borrowed(data),
+        Codec::Lz4 => {
+            Cow::Owned(lz4_flex::decompress(data, raw_len).map_err(|e| unpack_error(&e))?)
+        }
+        Codec::Zstd => {
+            Cow::Owned(zstd::bulk::decompress(data, raw_len).map_err(|e| unpack_error(&e))?)
+        }
     };
 
     if raw.len() != raw_len {
@@ -205,15 +219,7 @@ pub fn decode(
         )));
     }
 
-    let strokes = read_arrays(&raw)?;
-    if strokes.len() != stroke_count {
-        return Err(Variant::Misfiled.said(format!(
-            "a chunk of this note holds {} strokes, not the {stroke_count} it is filed under",
-            strokes.len()
-        )));
-    }
-
-    Ok(strokes)
+    read_arrays(&raw, expected)
 }
 
 /// A chunk as one self-describing blob: the compressor, the decompressed length, the checksum, and the bytes.
@@ -232,16 +238,18 @@ pub fn seal(encoded: &Encoded) -> Vec<u8> {
 
 /// The strokes of one sealed chunk (see [`seal`]), which must hold exactly `strokes` of them.
 pub fn open_sealed(blob: &[u8], strokes: usize) -> Result<Vec<Stroke>> {
-    if blob.len() < 9 {
-        return Err(Variant::Truncated
-            .said("a chunk of this note is stored in fewer bytes than its own header"));
-    }
+    open_with_count(blob, Some(strokes))
+}
 
-    let codec = Codec::from_id(u32::from(blob[0]))?;
-    let raw_len = u32::from_le_bytes(blob[1..5].try_into().expect("four bytes")) as usize;
-    let crc32 = u32::from_le_bytes(blob[5..9].try_into().expect("four bytes"));
-
-    decode(&blob[9..], raw_len, codec, strokes, crc32)
+// A written edit has no outer stroke count. Its own chunk records the entire batch.
+pub(super) fn open_with_count(blob: &[u8], expected: Option<usize>) -> Result<Vec<Stroke>> {
+    let mut header = Cursor::new(blob);
+    let id = header.byte()?;
+    let raw_len = u32::from_le_bytes(header.word()?) as usize;
+    let crc = u32::from_le_bytes(header.word()?);
+    let codec = Codec::from_id(u32::from(id))?;
+    let data = header.bytes;
+    decode_chunk(data, raw_len, codec, expected, crc)
 }
 
 /// Which slices of `strokes` make one chunk each.
@@ -300,11 +308,15 @@ fn estimated_raw(stroke: &Stroke) -> usize {
     tables + points * 3 * 2
 }
 /// The lines of one page, split into the three arrays and the tables that describe them.
-fn arrays(strokes: &[&Stroke]) -> Vec<u8> {
+fn arrays(strokes: &[&Stroke]) -> Result<Vec<u8>> {
     let points: usize = strokes.iter().map(|stroke| stroke.points.len()).sum();
     let mut colors: Vec<u32> = Vec::new();
     for stroke in strokes {
         if !colors.contains(&stroke.color) {
+            if colors.len() == MAX_COLORS {
+                return Err(Variant::Misfiled
+                    .said("a chunk of this note names more colours than a chunk can hold"));
+            }
             colors.push(stroke.color);
         }
     }
@@ -319,12 +331,10 @@ fn arrays(strokes: &[&Stroke]) -> Vec<u8> {
     }
 
     for stroke in strokes {
-        // The palette cannot overflow: `chunk_ranges` ends a chunk before it would, and this writer
-        // is the only thing that writes chunks.
         let index = colors
             .iter()
-            .position(|color| *color == stroke.color)
-            .unwrap_or(0);
+            .position(|&color| color == stroke.color)
+            .ok_or_else(|| Variant::Misfiled.said("a stroke colour is absent from the palette"))?;
         out.push(index as u8);
         put_varint(&mut out, stroke.points.len() as u64);
     }
@@ -335,7 +345,7 @@ fn arrays(strokes: &[&Stroke]) -> Vec<u8> {
         }
     }
 
-    out
+    Ok(out)
 }
 
 /// One stroke's values of one axis: the first as an exact integer, the rest as deltas from it.
@@ -355,13 +365,18 @@ fn put_stream(out: &mut Vec<u8>, stroke: &Stroke, axis: usize) {
 }
 
 /// The strokes the arrays in `raw` describe.
-fn read_arrays(raw: &[u8]) -> Result<Vec<Stroke>> {
+fn read_arrays(raw: &[u8], expected: Option<usize>) -> Result<Vec<Stroke>> {
     let mut cursor = Cursor::new(raw);
 
-    let points = cursor.varint()? as usize;
-    let count = cursor.varint()? as usize;
+    let points = cursor.varint::<usize>()?;
+    let count = cursor.varint::<usize>()?;
 
-    let colors = cursor.varint()? as usize;
+    if let Some(stroke_count) = expected {
+        if count != stroke_count {
+            return Err(Variant::Misfiled.said(format!("a chunk of this note holds {count} strokes, not the {stroke_count} it is filed under")));
+        }
+    }
+    let colors = cursor.varint::<usize>()?;
     if colors > MAX_COLORS {
         return Err(
             Variant::Misfiled.said("a chunk of this note names more colours than a chunk can hold")
@@ -369,12 +384,12 @@ fn read_arrays(raw: &[u8]) -> Result<Vec<Stroke>> {
     }
     let mut palette = Vec::with_capacity(colors);
     for _ in 0..colors {
-        palette.push(cursor.varint()? as u32);
+        palette.push(cursor.varint::<u32>()?);
     }
 
     // Both counts come from the blob, so neither is trusted with an allocation before the bytes that
     // would have to hold them are known to be there: a damaged header must not ask for a gigabyte.
-    if count > raw.len() || points > raw.len() {
+    if count > cursor.remaining() / 2 || points > raw.len() {
         return Err(Variant::Misfiled
             .said("a chunk of this note claims more ink than its own bytes could hold"));
     }
@@ -385,26 +400,35 @@ fn read_arrays(raw: &[u8]) -> Result<Vec<Stroke>> {
         let color = *palette.get(index).ok_or_else(|| {
             Variant::Misfiled.said("a chunk of this note refers to a colour it does not hold")
         })?;
-        headers.push((color, cursor.varint()? as usize));
+        headers.push((color, cursor.varint::<usize>()?));
     }
 
-    let mut ink: Vec<Vec<InkPoint>> = Vec::with_capacity(headers.len());
-    for (_, count) in &headers {
-        ink.push(vec![InkPoint::new(0.0, 0.0, 0.0); *count]);
+    // Every point has at least one byte per axis. Validate the individual
+    // lengths against the total before allocating any point buffers.
+    let remaining = headers
+        .iter()
+        .try_fold(points, |left, &(_, n)| left.checked_sub(n));
+    if remaining != Some(0) {
+        return Err(Variant::Misfiled.said("stroke lengths disagree with the chunk's point count"));
     }
+    if points > cursor.remaining() / 3 {
+        return Err(short());
+    }
+    let mut ink: Vec<_> = headers
+        .iter()
+        .map(|&(_, count)| vec![InkPoint::new(0.0, 0.0, 0.0); count])
+        .collect();
 
     for axis in 0..3 {
-        for (stroke, (_, count)) in ink.iter_mut().zip(headers.iter()) {
-            if *count == 0 {
+        for stroke in &mut ink {
+            let Some((first, rest)) = stroke.split_first_mut() else {
                 continue;
-            }
-
-            let mut previous = cursor.i32_le()?;
-            set(stroke, 0, axis, previous);
-
-            for index in 1..*count {
+            };
+            let mut previous = i32::from_le_bytes(cursor.word()?);
+            set(first, axis, previous);
+            for point in rest {
                 previous = previous.wrapping_add(unzigzag(cursor.varint()?));
-                set(stroke, index, axis, previous);
+                set(point, axis, previous);
             }
         }
     }
@@ -419,29 +443,12 @@ fn read_arrays(raw: &[u8]) -> Result<Vec<Stroke>> {
     Ok(headers
         .into_iter()
         .zip(ink)
-        .map(|((color, _), points)| {
-            let mut stroke = Stroke {
-                points,
-                color,
-                outline: Vec::new(),
-                sides: Vec::new(),
-                discs: Vec::new(),
-                pieces: None,
-                bounds: Bounds::NOTHING,
-                detailed_at: None,
-            };
-            // The bounds and the outline are not stored — they are derivable from the points — but
-            // the eraser hit-tests against them and a frame culls by them, so a stroke without them
-            // would draw and refuse to be erased.
-            stroke.close();
-            stroke
-        })
+        .map(|((color, _), points)| Stroke::from_points(points, color))
         .collect())
 }
 /// Puts one axis's value into a point of a stroke being rebuilt.
-fn set(points: &mut [InkPoint], index: usize, axis: usize, value: i32) {
+fn set(point: &mut InkPoint, axis: usize, value: i32) {
     let value = unquantised(value);
-    let point = &mut points[index];
     match axis {
         0 => point.x = value,
         1 => point.y = value,
@@ -477,10 +484,10 @@ fn unquantised(value: i32) -> f32 {
 }
 
 /// The compressed blob plus the three columns that describe it.
-fn sealed(codec: Codec, raw_len: usize, data: Vec<u8>) -> Encoded {
+fn sealed(codec: Codec, raw_len: u32, data: Vec<u8>) -> Encoded {
     Encoded {
         codec,
-        raw_len: raw_len as u32,
+        raw_len,
         crc32: crc32fast::hash(&data),
         data,
     }
@@ -505,47 +512,48 @@ fn zigzag(value: i32) -> u64 {
 }
 
 /// A zigzag varint back as the signed value it was.
-fn unzigzag(value: u64) -> i32 {
+fn unzigzag(value: u32) -> i32 {
     ((value >> 1) as i32) ^ -((value & 1) as i32)
 }
 
 /// A reader over the raw arrays, which reports a short chunk instead of panicking on one.
 struct Cursor<'a> {
     bytes: &'a [u8],
-    at: usize,
 }
 
 impl<'a> Cursor<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        Cursor { bytes, at: 0 }
+        Self { bytes }
     }
 
     fn remaining(&self) -> usize {
-        self.bytes.len().saturating_sub(self.at)
+        self.bytes.len()
     }
 
     fn byte(&mut self) -> Result<u8> {
-        let byte = *self.bytes.get(self.at).ok_or_else(short)?;
-        self.at += 1;
+        let (&byte, rest) = self.bytes.split_first().ok_or_else(short)?;
+        self.bytes = rest;
         Ok(byte)
     }
 
-    fn i32_le(&mut self) -> Result<i32> {
-        let mut bytes = [0u8; 4];
-        for byte in bytes.iter_mut() {
-            *byte = self.byte()?;
-        }
-        Ok(i32::from_le_bytes(bytes))
+    fn word(&mut self) -> Result<[u8; 4]> {
+        let (&word, rest) = self.bytes.split_first_chunk().ok_or_else(short)?;
+        self.bytes = rest;
+        Ok(word)
     }
 
-    fn varint(&mut self) -> Result<u64> {
+    fn varint<T: TryFrom<u64>>(&mut self) -> Result<T> {
         let mut value = 0u64;
 
         for shift in (0..64u32).step_by(7) {
             let byte = self.byte()?;
+            if shift == 63 && byte > 1 {
+                break;
+            }
             value |= u64::from(byte & 0x7f) << shift;
             if byte & 0x80 == 0 {
-                return Ok(value);
+                return T::try_from(value)
+                    .map_err(|_| Variant::Misfiled.said("a chunk value is out of range"));
             }
         }
 
@@ -672,7 +680,7 @@ mod tests {
             .map(|index| hand_stroke(index as u64 + 7, 40 + index % 31))
             .collect();
 
-        let raw = arrays(&strokes.iter().collect::<Vec<_>>());
+        let raw = arrays(&strokes.iter().collect::<Vec<_>>()).expect("valid palette");
         let encoded = encode(&strokes).expect("the page encodes");
         let json = serde_json::to_vec(&strokes).expect("the strokes serialise");
 
@@ -888,7 +896,7 @@ mod tests {
     #[test]
     fn the_arrays_are_much_smaller_than_json() {
         let strokes = page(20);
-        let raw = arrays(&strokes.iter().collect::<Vec<_>>());
+        let raw = arrays(&strokes.iter().collect::<Vec<_>>()).expect("valid palette");
 
         let json = serde_json::to_vec(&strokes).expect("the strokes serialise");
         assert!(

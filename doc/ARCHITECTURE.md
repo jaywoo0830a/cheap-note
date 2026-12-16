@@ -576,7 +576,7 @@ See [the status line](VIEW.md#the-status-line) for scheduling and [STATUS.md](ST
 18. **A page's selection mask is one flag per stroke, and reading a page rebuilds it.** The mask is a *view* of the
     ink — which strokes a lasso has in hand — and it is the one part of a page nothing stores. A page read out of a
     note therefore has to build one (`InkDocument::from_strokes`), and an edit repairs it if it ever arrives out of
-    step (`history::insert`/`remove_at`): inserting a flag past the end of a short mask is how the first stroke
+    step (`history::Page::aligned`): inserting a flag past the end of a short mask is how the first stroke
     written on a freshly opened page used to end the process, silently and at the worst possible moment.
 19. **A command with no undo asks first, and only the answer runs it.** Clearing a page's ink and deleting the page
     both go through one box (`NoteApp::ask`) and one place where an answer becomes an action (`confirmed`), so a

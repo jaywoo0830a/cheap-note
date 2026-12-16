@@ -578,3 +578,61 @@ fn a_documents_fingerprint_is_its_bytes_and_not_its_path() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn reopening_a_fully_undone_page_replays_the_nearest_edits_first() {
+    use std::sync::Arc;
+    let (mut store, path) = note("full-undo");
+    let lines = ink(3);
+    let edits = lines
+        .iter()
+        .enumerate()
+        .map(|(i, s)| written(i, s))
+        .collect();
+    store.append(0, &lines, &update(edits, 3, 3)).unwrap();
+    store.rewrite(0, &[], &plain(0)).unwrap();
+    drop(store);
+
+    let store = NoteStore::open(&path).unwrap();
+    let mut loaded = store.load_page(0, 2).unwrap();
+    assert!(loaded.strokes.is_empty());
+    let mut page = note_format::history::Page {
+        strokes: &mut Arc::new(vec![]),
+        selected: &mut Arc::new(vec![]),
+        shifts: &mut 0,
+        detail: 1.,
+    };
+    for line in &lines[..2] {
+        assert!(loaded.history.redo(&mut page));
+        assert!(page.strokes.last().unwrap().same_ink(line));
+    }
+    assert!(!loaded.history.can_redo());
+}
+
+#[test]
+fn an_invalid_cursor_rolls_back_ink_and_history_together() {
+    let (mut store, _) = note("invalid-update");
+    let lines = ink(2);
+    store
+        .append(0, &lines[..1], &update(vec![written(0, &lines[0])], 1, 1))
+        .unwrap();
+    for cursor in [0, u64::MAX] {
+        let invalid = update(vec![written(1, &lines[1])], cursor, 2);
+        assert!(store.append(0, &lines[1..], &invalid).is_err());
+        let loaded = store.load_page(0, 4).unwrap();
+        assert_eq!(loaded.strokes.len(), 1);
+        assert_eq!(loaded.history.depth(), 1);
+    }
+}
+
+#[test]
+fn unsigned_positions_and_chunk_lengths_cannot_wrap() {
+    let (mut store, path) = note("invalid-metadata");
+    assert!(store.insert_page(u64::MAX).is_err());
+    assert!(store.load(u64::MAX).is_err());
+    store.rewrite(0, &ink(1), &plain(1)).unwrap();
+    sql(&path)
+        .execute("UPDATE chunks SET raw_len = -1", [])
+        .unwrap();
+    assert!(store.load(0).is_err());
+}

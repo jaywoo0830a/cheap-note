@@ -257,3 +257,30 @@ fn the_blob_is_quantised_finer_than_a_pen_reports() {
     let delta = (read[0].points[1].x - off_lattice.points[1].x).abs();
     assert!(delta <= 1.0 / quantum, "{delta} pixels of drift");
 }
+
+#[test]
+fn a_valid_checksum_does_not_excuse_inconsistent_point_counts() {
+    for (total, length) in [(1, 2), (2, 1)] {
+        // One black stroke followed by three axes of zero coordinates.
+        let mut raw = vec![total, 1, 1, 0, 0, length];
+        raw.resize(6 + 3 * (3 + usize::from(length)), 0);
+        let err = decode(&raw, raw.len(), Codec::Raw, 1, crc32fast::hash(&raw)).unwrap_err();
+        assert!(err.to_string().contains("stroke lengths"), "{err}");
+    }
+}
+
+#[test]
+fn oversized_varints_cannot_wrap_to_valid_counts() {
+    let mut raw = vec![0x80; 9];
+    raw.extend([2, 0, 0]); // 2^64 points, zero strokes and colours.
+    assert!(decode(&raw, raw.len(), Codec::Raw, 0, crc32fast::hash(&raw)).is_err());
+}
+
+#[test]
+fn an_oversized_palette_cannot_wrap_a_colour_index() {
+    let strokes: Vec<_> = (0..256).map(|c| stroke(1, 0.0, 0.0, c)).collect();
+    assert!(encode(&strokes).is_err());
+    for range in chunk_ranges(&strokes) {
+        assert!(encode(&strokes[range]).is_ok());
+    }
+}

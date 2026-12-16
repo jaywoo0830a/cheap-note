@@ -112,18 +112,21 @@ impl Edit {
             Edit::Written { at, strokes } => insert(page, *at, strokes),
 
             Edit::Erased { removed } => {
-                // Descending, so that each index is still the index it was taken at when its turn comes: the
-                // list is stored ascending, and removing from the end of it first is what keeps that true.
-                let mut gone = 0;
-                for (index, stroke) in removed.iter().rev() {
-                    if !remove_at(page, *index, stroke) {
-                        return gone > 0;
-                    }
-
-                    gone += 1;
+                // Validate the entire edit before removing anything. A reloaded
+                // stroke can have the same ink but a different Arc.
+                if !ordered(removed)
+                    || !removed.iter().all(|(i, expected)| {
+                        page.strokes.get(*i).is_some_and(|s| s.same_ink(expected))
+                    })
+                {
+                    return false;
                 }
-
-                gone > 0
+                let (strokes, flags) = page.aligned();
+                for (index, _) in removed.iter().rev() {
+                    strokes.remove(*index);
+                    flags.remove(*index);
+                }
+                true
             }
 
             Edit::Shifted { strokes, by } => shift(page, strokes, *by),
@@ -134,31 +137,37 @@ impl Edit {
     pub fn revert(&self, page: &mut Page<'_>) -> bool {
         match self {
             Edit::Written { at, strokes } => {
-                let mut taken = 0;
-                // Descending for the reason `Erased` is: the indices of one edit are a sequence, and it is the
-                // end of the sequence that does not move while the rest of it is taken away.
-                for (offset, stroke) in strokes.iter().enumerate().rev() {
-                    if !remove_at(page, at + offset, stroke) {
-                        return taken > 0;
-                    }
-
-                    taken += 1;
+                let Some(end) = at.checked_add(strokes.len()) else {
+                    return false;
+                };
+                let Some(actual) = page.strokes.get(*at..end) else {
+                    return false;
+                };
+                if strokes.is_empty() || !actual.iter().zip(strokes).all(|(a, b)| a.same_ink(b)) {
+                    return false;
                 }
-
-                taken > 0
+                let (ink, flags) = page.aligned();
+                ink.drain(*at..end);
+                flags.drain(*at..end);
+                true
             }
 
-            // Ascending here, and that is the mirror of `apply`: the indices recorded are the ones the strokes
-            // held *before* the removal, so putting the lowest back first leaves every later index valid.
             Edit::Erased { removed } => {
-                let mut back = 0;
-                for (index, stroke) in removed {
-                    if insert(page, *index, std::slice::from_ref(stroke)) {
-                        back += 1;
-                    }
+                // Each successful insertion makes one more position available.
+                if !ordered(removed)
+                    || removed
+                        .iter()
+                        .enumerate()
+                        .any(|(offset, (i, _))| *i > page.strokes.len() + offset)
+                {
+                    return false;
                 }
-
-                back > 0
+                let (ink, flags) = page.aligned();
+                for (i, stroke) in removed {
+                    ink.insert(*i, Arc::clone(stroke));
+                    flags.insert(*i, false);
+                }
+                true
             }
 
             Edit::Shifted { strokes, by } => shift(page, strokes, (-by.0, -by.1)),
@@ -166,78 +175,42 @@ impl Edit {
     }
 }
 
-/// Inserts strokes at `at`, keeping the flags the same length as the stroke list.
-///
-/// The mask is the stroke list's *length*, always — a flag per stroke, in the same order — so the two are made to
-/// agree here before either is touched. A mask that is out of step is therefore repaired rather than indexed past
-/// the end of: a page read out of the note once arrived with no mask at all, and the first stroke written on it
-/// took the whole process down (`InkDocument::from_strokes` is where that is fixed, and this is what keeps any
-/// *other* way of getting them out of step from being fatal).
+fn ordered(removed: &[(usize, Arc<Stroke>)]) -> bool {
+    !removed.is_empty() && removed.is_sorted_by(|a, b| a.0 < b.0)
+}
+
+impl Page<'_> {
+    /// Selection is transient. Repair missing or excess flags before changing the stroke list.
+    fn aligned(&mut self) -> (&mut Vec<Arc<Stroke>>, &mut Vec<bool>) {
+        let flags = Arc::make_mut(self.selected);
+        flags.resize(self.strokes.len(), false);
+        (Arc::make_mut(self.strokes), flags)
+    }
+}
+
 fn insert(page: &mut Page<'_>, at: usize, strokes: &[Arc<Stroke>]) -> bool {
     if strokes.is_empty() || at > page.strokes.len() {
         return false;
     }
-
-    let strokes_now = Arc::make_mut(page.strokes);
-    let flags = Arc::make_mut(page.selected);
-    flags.resize(strokes_now.len(), false);
-
-    for (offset, stroke) in strokes.iter().enumerate() {
-        strokes_now.insert(at + offset, Arc::clone(stroke));
-        // A stroke that has just arrived is not in hand — the same rule a stroke written by the pen follows.
-        flags.insert(at + offset, false);
-    }
-
-    true
-}
-
-/// Removes the stroke at `index`, if it is the one the edit is about.
-///
-/// The check is what makes a stale edit harmless rather than destructive: an index that holds a different line
-/// than the one the edit recorded means the page is not the page this history is about, and doing nothing is
-/// the only honest answer. It compares *ink* rather than pointers, because a page read back out of the note is
-/// the same strokes in freshly decoded memory (see [`Stroke::same_ink`]).
-fn remove_at(page: &mut Page<'_>, index: usize, stroke: &Arc<Stroke>) -> bool {
-    let Some(found) = page.strokes.get(index) else {
-        return false;
-    };
-
-    if !found.same_ink(stroke) {
-        return false;
-    }
-
-    // Both are brought into step *before* either is touched: the mask is a flag per stroke, in the same order, and
-    // it is the one part of a page that is not stored anywhere (see [`insert`] for the same repair, and why).
-    let flags = Arc::make_mut(page.selected);
-    flags.resize(page.strokes.len(), false);
-
-    Arc::make_mut(page.strokes).remove(index);
-    flags.remove(index);
-
+    let (ink, flags) = page.aligned();
+    ink.splice(at..at, strokes.iter().cloned());
+    flags.splice(at..at, std::iter::repeat_n(false, strokes.len()));
     true
 }
 
 /// Moves the strokes at `indices` by `by`, rebuilding the geometry a move invalidates.
 fn shift(page: &mut Page<'_>, indices: &[usize], by: (f32, f32)) -> bool {
-    if (by.0 == 0.0 && by.1 == 0.0) || indices.is_empty() {
+    if by == (0.0, 0.0)
+        || !by.0.is_finite()
+        || !by.1.is_finite()
+        || !indices.last().is_some_and(|i| *i < page.strokes.len())
+        || !indices.is_sorted_by(|a, b| a < b)
+    {
         return false;
     }
-
-    let detail = page.detail;
-    let mut moved = 0;
     let strokes = Arc::make_mut(page.strokes);
-
-    for index in indices {
-        let Some(stroke) = strokes.get_mut(*index) else {
-            continue;
-        };
-
-        Arc::make_mut(stroke).translate(by, detail);
-        moved += 1;
-    }
-
-    if moved == 0 {
-        return false;
+    for &index in indices {
+        Arc::make_mut(&mut strokes[index]).translate(by, page.detail);
     }
 
     // A move is the one edit a stroke count cannot see, so the page counts it: this is what tells the note
@@ -370,6 +343,8 @@ impl History {
         // A new edit ends the redo branch: what was taken back is no longer something to put forward. The note is
         // told the same thing by the cursor it is given — the tail it is sent takes the place of everything it
         // holds from the first of those edits onwards — so nothing here has to count what was dropped.
+        // An undo and a new edit can both happen before the next save.
+        self.appended = self.appended.min(self.done.len());
         self.done.push_back(edit);
         self.applied += 1;
         self.undone.clear();
@@ -391,15 +366,15 @@ impl History {
     /// stays on the stack, which is what keeps a history that no longer fits its page from quietly corrupting
     /// it.
     pub fn undo(&mut self, page: &mut Page<'_>) -> bool {
-        let Some(edit) = self.done.back() else {
+        let Some(edit) = self.done.pop_back() else {
             return false;
         };
 
-        if !edit.revert(page) {
+        if self.applied == 0 || !edit.revert(page) {
+            self.done.push_back(edit);
             return false;
         }
 
-        let edit = self.done.pop_back().expect("it was there a line ago");
         self.undone.push_back(edit);
         self.applied -= 1;
 
@@ -420,15 +395,15 @@ impl History {
 
     /// Puts the most recently taken-back edit forward again.
     pub fn redo(&mut self, page: &mut Page<'_>) -> bool {
-        let Some(edit) = self.undone.back() else {
+        let Some(edit) = self.undone.pop_back() else {
             return false;
         };
 
         if !edit.apply(page) {
+            self.undone.push_back(edit);
             return false;
         }
 
-        let edit = self.undone.pop_back().expect("it was there a line ago");
         self.done.push_back(edit);
         self.applied += 1;
         true
@@ -480,34 +455,37 @@ impl Edit {
     /// than a description of an operation: a build that has changed what an edit *means* can still read
     /// yesterday's strokes, and a payload cannot describe a change the page is not in a position to make.
     pub fn encode(&self) -> Result<Vec<u8>> {
+        fn word(value: usize) -> Result<[u8; 4]> {
+            u32::try_from(value).map(u32::to_le_bytes).map_err(|_| {
+                Variant::Misfiled.said("a history index or count exceeds the file format")
+            })
+        }
+
         let mut out = Vec::new();
 
         match self {
             Edit::Written { at, strokes } => {
                 out.push(WRITTEN);
-                out.extend_from_slice(&(*at as u32).to_le_bytes());
+                out.extend_from_slice(&word(*at)?);
                 out.extend_from_slice(&chunk::seal(&chunk::encode(strokes)?));
             }
 
             Edit::Erased { removed } => {
                 out.push(ERASED);
-                out.extend_from_slice(&(removed.len() as u32).to_le_bytes());
+                out.extend_from_slice(&word(removed.len())?);
                 for (index, _) in removed {
-                    out.extend_from_slice(&(*index as u32).to_le_bytes());
+                    out.extend_from_slice(&word(*index)?);
                 }
 
-                let strokes: Vec<Arc<Stroke>> = removed
-                    .iter()
-                    .map(|(_, stroke)| Arc::clone(stroke))
-                    .collect();
+                let strokes: Vec<_> = removed.iter().map(|(_, stroke)| stroke.as_ref()).collect();
                 out.extend_from_slice(&chunk::seal(&chunk::encode(&strokes)?));
             }
 
             Edit::Shifted { strokes, by } => {
                 out.push(SHIFTED);
-                out.extend_from_slice(&(strokes.len() as u32).to_le_bytes());
+                out.extend_from_slice(&word(strokes.len())?);
                 for index in strokes {
-                    out.extend_from_slice(&(*index as u32).to_le_bytes());
+                    out.extend_from_slice(&word(*index)?);
                 }
 
                 out.extend_from_slice(&by.0.to_le_bytes());
@@ -524,12 +502,15 @@ impl Edit {
     /// the way out (see [`chunk::open_sealed`]): a row that cannot be read is an error the app reports, and never
     /// a page with the wrong ink on it.
     pub fn decode(bytes: &[u8]) -> Result<Edit> {
-        let mut read = Reading::new(bytes);
+        let (&kind, bytes) = bytes
+            .split_first()
+            .ok_or_else(|| Error::Note("a history row of this note is empty".into()))?;
+        let mut read = Reading { bytes };
 
-        match read.byte()? {
+        match kind {
             WRITTEN => {
                 let at = read.count()?;
-                let strokes = open_strokes(&mut read, Some(1))?;
+                let strokes = open_strokes(read.bytes, None)?;
 
                 Ok(Edit::Written { at, strokes })
             }
@@ -537,7 +518,7 @@ impl Edit {
             ERASED => {
                 let count = read.count()?;
                 let indices = read.indices(count)?;
-                let strokes = open_strokes(&mut read, Some(count))?;
+                let strokes = open_strokes(read.bytes, Some(count))?;
 
                 Ok(Edit::Erased {
                     removed: indices.into_iter().zip(strokes).collect(),
@@ -548,9 +529,13 @@ impl Edit {
                 let count = read.count()?;
                 let indices = read.indices(count)?;
 
+                let by = (read.decimal()?, read.decimal()?);
+                if !read.bytes.is_empty() || !by.0.is_finite() || !by.1.is_finite() {
+                    return Err(Variant::Misfiled.said("invalid shift in a history row"));
+                }
                 Ok(Edit::Shifted {
                     strokes: indices,
-                    by: (read.decimal()?, read.decimal()?),
+                    by,
                 })
             }
 
@@ -563,42 +548,20 @@ impl Edit {
 
 /// The strokes at the end of an edit's bytes, from the sealed chunk that carries them.
 ///
-/// `expected` is the count the edit's own header gives: the chunk is asked for exactly that many strokes, so a
-/// row whose header and payload disagree is refused rather than half-read.
-fn open_strokes(read: &mut Reading<'_>, expected: Option<usize>) -> Result<Vec<Arc<Stroke>>> {
-    let blob = read.rest();
-
-    if blob.is_empty() {
+/// Only an erased edit has an external count, one stroke for each recorded index.
+fn open_strokes(blob: &[u8], expected: Option<usize>) -> Result<Vec<Arc<Stroke>>> {
+    let strokes = chunk::open_with_count(blob, expected)?;
+    if strokes.is_empty() {
         return Err(Variant::Misfiled.said("an edit of this note's history holds no ink"));
     }
-
-    let strokes = chunk::open_sealed(blob, expected.unwrap_or(1))?;
     Ok(strokes.into_iter().map(Arc::new).collect())
 }
 
-/// A reader over an edit's bytes, with every bounds check in one place.
 struct Reading<'a> {
     bytes: &'a [u8],
-    at: usize,
 }
 
-impl<'a> Reading<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Reading { bytes, at: 0 }
-    }
-
-    /// The kind byte, which is the first thing in a row.
-    fn byte(&mut self) -> Result<u8> {
-        let Some(byte) = self.bytes.first() else {
-            return Err(Error::Note(String::from(
-                "a history row of this note is empty",
-            )));
-        };
-
-        self.at = 1;
-        Ok(*byte)
-    }
-
+impl Reading<'_> {
     /// One little-endian `u32` read as a count or an index.
     fn count(&mut self) -> Result<usize> {
         Ok(self.number()? as usize)
@@ -606,15 +569,11 @@ impl<'a> Reading<'a> {
 
     /// One little-endian `u32`.
     fn number(&mut self) -> Result<u32> {
-        let end = self.at + 4;
-        if end > self.bytes.len() {
-            return Err(Variant::Truncated
-                .said("a history row of this note ends in the middle of a number"));
-        }
-
-        let value = u32::from_le_bytes(self.bytes[self.at..end].try_into().expect("four bytes"));
-        self.at = end;
-        Ok(value)
+        let (&word, rest) = self.bytes.split_first_chunk().ok_or_else(|| {
+            Variant::Truncated.said("a history row of this note ends in the middle of a number")
+        })?;
+        self.bytes = rest;
+        Ok(u32::from_le_bytes(word))
     }
 
     /// One `f32`, for the offset a shifted edit carries.
@@ -624,17 +583,14 @@ impl<'a> Reading<'a> {
 
     /// `count` stroke indices.
     fn indices(&mut self, count: usize) -> Result<Vec<usize>> {
-        let mut indices = Vec::with_capacity(count.min(1_024));
-        for _ in 0..count {
-            indices.push(self.count()?);
+        if count > self.bytes.len() / 4 {
+            return Err(Variant::Truncated.said("a history row ends in the middle of its indices"));
         }
-
+        let indices: Vec<_> = (0..count).map(|_| self.count()).collect::<Result<_>>()?;
+        if !indices.is_sorted_by(|a, b| a < b) {
+            return Err(Variant::Misfiled.said("history indices must be strictly increasing"));
+        }
         Ok(indices)
-    }
-
-    /// Everything that is left: the sealed chunk, which is the last thing in a row.
-    fn rest(&self) -> &'a [u8] {
-        &self.bytes[self.at.min(self.bytes.len())..]
     }
 }
 
@@ -656,7 +612,7 @@ mod tests {
         vec![
             Edit::Written {
                 at: 3,
-                strokes: vec![stroke(0.0, 0x11_11_11)],
+                strokes: vec![stroke(0.0, 0x11_11_11), stroke(30.0, 0x22_22_22)],
             },
             Edit::Erased {
                 removed: vec![(0, stroke(10.0, 0x22_22_22)), (2, stroke(30.0, 0x33_33_33))],
@@ -822,5 +778,98 @@ mod tests {
         .revert(&mut page));
         assert_eq!(*page.shifts, 2, "and so is the undo of one");
         assert_eq!(page.strokes[1].points[0].x, 100.0, "the line is back");
+    }
+
+    #[test]
+    fn stale_batches_leave_the_entire_page_and_stack_untouched() {
+        let a = stroke(0., 1);
+        let b = stroke(20., 2);
+        let original = Arc::new(vec![a.clone(), b.clone()]);
+        let flags = Arc::new(vec![true, false]);
+        let mut page = Page {
+            strokes: &mut original.clone(),
+            selected: &mut flags.clone(),
+            shifts: &mut 0,
+            detail: 1.,
+        };
+        let written = Edit::Written {
+            at: 0,
+            strokes: vec![b.clone(), b.clone()],
+        };
+        let mut history = History::loaded(vec![written], vec![], 1);
+        assert!(!history.undo(&mut page));
+        assert_eq!(
+            (history.depth(), history.forward(), history.applied()),
+            (1, 0, 1)
+        );
+        assert!(!Edit::Erased {
+            removed: vec![(0, b.clone()), (1, b.clone())]
+        }
+        .apply(&mut page));
+        assert!(!Edit::Erased {
+            removed: vec![(0, a), (4, b)]
+        }
+        .revert(&mut page));
+        assert!(!Edit::Shifted {
+            strokes: vec![0, 2],
+            by: (1., 1.)
+        }
+        .apply(&mut page));
+        assert!(Arc::ptr_eq(page.strokes, &original));
+        assert!(Arc::ptr_eq(page.selected, &flags));
+        assert_eq!(*page.shifts, 0);
+    }
+
+    #[test]
+    fn a_branch_before_the_next_save_replaces_the_undone_edit() {
+        let a = stroke(0., 1);
+        let mut page = Page {
+            strokes: &mut Arc::new(vec![a.clone()]),
+            selected: &mut Arc::new(vec![true]),
+            shifts: &mut 0,
+            detail: 1.,
+        };
+        let mut history = History::loaded(
+            vec![Edit::Written {
+                at: 0,
+                strokes: vec![a],
+            }],
+            vec![],
+            1,
+        );
+        assert!(history.undo(&mut page));
+        let new = Edit::Written {
+            at: 0,
+            strokes: vec![stroke(2., 3)],
+        };
+        assert!(new.apply(&mut page));
+        history.record(new);
+        let update = history.take_update(1);
+        assert_eq!(update.applied, 1);
+        assert_eq!(update.appended.len(), 1);
+        assert!(!history.can_redo());
+    }
+
+    #[test]
+    fn truncated_edits_and_trailing_data_are_rejected() {
+        for edit in edits() {
+            let mut bytes = edit.encode().unwrap();
+            for n in 0..bytes.len() {
+                assert!(Edit::decode(&bytes[..n]).is_err());
+            }
+            bytes.push(0);
+            assert!(Edit::decode(&bytes).is_err());
+        }
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn an_index_too_large_for_the_file_is_rejected() {
+        assert!(Edit::Written {
+            at: usize::MAX,
+            strokes: vec![stroke(0., 1)]
+        }
+        .encode()
+        .is_err());
     }
 }

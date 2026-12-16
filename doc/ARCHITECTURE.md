@@ -240,7 +240,7 @@ sequenceDiagram
 | write the page being left, at once | a page turn, a page-list move, an undo, a clear, an export: whatever is unsent is written *now* (`SaveTrigger::Flush`), because the page is leaving the screen and the batch that looks only at the clock may never meet it again |
 | drain what the writer has to say | an export that finished, or a write that failed — a writer that failed silently would be ink that is not being saved and an app that looks like it is |
 | fold the WAL back into the note file | only when the pen has been still for `CHECKPOINT_QUIET_INTERVAL` (5 s) and at most every `CHECKPOINT_INTERVAL` (5 min) |
-| repaint, if any of that changed what is on screen | a page arriving does; the counters do not — the status line is rebuilt by the change that makes it stale, never by a clock |
+| repaint after a visible change | A new page or a change to the displayed status requests a repaint. |
 
 ## 5. The document path
 
@@ -427,9 +427,8 @@ swallows the note's keys entirely (it did, from opening a note until a rename).
 
 ## 9. The modules, by job
 
-The modules live in two portable crates (`note-format`, `note-ui`) and one platform crate per machine
-(`apps/windows`, `apps/macos`). This table is the portable ones — what the application *is* — followed by
-the seam the platforms implement.
+The two portable crates serve both apps. The macOS app also uses `apps/macos/pen-macos`.
+The apps share [Pdfium staging](../apps/shared/pdfium.rs) and [process sampling](../apps/shared/process.rs).
 
 | Module (`crates/note-ui`) | Job |
 |---|---|
@@ -453,10 +452,13 @@ the seam the platforms implement.
 | `outline` | the document's own table of contents, and the screen that lists it |
 | `bookmarks` | the pages the note has marked, and the screen that lists them |
 | **The note, on disk** | |
-| `note`, `store`, `chunk`, `recent`, `settings`, `history` | re-exports of `crates/note-format`'s modules — the note as a folder and its writer thread, its SQLite file, a page of ink as one blob, the index of what was opened, every choice a person can make |
+| `note`, `store`, `settings` | imported from `note_format` along with `pages` and `history`. See [STORE.md](STORE.md). |
+| `recent` | the index of recently opened notes |
 | **The screens** | |
+| `list_screen` | focus, cancellation and layout for bookmarks and the document outline |
 | `home` | the screen the app opens on: the notes that were opened, and what a row can do |
 | **Cross-cutting** | |
+| `bench`, `report` | shared benchmark inputs, timing columns and report contract. See [CLI.md](CLI.md). |
 | `design` | the interface's one scale: four-unit layout tokens to exact whole logical pixels, and the separate type ramp at the same step — see [DESIGN.md](DESIGN.md) |
 | `prefs` | the one machine preference: the interface scale's index in `prefs.json` beside the notes |
 | `keys` | the chords, written once per platform (`⌘` vs `Ctrl`) |
@@ -492,13 +494,11 @@ opinion:
 | `present` | the gap between two presents: the rate the ink reaches the screen at, whichever wake drew it |
 | `pump` | the gap between two wakes of the pen pump: how often the pen handed the app a batch |
 | `pdf` / `pdf_slice` | a page rasterised, and one slice of it — two meters because one is paid on a wake of its own and the other is paid *between* frames |
-| `ruling` | building the ruling for a sheet that changed |
 | `session` | the stretch of time a person chose to measure: fastest, slowest and mean waits, live |
 
-Two rules about the line, both learned the hard way: **it is rebuilt by the change that makes it
-stale, never by a clock** (a line that moves on its own is a line nobody can read, and rebuilding it
-every frame is what made the top of the window flicker while writing), and **what needs a clock to be
-readable is a session a person starts and stops** (`Ctrl+M`), which reports the stretch they chose.
+Changes to the note refresh the status line immediately. A one-second timer samples counters
+and writes the status log. The timer requests a repaint only when the displayed text changes.
+See [the status line](VIEW.md#the-status-line) for scheduling and [STATUS.md](STATUS.md) for the readings.
 
 ## 11. Invariants worth knowing before touching anything
 
@@ -610,17 +610,9 @@ readable is a session a person starts and stops** (`Ctrl+M`), which reports the 
   effectively "a Mac". The canvas is `CAMetalLayer` + Metal (`apps/macos/src/platform/metal.rs`); there is
   no software path here either. See [MACOS.md](MACOS.md).
 * **Rust 1.90+** (see `Cargo.toml`), and the pinned dependency versions in it.
-* **Four workspace members, and the seams face opposite ways.** `crates/note-format` is what a note *is*
-  on disk (no window, no pen, no GPU, no PDF renderer); `crates/note-ui` is everything the application
-  *does* — the bar, the home screen, the sheet, the page cache, the ink model, the frame loop — with no
-  platform's own API in it; and `apps/windows` and `apps/macos` are the platforms: the canvas, the pen
-  capture, the ghost cursor, the pointer, Pdfium's entry points, and `main`. The view depends on the
-  format and each platform depends on the view, which is what a second platform needed: `note-ui`'s
-  `platform.rs` is the seam — a pen, a ghost, a pointer, and a surface — and `apps/macos` is
-  `apps/windows` rewritten behind them (Metal instead of Direct2D, `NSEvent` instead of `pen-windows`,
-  the ghost drawn in the canvas pass instead of in a window of its own). The view's `store`, `note`,
-  `pages`, `settings` and `history` modules are re-exports of the format's, so no path inside the view
-  changed.
+* **Workspace layout.** The [five members](../README.md#workspace-members) include two portable
+  crates, two native apps and the macOS pen library. The apps depend on the view, which depends
+  on the format. Each app implements the [platform traits](../crates/note-ui/src/platform.rs).
 * **Pdfium is not in the repository.** It is downloaded into `vendor/` (`vendor/README.md`; the current
   build is 160.0.8179.0), and a build copies the platform's library (`pdfium.dll`; the loader also
   knows `libpdfium.dylib` and `libpdfium.so`) from `vendor/lib` next to the executable it produces, so

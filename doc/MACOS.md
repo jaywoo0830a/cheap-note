@@ -21,7 +21,7 @@ If you read only one paragraph, read this one:
 
 ## 1. The shape, in one paragraph
 
-The repository is four workspace members, and the two boundaries face opposite ways:
+The workspace contains five members.
 
 | Member | What it is | Portable? |
 |---|---|---|
@@ -29,10 +29,11 @@ The repository is four workspace members, and the two boundaries face opposite w
 | `crates/note-ui` | everything the application *does*: the bar, the home screen, the sheet, the gestures, the PDF page cache, the ink model, the frame loop, the chords | **yes**, and it declares **no platform crate at all** |
 | `apps/windows` | the Windows platform: Direct2D canvas, `pen-windows` capture, the ghost cursor's layered window, the pointer hook, `main` | no, and it does not need to be |
 | `apps/macos` | the macOS platform: Metal canvas, `pen-macos` (`NSEvent`) capture, the ghost drawn in the canvas pass, the transparent-cursor pointer, `main` | no, and it does not need to be |
+| `apps/macos/pen-macos` | Tablet point capture and stroke boundaries from AppKit events | macOS only |
 
-The Mac build is therefore everything above the seam unchanged, plus one crate that implements the traits
-the view declares: `PenSource`, `GhostFeed`, `SystemPointer` and `InkSurface`
-(`crates/note-ui/src/platform.rs`), and nothing above them.
+The macOS app implements the [platform traits](../crates/note-ui/src/platform.rs) and uses
+`pen-macos` for input. Both apps include the same [process sampler](../apps/shared/process.rs)
+and [Pdfium build helper](../apps/shared/pdfium.rs).
 
 ### Where we are
 
@@ -381,7 +382,7 @@ by what the stack is doing rather than by a symbol.
 2. **The view became a crate, and the platform a seam** (`crates/note-ui` + `apps/windows`): everything
    the application does moved above the seam, the Windows services moved behind it, and the `pen-windows`
    reading type stopped leaking into the model (`Reading`). Its `store`, `note`, `pages`, `settings` and
-   `history` modules are re-exports of the format's.
+   `history` modules now come directly from `note_format`.
 3. **The chords became the platform's** (`⌘` vs `Ctrl`), computed from the binding rather than typed into
    strings — `keys.rs`.
 4. **Pdfium's loader became cross-platform** (`libloading`), which removed the last platform crate from

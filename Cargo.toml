@@ -1,13 +1,5 @@
 [workspace]
-# Three crates, and each boundary is a question the compiler can ask:
-#
-#   note-format   what a note *is* on disk — no window, no pen, no GPU, no PDF renderer;
-#   note-ui       what the app looks like and does — GPUI, and a seam where a platform goes;
-#   the app       one per platform, and nothing but the platform: the canvas, the pen, the ghost
-#                 cursor, the pointer hook, Pdfium's own entry points, and `main`.
-#
-# The point of the middle one is the next platform: everything above the seam is written once, and
-# everything below it is what a macOS build would rewrite.
+# Two portable crates, two native apps and the macOS pen capture library.
 members = ["crates/note-format", "crates/note-ui", "apps/windows", "apps/macos", "apps/macos/pen-macos"]
 resolver = "2"
 
@@ -43,7 +35,7 @@ strip = "symbols"
 
 # The release build with its symbols kept, for profiling only — never shipped.
 #
-# `[profile.release]` strips nothing but `lto = "thin"` + `codegen-units = 1` do inline across crates, so a
+# Release strips symbols and inlines across crates. The profiling build retains symbols so a
 # sampler's stack has names only if the binary keeps its own. `debug = 1` is line tables alone: enough for
 # `samply` to say which function a sample landed in, at a fraction of full debug info's size. Inlining is
 # left exactly as the release build has it, because a profile of a differently-optimised binary would

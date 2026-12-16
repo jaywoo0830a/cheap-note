@@ -553,9 +553,9 @@ write. That is the boundary: a note's shape is portable, a reader's timing is no
 | `crates/note-ui/src/recent.rs`, `crates/note-ui/src/home.rs` | the index of what has been opened, and the list that shows it |
 | `crates/note-ui/src/app.rs` | when to write: the batch clock, page close, the checkpoint rule, and the UI |
 
-The view's `crates/note-ui/src/store.rs`, `note.rs`, `pages.rs`, `settings.rs` and `history.rs` are
-re-exports of the modules above, so nothing inside the app had to be renamed when the split was made:
-`crate::store::NoteStore` is `note_format::store::NoteStore`.
+The view imports `store`, `note`, `pages`, `settings` and `history` directly from `note_format`
+in [its crate root](../crates/note-ui/src/lib.rs). The type `crate::store::NoteStore` inside the view
+is `note_format::store::NoteStore`.
 
 Each of those modules has **two** sets of tests: the unit tests inside it, and a black-box file of the
 same name in `crates/note-format/tests/`. The second kind uses nothing but the public API, and opens the

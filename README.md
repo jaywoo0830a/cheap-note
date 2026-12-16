@@ -17,7 +17,8 @@ cheap-note --bench --strokes 0,29,316,1000,8182 --frames 60
 cheap-note --bench --format json                     # for a script
 ```
 
-On Windows `cheap-note-bench` is still there as a thin wrapper, for scripts that call it by name.
+Windows scripts that used `cheap-note-bench` should now invoke `cheap-note --bench` with the same flags.
+See [Windows command output](doc/WINDOWS.md#6-windows-only-work-and-what-is-left) for console and file routing.
 
 `cheap-note --memory-report` is the other measurement: whether a document gives its memory back, and
 whether the ink and the note do. It takes note folders to open and close, and measures the ink scenarios —
@@ -45,7 +46,7 @@ console-subsystem program gets. On a Mac the same release build is wrapped in a 
 `scripts/macos/install-desktop.sh`. Debug builds and `cargo test` keep the console, where the diagnostics a run can
 print and the measurements the timing tests take are readable.
 
-## Four workspace members
+## Workspace members
 
 The repository is a workspace, and the splits are the point of it:
 
@@ -55,6 +56,7 @@ The repository is a workspace, and the splits are the point of it:
 | [`crates/note-ui`](crates/note-ui) | the view: the bar, the home screen, the sheet, the gestures, the PDF page cache, the ink model, the frame loop. **No platform's own API** — it asks for what it needs through the traits in `platform.rs`. |
 | [`apps/windows`](apps/windows) | the Windows platform: the Direct2D canvas, the pen capture, the ghost cursor's window, the pointer hook, Pdfium's entry points, and `main`. Nothing here is portable, and nothing here needs to be. |
 | [`apps/macos`](apps/macos) | the macOS platform: the Metal canvas, `pen-macos` (the digitizer read out of `NSEvent`), the ghost drawn in the canvas pass, the transparent-cursor pointer, the Core Graphics mouse, and `main`. The `apps/windows` platform rewritten behind the same seam. |
+| [`apps/macos/pen-macos`](apps/macos/pen-macos) | Tablet event capture and conversion on macOS. |
 
 Each boundary is a question the compiler can ask, and they face opposite ways: the view depends on the
 format, and each platform depends on the view — never the other way round. That is what made a second
@@ -63,9 +65,8 @@ rewritten ([`apps/macos`](apps/macos) — Metal instead of Direct2D, `NSEvent` i
 the ghost drawn in the canvas pass instead of in a window of its own, `libpdfium.dylib` behind `dlopen`),
 and everything in `note-ui` above the seam stayed as it was.
 
-The view's `store.rs`, `note.rs`, `pages.rs`, `settings.rs` and `history.rs` are re-exports of their
-`note-format` counterparts, so a path inside the view still reads `crate::store::NoteStore` — the
-split moved the code without renaming anything.
+The native apps share [Pdfium staging](apps/shared/pdfium.rs) and [process sampling](apps/shared/process.rs).
+The [benchmark inputs and report](crates/note-ui/src/bench.rs) live in the portable UI crate.
 
 The format has **two test suites**, and both matter:
 [`crates/note-format/src`](crates/note-format/src) holds the unit tests, which may look inside a module;
@@ -84,7 +85,7 @@ platform adds its own (36 in `apps/macos`, 5 in `pen-macos`, 41 in `apps/windows
 | [`doc/VIEW.md`](doc/VIEW.md) | why the view is the way it is: the frame loop, the bar, the sheet, the gestures, the pen's rules |
 | [`doc/DESIGN.md`](doc/DESIGN.md) | the interface's one scale: design units, exact quarter steps, and the contract for wiring it into the view |
 | [`doc/STATUS.md`](doc/STATUS.md) | how to read the status line: what each clause means, and which figure to look at when something feels wrong |
-| [`doc/CLI.md`](doc/CLI.md) | the measuring commands: `--memory-report` and `cheap-note-bench` — their arguments, output, exit codes, and what a platform has to provide to run them |
+| [`doc/CLI.md`](doc/CLI.md) | the measuring commands `--memory-report`, `--bench` and `--power-report` — their arguments, output, exit codes, and what a platform has to provide to run them |
 | [`doc/STORE.md`](doc/STORE.md) | one stroke's journey to the disk and back — which is the format crate's story |
 | [`doc/MACOS.md`](doc/MACOS.md) | the macOS build: what the seam gives you, how each platform service is implemented, and what only a Mac can do |
 | [`doc/WINDOWS.md`](doc/WINDOWS.md) | the Windows build's counterpart: which tuning reached it, which platform behaviours still differ (and silently break a gesture), and what is worth optimising here only |

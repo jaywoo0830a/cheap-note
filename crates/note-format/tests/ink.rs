@@ -20,6 +20,21 @@ fn line(from: (f32, f32), to: (f32, f32)) -> Stroke {
     stroke
 }
 
+#[test]
+fn building_from_points_matches_closing_a_live_stroke() {
+    let color = 0x80_22_33_44;
+    let mut live = Stroke::new(InkPoint::new(10.0, 20.0, 2.0), color);
+    live.points.push(InkPoint::new(40.0, 50.0, 3.0));
+    live.points.push(InkPoint::new(80.0, 20.0, 1.0));
+    live.close();
+    assert_eq!(Stroke::from_points(live.points.clone(), color), live);
+
+    let empty = Stroke::from_points(Vec::new(), color);
+    assert!(empty.is_empty());
+    assert_eq!(empty.bounds, Bounds::default());
+    assert!(empty.outline.is_empty());
+}
+
 /// A colour with no top byte is opaque; one with a top byte carries its alpha there.
 ///
 /// The exception is the whole rule, and it exists because every stroke ever written in a note is a

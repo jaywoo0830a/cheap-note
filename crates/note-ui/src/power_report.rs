@@ -375,25 +375,6 @@ fn whole(flag: &str, text: &str) -> Result<usize, String> {
         .map_err(|_| format!("{flag} must be a whole number: {text}"))
 }
 
-/// A comma-separated list of stroke counts.
-fn parse_strokes(text: &str) -> Result<Vec<usize>, String> {
-    let mut counts = Vec::new();
-
-    for part in text.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        counts.push(whole("--strokes", part)?);
-    }
-
-    if counts.is_empty() {
-        return Err(String::from("--strokes named no counts"));
-    }
-
-    Ok(counts)
-}
-
 /// What the command line accepts, for `--help` and for a mistake.
 pub fn usage() -> String {
     format!(
@@ -472,7 +453,7 @@ pub fn plan(args: &[String], format: Format) -> Result<Plan, String> {
                 plan.workload = Workload::from_name(&value)
                     .ok_or_else(|| format!("unknown workload: {value} (rung, frame or both)"))?;
             }
-            "--strokes" => plan.strokes = parse_strokes(&value!())?,
+            "--strokes" => plan.strokes = crate::bench::parse_strokes(&value!())?,
             "--repeats" => {
                 let value = value!();
                 let repeats = whole(name, &value)?;
@@ -555,7 +536,6 @@ pub fn plan(args: &[String], format: Format) -> Result<Plan, String> {
 use std::time::Duration;
 
 use crate::ink::InkTransform;
-use crate::ink_layer::canvas::{Ink, Rect};
 use crate::ink_layer::Canvas;
 use crate::input::{Phase, Point, Reading};
 use note_format::settings::Settings;
@@ -945,7 +925,7 @@ fn frame(
     cpu: CpuClock<'_>,
     surface: Surface<'_>,
 ) -> (Measured, Energy) {
-    let mut canvas = canvas_of(&synthetic_page(strokes));
+    let mut canvas = crate::bench::canvas(synthetic_page(strokes).finished().clone());
 
     // Warmup: the first frame bakes every realization, so it is not the steady cost a pan pays.
     if surface(&canvas).is_err() {
@@ -997,76 +977,6 @@ fn cpu_delta(before: Option<CpuTime>, after: Option<CpuTime>, count: usize) -> O
     let (before, after) = (before?, after?);
     let delta = after.total_ms() - before.total_ms();
     (delta >= 0.0).then(|| delta / count.max(1) as f64)
-}
-
-/// The sheet the `frame` phase draws on, in the paper's own units.
-const SHEET: (f32, f32) = (720.0, 1_000.0);
-
-/// Where the sheet sits on the desk.
-const MARGIN: f32 = 40.0;
-
-/// The page as a canvas the caller's surface can draw: the ink, a sheet, a shadow and forty rules.
-///
-/// The same description the bench draws (see `apps/macos/src/platform/bench.rs`'s `page`), because the
-/// `frame` phase is the bench's `frame` figure — warm draw plus present — given an energy window.
-fn canvas_of(page: &crate::ink::InkDocument) -> Canvas {
-    use crate::ink_layer::canvas::Fill;
-    use gpui_kit::{rgb, rgba, Hsla};
-    use note_format::ink::Bounds;
-
-    let ink = Ink {
-        origin: (MARGIN, MARGIN),
-        zoom: 1.0,
-        paper: SHEET,
-        visible: Bounds::new((0.0, 0.0), SHEET),
-        revision: 1,
-        strokes: page.finished().clone(),
-        ..Default::default()
-    };
-
-    let sheet = Rect {
-        x: MARGIN,
-        y: MARGIN,
-        width: SHEET.0,
-        height: SHEET.1,
-    };
-
-    let fills = vec![
-        Fill::new(
-            Rect {
-                x: MARGIN + 8.0,
-                y: MARGIN + 8.0,
-                width: SHEET.0,
-                height: SHEET.1,
-            },
-            Hsla::from(rgba(0x0000_0022)),
-        ),
-        Fill::new(sheet, Hsla::from(rgb(0xF7_F3_EA))),
-    ];
-
-    let rules = (0..40)
-        .map(|line| {
-            Fill::new(
-                Rect {
-                    x: MARGIN + 24.0,
-                    y: MARGIN + 40.0 + line as f32 * 22.0,
-                    width: SHEET.0 - 48.0,
-                    height: 1.0,
-                },
-                Hsla::from(rgba(0x3B6E_A522)),
-            )
-        })
-        .collect();
-
-    Canvas {
-        desk: Hsla::from(rgb(0x2A2A2E)),
-        scale: 1.0,
-        fills,
-        sheet: Some(sheet),
-        rules,
-        page: None,
-        ink,
-    }
 }
 
 // ── The command ──────────────────────────────────────────────────────────────────────────────────────

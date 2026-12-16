@@ -65,7 +65,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use note_ui::input::Reading;
-use note_ui::platform::{ControlRect, ControlRects, Screen};
+use note_ui::platform::{ControlRects, Screen};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
@@ -84,8 +84,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use note_ui::cursor::{
-    PenCursor, BODY_ALPHA, BODY_HALO_ALPHA, BODY_HALO_GROW, BODY_LENGTH, NIB_ALPHA,
-    NIB_BLOOM_ALPHA, NIB_BLOOM_SPREAD, NIB_RADIUS_MAX, NIB_RADIUS_MIN,
+    PenCursor, BODY_HALO_ALPHA, BODY_HALO_GROW, BODY_LENGTH, NIB_ALPHA, NIB_BLOOM_ALPHA,
+    NIB_BLOOM_SPREAD, NIB_RADIUS_MAX, NIB_RADIUS_MIN,
 };
 
 /// The message the pen thread uses to wake the overlay's own thread.
@@ -580,12 +580,6 @@ pub struct Band {
     /// The highest row it may paint in: the desk's own row begins below this.
     pub bottom: f32,
 }
-
-/// A band of a surface with no interface over it: both lines outside the pixels it has.
-pub const WHOLE: Band = Band {
-    top: f32::NEG_INFINITY,
-    bottom: f32::INFINITY,
-};
 
 /// The rows of a surface a shape can touch, or `None` when it touches none of them.
 ///
@@ -1252,7 +1246,15 @@ unsafe extern "system" fn window_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use note_ui::cursor::BODY_ALPHA;
     use note_ui::input::{Phase, Point, Tilt};
+    use note_ui::platform::ControlRect;
+
+    /// A band of a surface with no interface over it: both lines outside the pixels it has.
+    const WHOLE: Band = Band {
+        top: f32::NEG_INFINITY,
+        bottom: f32::INFINITY,
+    };
 
     /// A reading at a position, with a phase and a lean.
     fn reading(phase: Phase, pixel: (f32, f32), tilt: Option<(f32, f32)>) -> Reading {

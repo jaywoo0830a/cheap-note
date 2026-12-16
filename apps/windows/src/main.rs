@@ -15,15 +15,7 @@
 //! | [`platform::ink_layer`] | the desk, the paper and the ink: Direct3D 11, Direct2D, DirectComposition |
 //! | [`platform::report`] | `--memory-report`: the process's counters and the platform's name in the contract |
 //! | [`platform::console`] | where a measuring command's output goes: a console, or a file beside the executable |
-//!
-//! Plus Pdfium's own C entry points, which are `#[cfg(windows)]` in the view's `pdfium` module for
-//! now, and `main`, which is the six lines that assemble the lot (see [`platform`]).
-//!
-//! ## What it means for the next platform
-//!
-//! A macOS build is this crate, rewritten: the canvas on Metal or CoreGraphics, the pen off `NSEvent`,
-//! the ghost drawn inside the frame rather than in a window of its own, and `libpdfium.dylib` behind
-//! `dlopen`. Nothing above the seam changes — that is what the seam is for.
+//! | [`platform::bench`] | `--bench` measurements on a hidden Direct2D surface |
 //!
 //! ## The documents
 //!
@@ -54,7 +46,7 @@
 )]
 
 #[cfg(windows)]
-use cheap_note::platform;
+mod platform;
 
 #[cfg(windows)]
 fn main() {
@@ -93,7 +85,7 @@ fn main() {
     // means the same thing here as on macOS. The output is buffered and handed to `platform::console`,
     // which is the one way out of a windows-subsystem image: a console when the run has one, a file
     // beside the executable when it does not. That is what makes `cheap-note --bench` work here as it
-    // does on macOS; `cheap-note-bench` is kept as a console wrapper for scripts.
+    // does on macOS.
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     if args.first().map(String::as_str) == Some("--bench") {
@@ -101,7 +93,7 @@ fn main() {
             Ok(options) => options,
             Err(error) => {
                 let mut out = format!("cheap-note: {error}\n").into_bytes();
-                out.extend_from_slice(platform::bench::usage().as_bytes());
+                out.extend_from_slice(note_ui::bench::USAGE.as_bytes());
                 platform::console::deliver(&out, platform::bench::FALLBACK_FILE);
                 std::process::exit(2);
             }
@@ -109,7 +101,7 @@ fn main() {
 
         let mut out = Vec::new();
         let code = if options.help {
-            out.extend_from_slice(platform::bench::usage().as_bytes());
+            out.extend_from_slice(note_ui::bench::USAGE.as_bytes());
             0
         } else {
             platform::bench::run(&options.rest, options.format, &mut out)

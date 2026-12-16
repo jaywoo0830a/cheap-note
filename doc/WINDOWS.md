@@ -358,13 +358,13 @@ leaves the switch out. The setting still round-trips in the note.
 The gap is closed, and the command line is the shared one. `cheap-note --bench` runs the measurement in
 the app itself; because the release image is a `windows` subsystem one, the buffered report goes through
 `platform::console` — the parent console when there is one, `cheap-note-bench.txt` beside the executable
-when there is not. `cheap-note-bench` remains a console binary for scripts, and both draw through the same
-`Device` and `Renderer` the window does:
+when there is not. Scripts using the retired `cheap-note-bench` binary should call
+`cheap-note --bench` and keep their measurement flags. The command draws through the same
+`Device` and `Renderer` as the window.
 
 ```sh
 cargo run --release -p cheap-note -- --bench
 cargo run --release -p cheap-note -- --bench --strokes 0,29,316,1000,8182 --frames 60
-cargo run --release -p cheap-note --bin cheap-note-bench   # the console wrapper
 ```
 
 A bare `--bench` uses the shared defaults — 0, 29, 316, 1 000 and 8 182 strokes over 30 warm frames. The

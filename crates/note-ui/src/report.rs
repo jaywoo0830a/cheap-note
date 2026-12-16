@@ -3,7 +3,7 @@
 //! ## Why this exists
 //!
 //! The app has two commands that answer numeric questions — `--memory-report` (what does opening and
-//! closing a document cost) and `cheap-note-bench` (what does a frame cost). They grew separately, and
+//! closing a document cost) and `cheap-note --bench` (what does a frame cost). They grew separately, and
 //! separately each is fine. Together they were two vocabularies: two argument parsers, two tables, two
 //! notions of what a run's summary is, and no machine-readable form for either.
 //!
@@ -55,7 +55,7 @@ use std::fmt::Write as _;
 pub enum Command {
     /// `cheap-note --memory-report`.
     MemoryReport,
-    /// `cheap-note-bench`.
+    /// `cheap-note --bench`.
     Bench,
     /// `cheap-note --power-report`.
     PowerReport,

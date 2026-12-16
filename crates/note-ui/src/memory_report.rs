@@ -370,7 +370,7 @@ pub fn run_in(
 /// The report in the shape both measuring commands share.
 ///
 /// The table above is this command's own, and stays: it is easier to read for the sequence of a single
-/// note. This is the *contract* form — the same fields, under the same names, that `cheap-note-bench`
+/// note. This is the *contract* form — the same fields, under the same names, that `cheap-note --bench`
 /// produces — and it is what `--format json` writes.
 ///
 /// `platform` is passed rather than guessed: the view cannot know which platform it was built for, and a

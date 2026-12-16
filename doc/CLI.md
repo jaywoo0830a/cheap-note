@@ -136,7 +136,7 @@ cheap-note --bench --format json --strokes 0,29,316,1000,8182 --frames 60
 cheap-note --bench --max-ms 8.33
 ```
 
-The default run measures five synthetic pages and 30 unchanged frames per page. On macOS the fixture uses 24 input points per stroke and a 1280×900 offscreen Metal surface. Windows uses Direct2D and also accepts the legacy `cheap-note-bench` entry point. For Windows GUI-subsystem console and file routing see [the Windows implementation](../apps/windows/src/platform/bench.rs). Keep this inexpensive workload in CI for renderer regressions. Large-note qualification additionally requires the interaction measurements below.
+The default run measures five synthetic pages and 30 unchanged frames per page. The [shared fixture](../crates/note-ui/src/bench.rs) uses 24 points per stroke on a 1280×900 canvas. macOS uses offscreen Metal and Windows uses Direct2D. For Windows GUI-subsystem console and file routing see [the Windows implementation](../apps/windows/src/platform/bench.rs). Keep this inexpensive workload in CI for renderer regressions. Large-note qualification additionally requires the interaction measurements below.
 
 | Field (ms) | macOS | Windows |
 |---|---|---|
@@ -528,9 +528,8 @@ Linux is not a rewrite; it is five small pieces behind seams that already exist.
    has no portable answer — leave `surface_bytes` at its default `None` and the column reads `—`. This
    alone makes `--memory-report` work.
 2. **A console.** Nothing to do: a Linux process already has one.
-3. **The benchmark.** `cheap-note-bench` should be a console binary from the start and needs none of
-   the console-attaching dance Windows needs. Implement the drawing half in
-   `apps/linux/src/platform/bench.rs`; the shared runner in `note-ui` does the arithmetic.
+3. **The benchmark.** Route `cheap-note --bench` to the Linux renderer in
+   `apps/linux/src/platform/bench.rs`. Use `note_ui::bench` for options, pages and reports.
 4. **The workspace.** `apps/linux` is a workspace member like the other two, so
    `cargo test --workspace` builds and tests it on **every** platform — the same way the Windows stub
    is tested today.

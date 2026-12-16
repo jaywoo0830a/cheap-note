@@ -63,7 +63,7 @@ fn main() {
         };
 
         if options.help {
-            platform::bench::print_usage();
+            print!("{}", note_ui::bench::USAGE);
             std::process::exit(0);
         }
 
@@ -161,7 +161,7 @@ fn main() {
 /// One line, listing only what *this* build implements: `--power-report` is macOS-only (it reads the
 /// process's CPU time and the Metal surface), so a line that carried it on every platform would advertise a
 /// flag that answers "unknown" — the exact mismatch `-h` exists to avoid. Each flag's own `--help` has the
-/// detail (see `note_ui::memory_report::usage` and `platform::bench::print_usage`).
+/// detail (see `note_ui::memory_report::usage` and `note_ui::bench::USAGE`).
 fn usage() -> String {
     String::from(
         "usage: cheap-note [--memory-report <note> ... | --bench | --power-report] [-h | --help]\n\n\

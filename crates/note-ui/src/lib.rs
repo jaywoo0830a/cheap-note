@@ -77,6 +77,7 @@
 //! with a `stat` per note rather than a database read (see [`recent`]). A path on the command line
 //! opens that instead, and skips the list.
 
+pub mod bench;
 pub mod cursor;
 pub mod design;
 pub mod error;

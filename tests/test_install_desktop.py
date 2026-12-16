@@ -1,0 +1,170 @@
+"""Exercise the macOS installer against a disposable project and desktop."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = "Cheap Note.app"
+SCRIPT = Path("scripts/macos/install-desktop.sh")
+
+
+@unittest.skipUnless(sys.platform == "darwin", "requires macOS bundle tools")
+class InstallDesktop(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="cheap note ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home = self.root / "test home"
+        self.desktop = self.home / "Desktop"
+        self.dist = self.root / "dist"
+        self.tools = self.root / "tools"
+        self.tools.mkdir()
+        for rel in (SCRIPT, Path("apps/macos/Info.plist")):
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / rel, self.root / rel)
+
+        self.binary = self.root / "external build" / "cheap-note"
+        self.binary.parent.mkdir()
+        subprocess.run(
+            ["cc", "-x", "c", "-", "-o", self.binary],
+            input="int main(void) { return 0; }", text=True, check=True,
+        )
+        # Avoid inspecting running apps or accessing the actual desktop.
+        self.stub("pgrep", "exit 1")
+
+    def stub(self, tool, body):
+        path = self.tools / tool
+        path.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
+        path.chmod(0o755)
+
+    def invoke(self, *args, success=True, **env):
+        result = subprocess.run(
+            ["./install-desktop.sh", *args],
+            cwd=(self.root / SCRIPT).parent,
+            env={**os.environ, "HOME": str(self.home),
+                 "PATH": f"{self.tools}:/usr/bin:/bin:/usr/sbin:/sbin", **env},
+            capture_output=True, text=True, timeout=45,
+        )
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def install(self, *args, **kwargs):
+        return self.invoke("--binary", "../../external build/cheap-note", *args, **kwargs)
+
+    def test_help_preview_and_invalid_inputs_do_not_publish(self):
+        self.assertIn("Usage:", self.invoke("--help"))
+        plan = self.invoke("--fast", "--dry-run", "--no-install")
+        for text in ("cargo build", "--locked", "pen-macos", "--bench", "codesign", "ditto"):
+            self.assertIn(text, plan)
+        self.assertNotIn("Desktop", plan)
+        for args in (("--binary", "."), ("--binary",), ("--binary", "--fast"), ("--bad",)):
+            self.invoke(*args, success=False)
+        self.assertFalse(self.dist.exists())
+        self.assertFalse(self.home.exists())
+
+    def test_build_uses_cargo_artifact_even_when_target_directory_differs(self):
+        event = {"reason": "compiler-artifact", "target": {"name": "cheap-note"},
+                 "executable": str(self.binary)}
+        self.stub("cargo", """
+case "$*" in
+  "build --release --locked "*) printf '%s\\n' "$EVENT" ;;
+  *) exit 33 ;;
+esac""")
+        self.invoke("--app-only", "--no-install", EVENT=json.dumps(event))
+        self.assertTrue((self.dist / APP).is_dir())
+        self.assertFalse(self.desktop.exists())
+
+    def test_prebuilt_and_existing_release_modes(self):
+        self.install()
+        archive, = self.dist.glob("*.zip")
+        with zipfile.ZipFile(archive) as bundle:
+            self.assertIn(f"{APP}/Contents/MacOS/cheap-note", bundle.namelist())
+        self.assertTrue((self.desktop / APP).is_dir())
+        self.binary.parent.rename(self.root / "release")
+        self.invoke("--no-build", "--app-only", CARGO_TARGET_DIR=str(self.root))
+        for parent in (self.dist, self.desktop):
+            self.assertEqual(list(parent.glob(".cheap-note*")), [])
+
+    def test_bad_inputs_and_locks_leave_existing_files_alone(self):
+        self.install("--require-pdfium", success=False)
+        self.binary.with_name("libpdfium.dylib").write_text("not a library")
+        self.install(success=False)
+        lock = self.dist / ".cheap-note-install.lock"
+        lock.mkdir()
+        self.install(success=False)
+        self.assertTrue(lock.exists())
+        lock.rmdir()
+        self.binary.with_name("libpdfium.dylib").unlink()
+        (self.desktop / APP).symlink_to(self.tools)
+        self.assertIn("refusing to replace", self.install(success=False))
+        self.assertTrue((self.desktop / APP).is_symlink())
+        self.assertTrue(self.binary.exists())
+
+    def test_failed_initial_verification_does_not_leave_a_partial_install(self):
+        self.stub("codesign", """
+case "$*" in
+  "--verify --deep --strict $HOME/Desktop/Cheap Note.app") exit 42 ;;
+esac
+exec /usr/bin/codesign "$@" """)
+        self.install(success=False)
+        self.assertEqual(list(self.desktop.iterdir()), [])
+        self.assertEqual(list(self.dist.iterdir()), [])
+
+    def test_failed_restore_retains_the_previous_bundle_for_recovery(self):
+        self.install()
+        previous = (self.desktop / APP).stat().st_ino
+        self.stub("mv", """
+if [ "$2" = "$HOME/Desktop/Cheap Note.app" ]; then exit 15; fi
+exec /bin/mv "$@" """)
+        log = self.install(success=False)
+        self.assertIn("recovery files retained", log)
+        backup, = self.desktop.glob(".cheap-note.*/old/" + APP)
+        self.assertEqual(backup.stat().st_ino, previous)
+
+    def test_failures_preserve_all_three_previous_outputs(self):
+        self.install()
+        archive, = self.dist.glob("*.zip")
+        outputs = [self.dist / APP, self.desktop / APP, archive]
+        original = [p.stat().st_ino for p in outputs]
+        # Exercise the real signing and copying tools except at one selected failure point.
+        self.stub("codesign", """
+case "$FAIL:$*" in
+  "sign:--force"*|"verify:--verify --deep --strict $HOME/Desktop/Cheap Note.app") exit 12 ;;
+esac
+exec /usr/bin/codesign "$@" """)
+        self.stub("ditto", """
+case "$FAIL:$1" in
+  "pack:-c"|"extract:-x"|"copy:"*"/new/Cheap Note.app") exit 13 ;;
+esac
+exec /usr/bin/ditto "$@" """)
+        self.stub("mv", """
+if [ "$FAIL" = move ] && [ "$2" = "$HOME/Desktop/Cheap Note.app" ]; then
+    case "$1" in */new/*) exit 14 ;; esac
+fi
+/bin/mv "$@"
+if [ "$FAIL" = interrupt ] && [ "$2" = "$HOME/Desktop/Cheap Note.app" ]; then
+    case "$1" in */new/*) kill -TERM "$PPID" ;; esac
+fi""")
+        for stage in ("sign", "pack", "extract", "copy", "move", "verify", "interrupt"):
+            with self.subTest(stage=stage):
+                log = self.install(success=False, FAIL=stage)
+                if stage in ("move", "verify", "interrupt"):
+                    self.assertIn("restoring previous outputs", log)
+                self.assertEqual([p.stat().st_ino for p in outputs], original)
+                for parent in (self.dist, self.desktop):
+                    self.assertEqual(list(parent.glob(".cheap-note*")), [])
+        self.stub("pgrep", "exit 0")
+        self.install(success=False, FAIL="running")
+        self.assertEqual([p.stat().st_ino for p in outputs], original)
+
+
+if __name__ == "__main__":
+    unittest.main()

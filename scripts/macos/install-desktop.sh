@@ -1,277 +1,313 @@
 #!/bin/sh
-#
-# The macOS release, from source to the desktop, in one command: build, test, bundle, install.
-#
-# This script replaces `apps/macos/bundle.sh`. That file did the packaging half — the `.app`, its icon, an
-# ad-hoc signature and a zip to carry; this one does the same steps and the build and the tests in front of
-# them, so there is one place to read for the whole release.
-#
-#     scripts/macos/install-desktop.sh              # release build → tests → dist/ → ~/Desktop
-#     scripts/macos/install-desktop.sh --fast       # the mac crates' tests only
-#     scripts/macos/install-desktop.sh --no-build   # package the executable already built
-#     scripts/macos/install-desktop.sh --app-only   # build and install, skip the tests
-#     scripts/macos/install-desktop.sh --no-install # build, test, package into dist/; no desktop copy
-#     scripts/macos/install-desktop.sh --binary target/aarch64-apple-darwin/release/cheap-note
-#                                                   # pack a prebuilt executable — the PGO build (COMPILE.md
-#                                                   # §2/§4), packed as …-pgo.zip — and skip the build
-#     scripts/macos/install-desktop.sh --dry-run    # print the commands, run none of them
-#
-# The default is the *plain* release profile (`[profile.release]` in the root Cargo.toml), never PGO:
-# `cargo pgo` leaves its binary in `target/aarch64-apple-darwin/release/` and a plain build writes
-# `target/release/`, so the two do not overwrite each other, and `--binary` is how the PGO one is packed.
-#
-# What comes out of a run: the app to open on this machine (`dist/Cheap Note.app`) and a zip to carry to
-# another one (`dist/CheapNote-<version>-macos-<arch>[-pgo].zip`).
-#
-# The signature is ad-hoc (`-`): enough for this machine to run what it built, and not a claim about
-# distribution. A build that is handed to somebody else needs a Developer ID and a notarisation step, which
-# is a decision about an Apple account rather than about this repository.
-
+# Build, check and install Cheap Note on macOS.
 set -eu
 
-cd "$(dirname "$0")/../.."
+usage() {
+    cat <<'EOF'
+Usage: scripts/macos/install-desktop.sh [options]
+  --fast             Test only cheap-note-macos and pen-macos before the Metal bench.
+  --no-build         Use the existing release binary and still run tests.
+  --app-only         Skip tests and the Metal bench.
+  --binary PATH      Package a prebuilt executable, skipping build and tests.
+  --no-install       Publish only in dist/, leaving the desktop untouched.
+  --require-pdfium   Fail if libpdfium.dylib is missing beside the executable.
+  --dry-run          Show the plan without building or changing files.
+  -h, --help         Print this help.
 
-# The package is `cheap-note-macos` and the binary is `cheap-note` (apps/macos/Cargo.toml).
-PACKAGE="cheap-note-macos"
-BINARY="target/release/cheap-note"
+Paths passed to --binary are relative to the invoking directory.
+The ad-hoc signature is for local use. This script does not notarize the app.
+EOF
+}
 
-# What comes out: the bundle, and a copy of it where it can be opened without going through `dist/`.
-APP="dist/Cheap Note.app"
-DESKTOP="$HOME/Desktop/Cheap Note.app"
+die() { printf '! %s\n' "$*" >&2; exit 1; }
+warn() { printf '! %s\n' "$*" >&2; }
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
 
-RUN_BUILD="yes"
-RUN_TESTS="yes"
-TESTS_WIDE="yes"
-INSTALL_DESKTOP="yes"
-DRY_RUN=""
-
+build=yes tests=workspace install=yes dry=no require_pdf=no
+binary=
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --fast)
-            TESTS_WIDE=""
-            shift
-            ;;
-        --no-build)
-            RUN_BUILD=""
-            shift
-            ;;
-        --app-only)
-            RUN_TESTS=""
-            shift
-            ;;
-        --no-install)
-            INSTALL_DESKTOP=""
-            shift
-            ;;
+        --fast) [ "$tests" = none ] || tests=fast ;;
+        --no-build) build=no ;;
+        --app-only) tests=none ;;
+        --no-install) install=no ;;
+        --require-pdfium) require_pdf=yes ;;
+        --dry-run) dry=yes ;;
         --binary)
-            # A prebuilt executable: no compile, and no tests of it either (the tests would test a different
-            # artifact). `bundle.sh` took this flag for the PGO build, and COMPILE.md names it in the PGO
-            # recipe, so it is kept.
-            BINARY="${2:?--binary needs a path}"
-            if [ ! -x "$BINARY" ]; then
-                echo "! $BINARY is not an executable"
-                exit 1
-            fi
-            RUN_BUILD=""
-            RUN_TESTS=""
-            shift 2
-            ;;
-        --dry-run)
-            DRY_RUN="yes"
-            shift
-            ;;
-        -h|--help)
-            # The header, from the `#!/bin/sh` to the last line of prose.
-            sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//'
-            exit 0
-            ;;
-        *)
-            echo "! unknown argument: $1"
-            echo "  usage: scripts/macos/install-desktop.sh [--fast] [--no-build] [--app-only] [--no-install]"
-            echo "                                      [--binary <path>] [--dry-run]"
-            exit 1
-            ;;
+            [ "$#" -ge 2 ] && [ -n "$2" ] || die "--binary needs a path"
+            [ -z "$binary" ] || die "--binary was specified twice"
+            case "$2" in
+                /*) binary=$2 ;;
+                -*) die "--binary needs a path (use ./ for a name starting with -)" ;;
+                *) binary=$PWD/$2 ;;
+            esac
+            build=no tests=none
+            shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; die "unknown argument: $1" ;;
     esac
+    shift
 done
 
-# One place that runs a command, so `--dry-run` cannot miss one.
-run() {
-    echo "\$ $*"
-    if [ -z "$DRY_RUN" ]; then
-        "$@"
+CDPATH=
+cd "$(dirname "$0")/../.." || die "cannot locate the project"
+name='Cheap Note.app'
+dist=$PWD/dist
+plist=apps/macos/Info.plist
+target=${CARGO_TARGET_DIR:-target}
+case "$target" in /*) ;; *) target=$PWD/$target ;; esac
+profile=
+case "$binary" in */aarch64-apple-darwin/*|*/x86_64-apple-darwin/*) profile=-pgo ;; esac
+if [ -z "$binary" ]; then
+    binary=$target/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release/cheap-note
+fi
+if [ "$install" = yes ]; then
+    case "${HOME:-}" in /*) desktop=$HOME/Desktop ;; *) die "HOME must be an absolute path" ;; esac
+fi
+
+check_binary() {
+    [ -f "$binary" ] && [ -x "$binary" ] || die "not an executable file: $binary"
+}
+if [ "$build" = no ]; then check_binary; fi
+
+# Print the same Cargo commands in preview and execution. A preview needs no build products.
+build_app() {
+    set -- cargo build --release --locked -p cheap-note-macos --bin cheap-note --message-format=json-render-diagnostics
+    printf '$ %s\n' "$*"
+    if [ "$dry" = no ]; then
+        "$@" > "$work/build.jsonl"
+        # Cargo configuration can redirect both the target directory and the target triple.
+        binary=$(python3 - "$work/build.jsonl" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as stream:
+    paths = [event["executable"] for event in map(json.loads, stream)
+             if event.get("reason") == "compiler-artifact"
+             and event["target"]["name"] == "cheap-note" and event.get("executable")]
+if len(paths) != 1:
+    sys.exit("expected one cheap-note executable from Cargo")
+print(paths[0])
+PY
+        )
     fi
 }
 
-# 1. The build. The plain release profile — `[profile.release]` in the root Cargo.toml, which is the
-#    profile COMPILE.md §1 measured as the optimum for this workspace (no PGO, no RUSTFLAGS).
-if [ -n "$RUN_BUILD" ]; then
-    echo "— building (release, no PGO)"
-    run cargo build --release -p "$PACKAGE"
-elif [ -x "$BINARY" ]; then
-    echo "— --no-build: using $BINARY"
-else
-    echo "! --no-build was given but $BINARY does not exist"
-    echo "  run without --no-build first"
-    exit 1
-fi
+run() {
+    printf '$ %s\n' "$*"
+    if [ "$dry" = no ]; then "$@"; fi
+}
 
-# A dry run has not built anything, so there is nothing to package or install yet.
-if [ -n "$DRY_RUN" ]; then
-    echo "— (dry run) done: nothing was built, packed or installed"
+test_app() {
+    case "$tests" in
+        workspace) run cargo test --locked --workspace ;;
+        fast) run cargo test --locked -p cheap-note-macos -p pen-macos ;;
+        none) return 0 ;;
+    esac
+    run "$binary" --bench --strokes 0,29,316,1000,8182 --frames 30
+}
+
+if [ "$dry" = yes ]; then
+    if [ "$build" = yes ]; then build_app; binary='<Cargo executable>'; fi
+    test_app
+    printf '%s\n' "Validate Info.plist and architectures with plutil, otool and lipo" \
+        "Stage $binary and libpdfium.dylib (required: $require_pdf), generate icon with sips and iconutil"
+    run codesign --force --sign - "<stage>/$name"
+    run codesign --verify --deep --strict "<stage>/$name"
+    run ditto -c -k --sequesterRsrc --keepParent "<stage>/$name" "<archive.zip>"
+    run ditto -x -k "<archive.zip>" "<check>"
+    printf '%s\n' "Verify unpacked app and publish app and ZIP in $dist"
+    if [ "$install" = yes ]; then printf 'Install and verify %s/%s\n' "$desktop" "$name"; fi
     exit 0
 fi
 
-# 2. The tests. The wide run is the one doc/MACOS.md §2 gives (`cargo test --workspace`: the Windows app
-#    compiles to a stub off Windows, so the same command is green on both platforms). `--fast` is the
-#    mac crates alone, for a loop that has already seen the rest pass.
-#
-#    The bench is run on the release binary as well: it draws through the same Metal device the window
-#    uses, so it is the one test of the canvas that does not need a person and a pen. The pdf tests that
-#    need a real Pdfium skip themselves when none is on the machine (doc/MACOS.md §2's caution), so a
-#    green run here is not a claim that a page renders.
-if [ -n "$RUN_TESTS" ]; then
-    echo "— testing"
-    if [ -n "$TESTS_WIDE" ]; then
-        run cargo test --workspace
-    else
-        run cargo test -p "$PACKAGE" -p pen-macos
+[ "$(uname -s)" = Darwin ] || die "this installer requires macOS"
+for tool in codesign ditto lipo otool plutil; do
+    command -v "$tool" >/dev/null || die "missing tool: $tool"
+done
+if [ "$build" = yes ]; then command -v python3 >/dev/null || die "building requires python3"; fi
+plutil -lint "$plist" >/dev/null
+version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
+printf '%s\n' "$version" | grep -Eq '^[0-9]+([.][0-9]+){0,2}$' || die "invalid app version"
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" = cheap-note ] || die "invalid executable in Info.plist"
+identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")
+[ -n "$identifier" ] || die "missing bundle identifier"
+
+check_destination() {
+    if exists "$1"; then
+        [ ! -L "$1" ] && [ -d "$1" ] || die "refusing to replace $1"
+        old_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist") || die "unrecognized app: $1"
+        [ "$old_id" = "$identifier" ] || die "another app occupies $1"
     fi
-
-    echo "— bench (release binary, Metal device)"
-    run "$BINARY" --bench --strokes 0,29,316,1000,8182 --frames 30
-fi
-
-# 3. The bundle: the `.app` Finder, the Dock and Gatekeeper want.
-#
-#    A bundle is not a build product — `apps/macos/build.rs` already puts `libpdfium.dylib` beside the
-#    executable, which is what a terminal launch needs. This is the packaging step on top of it: the
-#    `Contents/MacOS` directory, an `Info.plist`, an icon, and a signature.
-echo "— assembling $APP"
-mkdir -p dist
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-
-cp "$BINARY" "$APP/Contents/MacOS/cheap-note"
-
-# Pdfium is loaded at run time and looked for beside the executable, so it has to be copied from beside the
-# one this build made — `target/release/` for a plain build and `target/<target>/release/` for a
-# `--binary` one. A build without it is still a valid app: it starts, draws, writes ink, and says that a PDF
-# cannot be opened.
-PDFIUM="$(dirname "$BINARY")/libpdfium.dylib"
-if [ -f "$PDFIUM" ]; then
-    cp "$PDFIUM" "$APP/Contents/MacOS/libpdfium.dylib"
-else
-    echo "! no libpdfium.dylib beside $BINARY — this app will not open PDFs (see vendor/README.md)"
-fi
-
-cp apps/macos/Info.plist "$APP/Contents/Info.plist"
-
-# An icon, from the Windows build's own artwork: the `.ico` already carries a 256-pixel image, and an
-# `.icns` is that image at the sizes the Finder asks for.
-#
-# `make_icon <out.icns>`
-make_icon() {
-    local out="$1" set base
-    set=$(mktemp -d)/AppIcon.iconset
-    mkdir -p "$set"
-    sips -s format png apps/windows/assets/app.ico --out "$set/base.png" >/dev/null 2>&1 || return 1
-    [ -f "$set/base.png" ] || return 1
-    base="$set/base.png"
-
-    for size in 16 32 64 128 256 512; do
-        sips -z "$size" "$size" "$base" \
-            --out "$set/icon_${size}x${size}.png" >/dev/null 2>&1 || true
-    done
-    # The @2x variants are the next size up, which is how Apple's naming works.
-    cp "$set/icon_32x32.png" "$set/icon_16x16@2x.png" 2>/dev/null || true
-    cp "$set/icon_64x64.png" "$set/icon_32x32@2x.png" 2>/dev/null || true
-    cp "$set/icon_256x256.png" "$set/icon_128x128@2x.png" 2>/dev/null || true
-    cp "$set/icon_512x512.png" "$set/icon_256x256@2x.png" 2>/dev/null || true
-    iconutil -c icns "$set" -o "$out" 2>/dev/null
 }
 
-ICON_SOURCE="apps/windows/assets/app.ico"
+check_running() {
+    if [ "$install" = yes ] && exists "$desktop/$name"; then
+        if pgrep -x cheap-note >/dev/null; then
+            die "quit Cheap Note before installing, or use --no-install"
+        else
+            [ "$?" -eq 1 ] || die "cannot check whether Cheap Note is running"
+        fi
+    fi
+}
 
-if [ -f "$ICON_SOURCE" ]; then
-    make_icon "$APP/Contents/Resources/AppIcon.icns" || \
-        echo "! could not make an icon; the app will use the generic one"
+# Keep each rename on one filesystem. Only private staging directories are ever deleted.
+# If a signal arrives between two renames, the presence of the staged item and
+# backup tells cleanup exactly which move completed.
+work=''
+deskwork=''
+dist_lock=''
+desk_lock=''
+publishing=no
+restore() {
+    if ! exists "$1/new/$3" && exists "$2/$3"; then
+        mv "$2/$3" "$1/new/$3" || return 1
+    fi
+    if exists "$1/old/$3"; then
+        if exists "$2/$3"; then return 1; fi
+        mv "$1/old/$3" "$2/$3" || return 1
+    fi
+}
+
+cleanup() {
+    status=$?
+    trap - EXIT
+    trap '' HUP INT TERM
+    set +e
+    keep=no
+    if [ "$publishing" = yes ]; then
+        warn "publication interrupted, restoring previous outputs"
+        if [ -n "$deskwork" ]; then restore "$deskwork" "$desktop" "$name" || keep=yes; fi
+        restore "$work" "$dist" "$zip" || keep=yes
+        restore "$work" "$dist" "$name" || keep=yes
+    fi
+    for dir in "$deskwork" "$work"; do
+        [ -n "$dir" ] || continue
+        if [ "$keep" = yes ]; then warn "recovery files retained in $dir"
+        else rm -rf "$dir" || warn "could not clean $dir"; fi
+    done
+    for lock in "$desk_lock" "$dist_lock"; do
+        [ -z "$lock" ] || rmdir "$lock" || warn "could not release $lock"
+    done
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+[ ! -L "$dist" ] || die "dist must not be a symbolic link"
+mkdir -p "$dist"
+mkdir "$dist/.cheap-note-install.lock" || die "cannot lock $dist (another installer may be running)"
+dist_lock=$dist/.cheap-note-install.lock
+check_destination "$dist/$name"
+if [ "$install" = yes ]; then
+    mkdir -p "$desktop"
+    mkdir "$desktop/.cheap-note-install.lock" || die "cannot lock $desktop (another installer may be running)"
+    desk_lock=$desktop/.cheap-note-install.lock
+    check_destination "$desktop/$name"
+    check_running
 fi
+work=$(mktemp -d "$dist/.cheap-note.XXXXXXXX")
+mkdir "$work/new" "$work/old"
+if [ "$build" = yes ]; then build_app; fi
+check_binary
 
-echo "— signing (ad-hoc)"
-codesign --force --sign - "$APP" >/dev/null 2>&1 || echo "! codesign refused; the app may need it to run"
-
-# The file that is handed to somebody else: a zip, because that is what goes on a download page or into a
-# chat, and made by `ditto` rather than by `zip` because an app bundle is not a folder of files — the
-# extended attributes and the executable's permission bits are part of whether it runs. `-c -k
-# --sequesterRsrc` keeps what Apple's Archive Utility would, in the layout it expects. The name is the one
-# the releases have always used: `<name>-<version>-macos-<arch>[-pgo].zip`, and `-pgo` is decided by the
-# executable's own path (`cargo pgo` builds into `target/<target>/release/`).
-VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist" 2>/dev/null || echo 0.0.0)
-ARCH=$(uname -m)
-PROFILE=""
-case "$BINARY" in
-    *aarch64-apple-darwin*|*x86_64-apple-darwin*) PROFILE="-pgo" ;;
+# Inspect the actual executable, including cross-built and universal binaries.
+otool -hv "$binary" | grep -qw EXECUTE || die "not a Mach-O executable: $binary"
+archs=$(lipo -archs "$binary")
+case "$archs" in
+    arm64|x86_64) arch=$archs ;;
+    'arm64 x86_64'|'x86_64 arm64') arch=universal ;;
+    *) die "unsupported architectures: $archs" ;;
 esac
-ZIP="dist/CheapNote-$VERSION-macos-$ARCH$PROFILE.zip"
-
-echo "— packing $ZIP"
-rm -f "$ZIP"
-ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
-
-echo "— done: $APP"
-du -sh "$APP" | cut -f1 | xargs -I{} echo "  {} on disk"
-echo "  launch it with: open \"$APP\""
-echo "— done: $ZIP"
-du -sh "$ZIP" | cut -f1 | xargs -I{} echo "  {} to carry"
-echo "  check it with: ditto -x -k \"$ZIP\" /tmp/cheap-note-check && open \"/tmp/cheap-note-check/Cheap Note.app\""
-
-# 4. The copy to open from the desktop.
-#
-#    A copy and not a link, because `dist/` is rebuilt from scratch on every run (`rm -rf` above), so a link
-#    into it would point at a directory that stops existing. `ditto` and not `cp -R`, for the reason the zip
-#    uses it. The old copy is removed first, so a second run replaces the app instead of merging the new
-#    bundle into the old one (which would leave a stale `libpdfium.dylib` behind). It goes after the zip so
-#    that a failed pack does not leave a half-installed app on the desktop. The signature travels with the
-#    copy — `ditto` keeps the bundle's `_CodeSignature` — so the copy is still valid on this machine.
-if [ -n "$INSTALL_DESKTOP" ]; then
-    echo "— installing $DESKTOP"
-    mkdir -p "$HOME/Desktop"
-    rm -rf "$DESKTOP"
-    ditto "$APP" "$DESKTOP"
-fi
-
-# 5. The check. `codesign` above is allowed to refuse without failing the script, so the bundle that is
-#    about to be opened is verified here: it exists, and it is still what was signed.
-TARGET="$APP"
-if [ -n "$INSTALL_DESKTOP" ]; then
-    TARGET="$DESKTOP"
-fi
-
-echo "— verifying $TARGET"
-if [ ! -d "$TARGET" ]; then
-    echo "! $TARGET was not installed"
-    exit 1
-fi
-
-if ! codesign --verify --deep --strict "$TARGET" 2>/dev/null; then
-    echo "! $TARGET failed signature verification"
-    echo "  open it anyway with Right-click → Open, or re-run this script"
-    exit 1
-fi
-
-# The build.rs pair travels with the bundle (doc/MACOS.md §2): an app without it starts but cannot open a
-# PDF. Worth saying out loud rather than discovering when the first textbook fails to open.
-if [ ! -f "$TARGET/Contents/MacOS/libpdfium.dylib" ]; then
-    echo "! no libpdfium.dylib inside the app — PDFs will not open (see vendor/README.md)"
-fi
-
-echo
-echo "— done"
-if [ -n "$INSTALL_DESKTOP" ]; then
-    echo "  installed: $DESKTOP"
-    du -sh "$DESKTOP" | cut -f1 | xargs -I{} echo "  {} on disk"
-    echo "  launch it with: open \"$DESKTOP\""
+zip=CheapNote-$version-macos-$arch$profile.zip
+check_archive() {
+    if exists "$dist/$zip"; then
+        [ -f "$dist/$zip" ] && [ ! -L "$dist/$zip" ] || die "refusing to replace $dist/$zip"
+    fi
+}
+check_archive
+pdf=${binary%/*}/libpdfium.dylib
+with_pdf=no
+if [ -f "$pdf" ]; then
+    otool -hv "$pdf" | grep -qw DYLIB || die "invalid Pdfium library: $pdf"
+    for cpu in $archs; do lipo "$pdf" -verify_arch "$cpu" || die "Pdfium lacks $cpu"; done
+    with_pdf=yes
+elif [ "$require_pdf" = yes ]; then
+    die "required library missing: $pdf"
 else
-    echo "  packaged: $APP"
-    echo "  launch it with: open \"$APP\""
+    warn "no $pdf, PDF support will be unavailable"
 fi
+test_app
+
+make_icon() {
+    [ -f apps/windows/assets/app.ico ] || return 1
+    icons=$work/AppIcon.iconset
+    mkdir "$icons" || return 1
+    sips -s format png apps/windows/assets/app.ico --out "$work/base.png" >/dev/null || return 1
+    [ -s "$work/base.png" ] || return 1
+    for size in 16 32 128 256 512; do
+        for scale in 1 2; do
+            pixels=$((size * scale))
+            suffix=
+            if [ "$scale" = 2 ]; then suffix=@2x; fi
+            sips -z "$pixels" "$pixels" "$work/base.png" \
+                --out "$icons/icon_${size}x${size}$suffix.png" >/dev/null || return 1
+        done
+    done
+    iconutil -c icns "$icons" -o "$work/AppIcon.icns" || return 1
+    [ -s "$work/AppIcon.icns" ]
+}
+
+verify() {
+    [ -f "$1/Contents/MacOS/cheap-note" ] && [ -x "$1/Contents/MacOS/cheap-note" ] || die "missing executable in $1"
+    if [ "$with_pdf" = yes ]; then
+        codesign --verify --strict "$1/Contents/MacOS/libpdfium.dylib"
+    fi
+    codesign --verify --deep --strict "$1"
+}
+
+app=$work/new/$name
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$binary" "$app/Contents/MacOS/cheap-note"
+cp "$plist" "$app/Contents/Info.plist"
+if [ "$with_pdf" = yes ]; then
+    cp "$pdf" "$app/Contents/MacOS/libpdfium.dylib"
+    codesign --force --sign - "$app/Contents/MacOS/libpdfium.dylib"
+fi
+if make_icon; then
+    mv "$work/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
+else
+    warn "could not generate the app icon, using the default"
+fi
+codesign --force --sign - "$app"
+verify "$app"
+ditto -c -k --sequesterRsrc --keepParent "$app" "$work/new/$zip"
+ditto -x -k "$work/new/$zip" "$work/check"
+verify "$work/check/$name"
+if [ "$install" = yes ]; then
+    deskwork=$(mktemp -d "$desktop/.cheap-note.XXXXXXXX")
+    mkdir "$deskwork/new" "$deskwork/old"
+    ditto "$app" "$deskwork/new/$name"
+    verify "$deskwork/new/$name"
+    check_destination "$desktop/$name"
+    check_running
+fi
+
+publish() {
+    if exists "$2/$3"; then mv "$2/$3" "$1/old/$3"; fi
+    mv "$1/new/$3" "$2/$3"
+}
+
+check_destination "$dist/$name"
+check_archive
+publishing=yes
+publish "$work" "$dist" "$name"
+publish "$work" "$dist" "$zip"
+verify "$dist/$name"
+if [ "$install" = yes ]; then
+    publish "$deskwork" "$desktop" "$name"
+    verify "$desktop/$name"
+fi
+publishing=no
+printf 'Packaged %s/%s and %s/%s\n' "$dist" "$name" "$dist" "$zip"
+if [ "$install" = yes ]; then printf 'Installed %s/%s\n' "$desktop" "$name"; fi

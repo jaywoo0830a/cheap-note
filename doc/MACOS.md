@@ -44,28 +44,41 @@ for the [long-note test harness](../tests/long_note.py). The [desktop installer]
 builds, tests and packages the app, then verifies the installed copy.
 
 ```bash
-scripts/macos/install-desktop.sh              # build → cargo test --workspace → bench → dist/ → ~/Desktop
-scripts/macos/install-desktop.sh --fast       # the mac crates' tests only (-p cheap-note-macos -p pen-macos)
-scripts/macos/install-desktop.sh --no-build   # package target/release/cheap-note as it is
-scripts/macos/install-desktop.sh --app-only   # skip the tests
-scripts/macos/install-desktop.sh --no-install # build, test, package into dist/; no desktop copy
+scripts/macos/install-desktop.sh                   # release build, workspace tests, Metal bench, install
+scripts/macos/install-desktop.sh --fast            # test cheap-note-macos and pen-macos, then bench
+scripts/macos/install-desktop.sh --no-build        # reuse the release binary, run tests and bench
+scripts/macos/install-desktop.sh --app-only        # skip tests and bench
+scripts/macos/install-desktop.sh --no-install      # publish the app and ZIP in dist/ only
+scripts/macos/install-desktop.sh --require-pdfium  # fail if the library is missing
+scripts/macos/install-desktop.sh --dry-run         # preview the plan without writing files
 scripts/macos/install-desktop.sh --binary target/aarch64-apple-darwin/release/cheap-note
-                                              # pack the PGO build instead, as …-pgo.zip
-scripts/macos/install-desktop.sh --dry-run    # print the commands, run none
 ```
 
-The packaging step is the one `apps/macos/bundle.sh` used to do — `Info.plist`, an icon made from the
-Windows build's `.ico`, an ad-hoc signature, and a `ditto`-made zip — now inside the same script, so the
-whole release is one file to read. The signature is ad-hoc: it runs on the machine that built it, and a
-build handed to someone else needs a Developer ID and a notarisation step.
+**Choosing a binary.** Builds use `--locked` and Python 3 to read the executable path from
+Cargo's JSON output. With `--no-build`, the default is `target/release/cheap-note`. The script
+honors `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET`. Use `--binary` for any other path, relative to
+your current directory. It skips compilation, tests and the benchmark. The ZIP name uses the
+executable's architecture. A prebuilt path under an Apple target triple retains the conventional
+`-pgo` suffix. The path alone cannot confirm profile-guided optimization.
 
-It also runs the release binary's `--bench` (the one check of the Metal canvas that needs neither a person
-nor a pen), and it warns rather than passes if the installed bundle has no `libpdfium.dylib` beside the
-executable — the same caution as the paragraph below: a green run is not proof that a page renders.
+**Packaging.** The script checks the executable and any adjacent `libpdfium.dylib` for compatible
+architectures. Missing Pdfium triggers a warning unless you request `--require-pdfium`. The script
+signs the staged library and app, then extracts the ZIP and verifies the unpacked app. The ad-hoc
+signature is for local use. Distribution requires a Developer ID and notarization.
 
-The desktop copy is a copy and not a link, because `dist/` is rebuilt from scratch on every run; it is made
-after the zip, so a failed pack does not leave an app on the desktop that was never finished. Run it again
-after a change and it replaces the old copy rather than merging into it.
+**Replacing an installation.** Quit Cheap Note first. The installer checks for a running
+`cheap-note` process before replacing an existing desktop copy. It refuses symlinks at output
+paths and app bundles with a different identifier. It stages each replacement beside its destination
+and keeps backups until both the published and installed apps pass signature checks.
+
+**Recovery.** On failure or a handled interrupt, the installer restores the previous outputs.
+If restoration fails, it prints the recovery directories. Look in their `old/` subdirectories for
+backups. A power loss or forced kill can leave `.cheap-note.*` staging directories and an empty
+`.cheap-note-install.lock` in `dist/` or `~/Desktop/`. Confirm no installer is running and inspect
+the backups before removing a stale lock with `rmdir`.
+
+Run `python3 tests/test_install_desktop.py -v` on macOS to exercise installation and rollback
+in temporary folders. Run `shellcheck scripts/macos/install-desktop.sh` for static checks.
 
 One caution about a green run: the pdf tests that need a real Pdfium skip themselves when none is on the
 machine (`crates/note-ui/src/pdfium/api.rs`'s `available()`), so green is *not* proof that a page renders.

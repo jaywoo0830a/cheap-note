@@ -1,16 +1,7 @@
 //! What a pen does when a key is held: the two gestures that need the nib, and the keys they answer to.
 //!
-//! ## Why the keys are asked of the operating system
-//!
-//! A gesture here is *"space is down while the nib is on the paper"*, and the nib is on the paper for as
-//! long as the hand is writing — which is exactly when this window is not necessarily the one the keyboard
-//! is talking to. A window hears keys only while it has focus, and a reader who pressed space and then put
-//! the pen down would see the first frames of their gesture missing. So the held keys are read from
-//! [`device_query`], which asks the OS for the current state rather than waiting for an event.
-//!
-//! It is a *query*, not a listener: no thread, no event loop, no system-wide tap. That is the whole reason
-//! it is affordable to do this per pen batch — one call, a handful of nanoseconds, on a thread that is
-//! already awake.
+//! Sample held keys once per pen batch. On macOS AppKit supplies Option and the sheet tracks
+//! Space when the global keyboard query is unavailable.
 //!
 //! ## Why the gestures are decided away from the pen
 //!
@@ -20,43 +11,30 @@
 
 use device_query::{DeviceState, Keycode};
 
-/// The keys the pen's gestures answer to, as the platform reports them.
-///
-/// `device_query` has three spellings for the choice modifier — `Alt`, `Option` and `Meta` — and **only one of
-/// them exists on any given platform**. On macOS its own table maps `readkey::Keycode::Option` to `LOption`
-/// and `Keycode::Command` to `Command`, so the left and right Option keys arrive as `LOption`/`ROption` and
-/// `LAlt`/`RAlt`/`LMeta`/`RMeta` are never produced at all. On Windows it is the reverse: `LAlt`/`RAlt` are
-/// the modifier and the `Option`/`Meta` spellings do not appear.
-///
-/// So all four names are accepted rather than one, because the same source has to be right on both — and
-/// **`Command` is deliberately not among them.** On a Mac that is the key next to the space bar that every
-/// other application uses for its own commands, and a pen gesture that fired under it would be a gesture that
-/// fired while the reader was reaching for `⌘C`.
+/// Gesture keys held during a pen batch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Held {
-    /// Space is down: a drag with the nib pans the sheet.
+    /// Space moves the sheet.
     pub space: bool,
-    /// The option key is down: a drag with the nib zooms.
+    /// Option or Alt zooms the sheet.
     pub option: bool,
 }
 
 impl Held {
-    /// Which of the gesture keys are down right now.
-    ///
-    /// A machine without the permission `device_query` needs on macOS answers an empty list, which reads as
-    /// "nothing is held" — the behaviour this app had before the gestures existed, rather than an error.
-    pub fn now(state: &DeviceState) -> Self {
-        let keys = state.query_keymap();
-
+    pub fn now(state: Option<&DeviceState>, space_down: bool, option_down: bool) -> Self {
+        let keys = state.map(DeviceState::query_keymap).unwrap_or_default();
         Self {
-            space: keys.contains(&Keycode::Space),
-            option: keys.iter().copied().any(is_option),
+            space: if state.is_some() {
+                keys.contains(&Keycode::Space)
+            } else {
+                space_down
+            },
+            option: option_down || keys.iter().copied().any(is_option),
         }
     }
 }
 
-/// Whether a keycode is one of the platform's names for the option key. See [`Held`] for why the list is
-/// four names long and why `Command` is not in it.
+/// Option on macOS and Alt elsewhere.
 fn is_option(key: Keycode) -> bool {
     matches!(
         key,
@@ -78,7 +56,7 @@ pub enum Gesture {
 impl Gesture {
     /// Which gesture a pen reading belongs to.
     ///
-    /// Space wins over option, because a reader who is panning may put their other hand on option without
+    /// Pan wins over option, because a reader who is panning may put their other hand on option without
     /// meaning to change what the pen is doing; and neither key means anything while something other than
     /// the sheet has the pen (see [`crate::app`]), which is why `sheet_is_front` is asked here rather than
     /// by the caller.
@@ -225,12 +203,7 @@ impl PenJitter {
     }
 }
 
-/// Where a gesture's keys are read from, for as long as the app is running.
-///
-/// `None` is a machine where the state could not be created at all, which is the same as "no key is held":
-/// the pen then writes exactly as it did before there were gestures. The value is not `Send`, which is why
-/// it lives on the app rather than being shared with the pen's own thread — the keys are read on the UI
-/// thread, in the same wake that spends the reading.
+/// Global keyboard access is optional. The pen source can still provide modifiers.
 pub fn keys() -> Option<DeviceState> {
     DeviceState::checked_new()
 }

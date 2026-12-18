@@ -309,6 +309,11 @@ pub trait InkSurface {
 
 /// Where the pen's readings come from.
 pub trait PenSource {
+    /// Whether Option is held on platforms with independent modifier access.
+    fn option_down(&self) -> bool {
+        false
+    }
+
     /// The queue the view parks on and drains.
     fn inbox(&self) -> Arc<PenInbox>;
     /// What to tell the user about the pen when it cannot be read; empty when it can.

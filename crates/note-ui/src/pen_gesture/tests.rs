@@ -117,6 +117,20 @@ fn a_wild_reading_is_not_believed() {
     assert_eq!(jitter.at((20.0, 10.0)), (20.0, 10.0));
 }
 
+#[test]
+fn pen_keys_work_without_global_keyboard_access() {
+    for (space, option, expected) in [
+        (false, false, Gesture::Ink),
+        (true, false, Gesture::Pan),
+        (false, true, Gesture::Zoom),
+        (true, true, Gesture::Pan),
+    ] {
+        let held = Held::now(None, space, option);
+        assert_eq!(Gesture::of(held, true), expected);
+        assert_eq!(Gesture::of(held, false), Gesture::Ink);
+    }
+}
+
 /// Nothing held is writing, so the pen is a pen.
 #[test]
 fn no_key_held_lays_ink() {

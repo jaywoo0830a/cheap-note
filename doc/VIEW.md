@@ -783,11 +783,11 @@ flick that keeps sending readings after the page turns does not run through four
 same quiet gap a pinch ends on (`GESTURE_SETTLE_INTERVAL`, read by the pump), and a swipe that ended without
 turning anything is simply forgotten.
 
-**The pen's own two gestures take the nib off the paper.** With **space held**, a nib that is down moves the
+**The pen's own two gestures take the nib off the paper.** With **Space** held, a nib that is down moves the
 sheet instead of writing on it: the paper follows the hand exactly, and either the pen or the key may end the
 gesture. With **option held** (`⌥` on macOS, `Alt` elsewhere), the nib's vertical travel zooms — up is closer,
 down is further away — measured from where the nib went down, so a hand that wanders and comes back returns the
-sheet to the zoom it started at. Space wins when both are held, because a hand that is panning may rest on
+sheet to the zoom it started at. Pan wins when both gestures are requested, because a hand that is panning may rest on
 option without meaning to zoom.
 
 **Both gestures are absolute, not cumulative.** Each reading places the sheet where the hand is, rather than
@@ -849,10 +849,9 @@ the pen nor the key has to be lifted and pressed again. A gesture never opens a 
 the paper is never disturbed, and a gesture that begins over the bar is not a gesture at all — the bar is where
 presses belong to controls.
 
-The keys are read from the operating system rather than from the window's keyboard (`device_query`), because
-the rule is *"this key is down while the nib is on the paper"*, and the nib is on the paper for as long as the
-hand is writing — which is not the same as this window having focus. It is a query, not a listener: no thread,
-no event loop, no system-wide tap.
+The view checks held keys once per pen batch. On macOS, AppKit supplies Option
+through `NSEvent.modifierFlags` even when Accessibility access is unavailable. When `device_query` is unavailable,
+the focused sheet tracks Space presses and releases locally and clears Space on focus loss. Other platforms keep their Space and Alt bindings.
 
 The numbers behind that are all *derived* rather than picked:
 

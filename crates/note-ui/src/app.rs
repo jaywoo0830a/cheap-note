@@ -1164,11 +1164,10 @@ pub struct NoteApp {
     pdf: PdfDocumentView,
     /// The pen capture and its queue.
     pen: Box<dyn PenSource>,
-    /// Which keys the operating system says are held, asked once per pen batch (see [`crate::pen_gesture`]).
-    ///
-    /// `None` is a machine where that could not be asked at all, which is the same as nothing being held:
-    /// the pen then writes exactly as it did before there were gestures.
+    /// Optional keyboard query for Space and the cross-platform zoom keys.
     held_keys: Option<device_query::DeviceState>,
+    /// Sheet-local fallback when the OS does not allow a keyboard query.
+    space_down: bool,
     /// The pen gesture in play, and what it has moved since it began.
     ///
     /// A gesture is a *mode* the nib is in rather than a sequence of events: the pen goes down with space
@@ -1582,6 +1581,14 @@ impl NoteApp {
         );
         let sheet_focus = cx.focus_handle();
 
+        // A key-up can go to another app after a window switch.
+        cx.observe_window_activation(window, |app, window, _| {
+            if !window.is_window_active() {
+                app.space_down = false;
+            }
+        })
+        .detach();
+
         let mut app = NoteApp {
             settings,
             prefs,
@@ -1601,6 +1608,7 @@ impl NoteApp {
             pdf: PdfDocumentView::empty(),
             pen,
             held_keys: crate::pen_gesture::keys(),
+            space_down: false,
             pen_mode: None,
             system_cursor,
             cursor,
@@ -2359,15 +2367,11 @@ impl NoteApp {
             return false;
         }
 
-        // Space and option turn the pen into something else for as long as they are held: space moves the
-        // sheet, option zooms it (see [`crate::pen_gesture`]). Asked of the OS rather than of the window's
-        // keyboard, because the key is held *while the nib is on the paper*, which is not the same as this
-        // window having focus.
-        let held = self
-            .held_keys
-            .as_ref()
-            .map(crate::pen_gesture::Held::now)
-            .unwrap_or_default();
+        let held = crate::pen_gesture::Held::now(
+            self.held_keys.as_ref(),
+            self.space_down,
+            self.pen.option_down(),
+        );
 
         if self.consume_pen_gesture(samples, held, cx) {
             return false;
@@ -4691,6 +4695,9 @@ impl NoteApp {
     /// is handled before a reading reaches [`Self::consume_ink`], so it never depends on this focus, and it
     /// takes the keyboard as a *box* does rather than as a screen (see the palette's own note).
     fn claim_sheet_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sheet_is_front() {
+            self.space_down = false;
+        }
         let in_front = self.sheet_is_front() || self.palette_is_open();
 
         if in_front == self.sheet_has_keyboard {
@@ -7377,7 +7384,15 @@ impl Render for NoteApp {
                 // element is the sheet's, and the sheet holds the keyboard whenever it is the screen in front
                 // (see [`Self::claim_sheet_keyboard`]).
                 .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "space" && app.sheet_is_front() {
+                        app.space_down = true;
+                    }
                     app.note_key_down(event, window, cx)
+                }))
+                .capture_key_up(cx.listener(|app, event: &gpui_kit::KeyUpEvent, _, _| {
+                    if event.keystroke.key == "space" {
+                        app.space_down = false;
+                    }
                 }))
                 // A name field that has just closed leaves the focus on a handle that is no longer drawn, which
                 // is what [`Self::claim_sheet_keyboard`] fixes on the next frame: the handle is tracked here so

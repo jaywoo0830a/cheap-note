@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::platform::ghost::Ghost;
 use note_ui::input::{PenInbox, PenStats, Phase, Point, Reading, Tilt};
 use note_ui::platform::PenSource;
+use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 use pen_macos::Pen;
 use raw_window_handle::HasWindowHandle;
 
@@ -74,7 +75,15 @@ impl PenService {
     }
 }
 
+fn option_down(flags: NSEventModifierFlags) -> bool {
+    flags.contains(NSEventModifierFlags::Option)
+}
+
 impl PenSource for PenService {
+    fn option_down(&self) -> bool {
+        option_down(NSEvent::modifierFlags_class())
+    }
+
     fn inbox(&self) -> Arc<PenInbox> {
         Arc::clone(&self.inbox)
     }
@@ -173,4 +182,11 @@ fn phase_of(phase: pen_macos::Phase) -> Phase {
         pen_macos::Phase::Leave => Phase::Leave,
         pen_macos::Phase::Cancel => Phase::Cancel,
     }
+}
+
+#[test]
+fn only_option_requests_pen_zoom() {
+    assert!(option_down(NSEventModifierFlags::Option));
+    assert!(!option_down(NSEventModifierFlags::Command));
+    assert!(!option_down(NSEventModifierFlags::empty()));
 }

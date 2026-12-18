@@ -16,6 +16,11 @@ vendor/
     LICENSE, licenses/      Pdfium's own licences, carried with it
 ```
 
+On macOS run `./scripts/macos/install-desktop.sh --require-pdfium` from the repository root
+to download missing PDFium automatically. Keep the two macOS archive digests in the script
+in sync when changing the release. The Intel archive `pdfium-mac-x64.tgz` for chromium/8179
+has SHA-256 `b29bbfe37efcad5b443fa3556c0485ec96fc1992d5b19d84df49d48fbed1d0d2`.
+
 ## The build in this folder
 
 **PDFium 160.0.8179.0** — `pdfium-binaries` release `chromium/8179`, published 2026-11-23 and

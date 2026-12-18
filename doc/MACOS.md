@@ -49,7 +49,7 @@ scripts/macos/install-desktop.sh --fast            # test cheap-note-macos and p
 scripts/macos/install-desktop.sh --no-build        # reuse the release binary, run tests and bench
 scripts/macos/install-desktop.sh --app-only        # skip tests and bench
 scripts/macos/install-desktop.sh --no-install      # publish the app and ZIP in dist/ only
-scripts/macos/install-desktop.sh --require-pdfium  # fail if the library is missing
+scripts/macos/install-desktop.sh --require-pdfium  # fetch missing PDFium, verify and bundle it
 scripts/macos/install-desktop.sh --dry-run         # preview the plan without writing files
 scripts/macos/install-desktop.sh --binary target/aarch64-apple-darwin/release/cheap-note
 ```
@@ -86,16 +86,12 @@ The next subsection puts the library in place, and §7 is where rendering is act
 
 ### Pdfium's `libpdfium.dylib`
 
-`vendor/` in this tree holds the macOS build (`libpdfium.dylib`, 160.0.8179.0 — `vendor/README.md`
-describes both that archive and the Windows one from the same release), so a Mac is ready to open a
-PDF. A tree set up on Windows holds `pdfium.dll` instead, and replacing one with the other is the
-three steps below:
-
-1. Take the `mac-arm64` archive from `pdfium-binaries` (Apple Silicon; `mac-x64` for Intel).
-2. `libpdfium.dylib` goes to `vendor/lib/`; the headers in `include/` replace the ones there.
-3. Nothing in the code changes: `LIBRARY_NAME` is already `libpdfium.dylib` on macOS, and the search
-   finds `vendor/lib` by walking up from the executable — or from the working directory, which is how a
-   `cargo test`/`cargo run` out of the repository finds it.
+Run `./scripts/macos/install-desktop.sh --require-pdfium` to install with PDF support.
+The installer reuses a local library beside the executable or in `vendor/lib/`. If neither exists,
+it downloads the matching macOS archive from `bblanchon/pdfium-binaries` (chromium/8179),
+checks SHA-256 before extraction and caches the library, headers and notices under `vendor/`.
+The first download needs network access. A failed download or checksum check stops installation
+before the existing app is replaced. Without the flag, the installer never downloads PDFium.
 
 `apps/macos/build.rs` puts the dylib *next to the executable* a build produces (the same file as
 `apps/windows/build.rs` with the extension filter changed to `.dylib` and the `.ico` step removed), so a

@@ -10,7 +10,7 @@ Usage: scripts/macos/install-desktop.sh [options]
   --app-only         Skip tests and the Metal bench.
   --binary PATH      Package a prebuilt executable, skipping build and tests.
   --no-install       Publish only in dist/, leaving the desktop untouched.
-  --require-pdfium   Fail if libpdfium.dylib is missing beside the executable.
+  --require-pdfium   Download and verify missing PDFium, then bundle it.
   --dry-run          Show the plan without building or changing files.
   -h, --help         Print this help.
 
@@ -106,6 +106,9 @@ test_app() {
 }
 
 if [ "$dry" = yes ]; then
+    if [ "$require_pdf" = yes ]; then
+        printf '%s\n' 'Reuse local PDFium or download chromium/8179 and verify SHA-256 before extraction'
+    fi
     if [ "$build" = yes ]; then build_app; binary='<Cargo executable>'; fi
     test_app
     printf '%s\n' "Validate Info.plist and architectures with plutil, otool and lipo" \
@@ -208,6 +211,56 @@ if [ "$install" = yes ]; then
 fi
 work=$(mktemp -d "$dist/.cheap-note.XXXXXXXX")
 mkdir "$work/new" "$work/old"
+# Keep the archive pins in sync with vendor/README.md. Authenticate before extracting.
+fetch_pdfium() {
+    case "$1" in
+        arm64) asset=arm64; digest=44b7c6f55dd33454d0909728bd0adf6c86a8e141b36f07a6b6f50e228e1dfb46 ;;
+        x86_64) asset=x64; digest=b29bbfe37efcad5b443fa3556c0485ec96fc1992d5b19d84df49d48fbed1d0d2 ;;
+        *) die "unsupported PDFium architecture: $1" ;;
+    esac
+    url="https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8179/pdfium-mac-$asset.tgz"
+    printf 'Downloading PDFium for %s from %s\n' "$1" "$url"
+    curl -q --fail --location --silent --show-error --proto '=https' --retry 2 \
+        --connect-timeout 15 --max-time 120 --output "$work/pdfium.tgz" "$url"
+    actual=$(shasum -a 256 < "$work/pdfium.tgz")
+    [ "${actual%% *}" = "$digest" ] || die "PDFium SHA-256 mismatch for $asset"
+    mkdir "$work/$1"
+    tar -xzf "$work/pdfium.tgz" -C "$work/$1" lib/libpdfium.dylib include VERSION args.gn LICENSE licenses
+    lipo "$work/$1/lib/libpdfium.dylib" -verify_arch "$1" || die "PDFium lacks $1"
+}
+
+vendor_pdf=$PWD/vendor/lib/libpdfium.dylib
+ensure_pdfium() {
+    if [ -f "$vendor_pdf" ] || [ -f "${binary%/*}/libpdfium.dylib" ]; then return; fi
+    if [ "$build" = yes ]; then
+        case "${CARGO_BUILD_TARGET:-}" in
+            aarch64-apple-darwin) needed=arm64 ;;
+            x86_64-apple-darwin) needed=x86_64 ;;
+            *) needed=$(uname -m) ;;
+        esac
+    else
+        needed=$(lipo -archs "$binary")
+    fi
+    case "$needed" in
+        arm64|x86_64) fetch_pdfium "$needed"; source_dir=$work/$needed ;;
+        'arm64 x86_64'|'x86_64 arm64')
+            fetch_pdfium arm64
+            fetch_pdfium x86_64
+            source_dir=$work/arm64
+            lipo -create "$work/arm64/lib/libpdfium.dylib" "$work/x86_64/lib/libpdfium.dylib" -output "$work/universal.dylib"
+            mv "$work/universal.dylib" "$source_dir/lib/libpdfium.dylib" ;;
+        *) die "unsupported PDFium architectures: $needed" ;;
+    esac
+    # Publish the library last so interrupted downloads never look like a cache hit.
+    [ ! -L vendor ] && [ ! -L vendor/lib ] || die "refusing symlinked vendor directory"
+    mkdir -p vendor/lib
+    for item in include VERSION args.gn LICENSE licenses; do
+        if ! exists "vendor/$item"; then mv "$source_dir/$item" vendor/; fi
+    done
+    mv "$source_dir/lib/libpdfium.dylib" "$vendor_pdf"
+}
+
+if [ "$require_pdf" = yes ]; then ensure_pdfium; fi
 if [ "$build" = yes ]; then build_app; fi
 check_binary
 
@@ -227,6 +280,7 @@ check_archive() {
 }
 check_archive
 pdf=${binary%/*}/libpdfium.dylib
+if [ "$require_pdf" = yes ] && [ ! -f "$pdf" ]; then pdf=$vendor_pdf; fi
 with_pdf=no
 if [ -f "$pdf" ]; then
     otool -hv "$pdf" | grep -qw DYLIB || die "invalid Pdfium library: $pdf"
@@ -272,6 +326,10 @@ cp "$binary" "$app/Contents/MacOS/cheap-note"
 cp "$plist" "$app/Contents/Info.plist"
 if [ "$with_pdf" = yes ]; then
     cp "$pdf" "$app/Contents/MacOS/libpdfium.dylib"
+    if [ -f vendor/LICENSE ] && [ -d vendor/licenses ]; then
+        mkdir "$app/Contents/Resources/PDFium"
+        cp -R vendor/LICENSE vendor/licenses "$app/Contents/Resources/PDFium/"
+    fi
     codesign --force --sign - "$app/Contents/MacOS/libpdfium.dylib"
 fi
 if make_icon; then

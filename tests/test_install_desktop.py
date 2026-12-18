@@ -1,11 +1,14 @@
 """Exercise the macOS installer against a disposable project and desktop."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -39,6 +42,8 @@ class InstallDesktop(unittest.TestCase):
         )
         # Avoid inspecting running apps or accessing the actual desktop.
         self.stub("pgrep", "exit 1")
+        # Installer tests never reach the network.
+        self.stub("curl", "exit 22")
 
     def stub(self, tool, body):
         path = self.tools / tool
@@ -92,6 +97,44 @@ esac""")
         self.invoke("--no-build", "--app-only", CARGO_TARGET_DIR=str(self.root))
         for parent in (self.dist, self.desktop):
             self.assertEqual(list(parent.glob(".cheap-note*")), [])
+
+    def test_required_pdfium_download_and_offline_reuse(self):
+        plan = self.invoke("--require-pdfium", "--dry-run")
+        self.assertIn("SHA-256", plan)
+        self.assertFalse((self.root / "vendor").exists())
+        fixture = self.root / "fixture"
+        for folder in ("lib", "include", "licenses"):
+            (fixture / folder).mkdir(parents=True)
+        for item in ("VERSION", "args.gn", "LICENSE", "licenses/notice", "include/test.h"):
+            (fixture / item).write_text("fixture")
+        subprocess.run(
+            ["cc", "-dynamiclib", "-x", "c", "-", "-o", fixture / "lib/libpdfium.dylib"],
+            input="int test(void) { return 1; }", text=True, check=True,
+        )
+        archive = self.root / "fixture.tgz"
+        with tarfile.open(archive, "w:gz") as bundle:
+            for item in fixture.iterdir():
+                bundle.add(item, arcname=item.name)
+        script = self.root / SCRIPT
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        script.write_text(re.sub(r"digest=[0-9a-f]{64}", "digest=" + digest, script.read_text()))
+        self.stub("curl", 'while [ "$1" != --output ]; do shift; done; cp fixture.tgz "$2"')
+        self.install("--require-pdfium")
+        self.assertTrue((self.root / "vendor/include/test.h").is_file())
+        self.assertFalse(self.binary.with_name("libpdfium.dylib").exists())
+        self.stub("curl", "exit 22")
+        self.install("--require-pdfium")
+        contents = self.desktop / APP / "Contents"
+        self.assertTrue((contents / "MacOS/libpdfium.dylib").is_file())
+        self.assertTrue((contents / "Resources/PDFium/licenses/notice").is_file())
+
+    def test_bad_pdfium_hash_preserves_existing_install(self):
+        self.install()
+        original = (self.desktop / APP).stat().st_ino
+        self.stub("curl", 'while [ "$1" != --output ]; do shift; done; echo broken > "$2"')
+        self.assertIn("SHA-256 mismatch", self.install("--require-pdfium", success=False))
+        self.assertFalse((self.root / "vendor").exists())
+        self.assertEqual((self.desktop / APP).stat().st_ino, original)
 
     def test_bad_inputs_and_locks_leave_existing_files_alone(self):
         self.install("--require-pdfium", success=False)

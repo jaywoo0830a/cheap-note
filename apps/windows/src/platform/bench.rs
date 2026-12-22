@@ -149,6 +149,7 @@ fn measure_page(device: &mut Device, strokes: usize, frames: u32) -> Result<Page
         rebuild_work,
         pan,
         present: present / frames,
+        frame: warm / frames + present / frames,
     })
 }
 

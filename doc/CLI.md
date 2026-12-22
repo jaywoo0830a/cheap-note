@@ -134,10 +134,10 @@ visible update, use the [large-note protocol](LONG-NOTES.md).
 |---|---|---|
 | `first`, `pan` | First draw or one-unit pan, through GPU settle | Time in draw, before present |
 | `warm`, `worst` | Mean and maximum of unchanged frames through settle, including drawable waits | Mean and maximum unchanged draw time |
-| `present` | Mean CPU wall time waiting in settle after submission | Mean CPU wall time inside present |
+| `present` | Mean GPU execution time from command buffer timestamps | Mean CPU wall time inside present |
 | `rebuild` | Detail generation plus draw through settle | Draw after invalidating the revision |
 | `rebuild_work` | Rebuild draw time less drawable wait, excluding detail generation and settle | Same interval as `rebuild` |
-| `frame` | Legacy sum of `warm + present`; the settle interval is counted twice | Sum of mean draw and mean present time |
+| `frame` | Same elapsed time as `warm`, including GPU completion once | Sum of mean draw and mean present time |
 
 Use `warm` for Mac offscreen elapsed time. Use a windowed presentation trace for frame delivery. Each backend has different timing boundaries. Compare changes within a backend and machine. [Mac timing loop](../apps/macos/src/platform/bench.rs) · [Windows timing loop](../apps/windows/src/platform/bench.rs)
 
@@ -193,8 +193,7 @@ stays visible.
 `--workload frame` measures a **warm** frame of the same synthetic page through the platform's
 canvas, reusing the bench's surface and its `--frames` count (default 30). The first frame, which
 bakes every realization, is warmup; the measured frames are the steady drawing cost a pan or a still
-page pays. It is the bench's `frame` figure — warm draw plus present — not `warm` alone: the present
-is part of what the window costs. The bench remains the contract for `first`, `rebuild` and `pan`;
+page pays. On macOS the elapsed interval includes GPU completion once, as in `frame`. The bench remains the contract for `first`, `rebuild` and `pan`;
 this command does not repeat them.
 
 `--workload both` runs the rung phase first and the frame phase second for each stroke count, and

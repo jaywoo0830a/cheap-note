@@ -2,6 +2,7 @@
 
 pub mod bench;
 pub mod canvas;
+mod drawables;
 pub mod ghost;
 pub mod metal;
 pub mod pen;

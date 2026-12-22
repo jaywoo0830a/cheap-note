@@ -5,9 +5,9 @@
 //! two triangles, a page is a textured quad, and a stroke is a fan of triangles over the outline the ink
 //! model already computed.
 //!
-//! Three things follow from that, and they are the reason for the module:
+//! Frame submission:
 //!
-//! * **Nothing is copied per reading.** The finished ink is built once and kept in a vertex buffer,
+//! * **Incremental ink.** The finished ink is built once and kept in a vertex buffer,
 //!   uploaded again only when the ink changes; a reading appends only the new segments of the stroke
 //!   under the pen. Both buffers are reused across frames, in a ring of three so the CPU never
 //!   overwrites one the GPU is still reading.
@@ -15,8 +15,7 @@
 //!   `note_ui`'s canvas keeps its geometry in — and where the paper is drawn, how large, and which way up
 //!   is one transform the shader applies. A trackpad sends a hundred readings a second; rebuilding a page
 //!   of triangles for each of them is what made scrolling stutter, and it is what this does not do.
-//! * **Four draw calls.** Desk and paper, the page's texture, the finished ink, the open stroke. The GPU
-//!   does in microseconds what Core Graphics did in milliseconds of bitmap work.
+//! * **Batched drawing.** Opaque strokes share a draw call between translucent bands.
 //! * **One drawable per present.** `CAMetalLayer` hands the compositor a surface it already owns, instead of
 //!   a fifteen-megabyte image for it to copy.
 //!
@@ -51,97 +50,35 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLCompareFunction,
-    MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLLibrary, MTLLoadAction,
-    MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder,
-    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
-    MTLResourceOptions, MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerState, MTLSize,
-    MTLStencilDescriptor, MTLStencilOperation, MTLStorageMode, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
+    MTLBlendFactor, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
+    MTLCommandQueue, MTLCompareFunction, MTLDepthStencilDescriptor, MTLDepthStencilState,
+    MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
+    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
+    MTLRenderPipelineState, MTLResourceOptions, MTLSamplerDescriptor, MTLSamplerMinMagFilter,
+    MTLSamplerState, MTLSize, MTLStencilDescriptor, MTLStencilOperation, MTLStorageMode,
+    MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
 /// The whole of the shading: place a pixel, and colour it.
-const SHADERS: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
+const SHADERS: &str = include_str!("canvas.metal");
+const METALLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/canvas.metallib"));
 
-// Twelve bytes a corner: the two that place it, and the four that colour it packed into one word.
-//
-// The colour was four floats here — sixteen of the twenty-four bytes a vertex took — and every corner of
-// every stroke carried its own copy of a colour the whole stroke already agrees on. A page of writing is
-// about 1.7 million corners, which was forty megabytes uploaded three times over, on a surface that is
-// re-drawn a hundred and forty-four times a second. Four bytes of unorm is 255 steps a channel, which is
-// what the display has anyway.
-struct Vertex { packed_float2 position; uchar4 colour; };
-struct Varyings { float4 position [[position]]; float4 colour; };
-
-// A pixel of the window in, a corner of the clip volume out. y is turned round here, once: the canvas
-// measures downwards from the top and clip space upwards from the middle.
-static inline float4 place(float2 position, float2 viewport) {
-    return float4(position.x / viewport.x * 2.0 - 1.0,
-                  1.0 - position.y / viewport.y * 2.0,
-                  0.0, 1.0);
+fn shader_library(
+    device: &ProtocolObject<dyn MTLDevice>,
+) -> Option<Retained<ProtocolObject<dyn MTLLibrary>>> {
+    if !METALLIB.is_empty() {
+        let data = dispatch2::DispatchData::from_bytes(METALLIB);
+        match device.newLibraryWithData_error(&data) {
+            Ok(library) => return Some(library),
+            Err(error) => eprintln!("Metal library unavailable, compiling source: {error}"),
+        }
+    }
+    device
+        .newLibraryWithSource_options_error(&NSString::from_str(SHADERS), None)
+        .map_err(|error| eprintln!("Metal shader error: {error}"))
+        .ok()
 }
-
-vertex Varyings solid_vertex(uint id [[vertex_id]],
-                             constant Vertex *vertices [[buffer(0)]],
-                             constant float2 &viewport [[buffer(1)]],
-                             constant float4 &transform [[buffer(2)]]) {
-    // The ink is baked in the paper's own units and placed by `transform` — a scale and a shift, in device
-    // pixels. The desk, the page and the pen's mark are already placed, and are drawn through the identity.
-    Varyings out;
-    out.position = place(float2(vertices[id].position) * transform.xy + transform.zw, viewport);
-    out.colour = float4(vertices[id].colour) / 255.0;
-    return out;
-}
-
-fragment float4 solid_fragment(Varyings in [[stage_in]]) {
-    return in.colour;
-}
-
-// The same triangles, marking instead of colouring.
-//
-// A translucent stroke is filled from pieces that overlap by construction — a disc at every reading and a
-// trapezoid between neighbours (see `note_format::ink::pieces_of`). Laid down one after another, a 35%
-// highlighter composes to `1 - 0.65^n`, which for a point inside ten of them is 99%: the writing it was
-// meant to mark is hidden. Marking first and colouring once is what keeps one stroke one layer.
-//
-// The fragment returns no colour at all. The pass is answered by whether a sample was written, and a
-// fragment that returned one would be blended into the page — the opposite of marking without drawing.
-struct Stencil { float4 position [[position]]; };
-
-vertex Stencil stencil_vertex(uint id [[vertex_id]],
-                              constant Vertex *vertices [[buffer(0)]],
-                              constant float2 &viewport [[buffer(1)]],
-                              constant float4 &transform [[buffer(2)]]) {
-    Stencil out;
-    out.position = place(float2(vertices[id].position) * transform.xy + transform.zw, viewport);
-    return out;
-}
-
-fragment void stencil_fragment(Stencil in [[stage_in]]) {
-    (void) in;
-}
-
-struct PageVertex { float2 position; float2 uv; };
-struct PageVaryings { float4 position [[position]]; float2 uv; };
-
-vertex PageVaryings page_vertex(uint id [[vertex_id]],
-                                constant PageVertex *vertices [[buffer(0)]],
-                                constant float2 &viewport [[buffer(1)]]) {
-    PageVaryings out;
-    out.position = place(vertices[id].position, viewport);
-    out.uv = vertices[id].uv;
-    return out;
-}
-
-fragment float4 page_fragment(PageVaryings in [[stage_in]],
-                              texture2d<float> page [[texture(0)]],
-                              sampler sample [[sampler(0)]]) {
-    return page.sample(sample, in.uv);
-}
-"#;
 
 /// One filled or textured corner: where it is, in device pixels, and what colour it carries.
 ///
@@ -187,6 +124,7 @@ pub struct Surface {
     counted: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
     sampler: Retained<ProtocolObject<dyn MTLSamplerState>>,
     layer: Retained<CAMetalLayer>,
+    drawables: Option<super::drawables::Drawables>,
     /// The finished ink, as triangles. Rebuilt when what it is a function of changes and at no other time:
     /// the strokes, the mapping that places them, the part of the sheet on screen, and the ink in hand.
     ink: Vec<Vertex>,
@@ -208,15 +146,15 @@ pub struct Surface {
     /// The paper and turn `open` was built for: a page turn changes the mapping, not the points.
     open_paper: (f32, f32),
     open_rotation: u8,
-    /// Where each translucent stroke's vertices begin in [`Self::ink`], one entry a stroke, in the order
+    /// Exact vertex range for each translucent stroke in [`Self::ink`], one entry a stroke, in the order
     /// they were filled — the ranges the stencil pass needs to keep one stroke one layer (see
-    /// [`Self::ink_pass`]).
+    /// [`InkPass`]).
     ///
     /// Opaque ink is not in here: the same colour over itself is the same colour, so a pen costs nothing to
     /// draw the way it always has.
-    translucent_ink: Vec<usize>,
+    translucent_ink: Vec<std::ops::Range<usize>>,
     /// The same for [`Self::open`].
-    translucent_open: Vec<usize>,
+    translucent_open: Vec<std::ops::Range<usize>>,
     /// The finished ink's buffers, one per frame in flight: the CPU writes the next while the GPU
     /// may still be reading the last.
     ink_buffers: [Option<Retained<ProtocolObject<dyn MTLBuffer>>>; 3],
@@ -262,7 +200,14 @@ pub struct Surface {
     builds: u64,
     /// The open stroke's buffers, one per frame in flight.
     open_buffers: [Option<Retained<ProtocolObject<dyn MTLBuffer>>>; 3],
-    /// Which of the three the next frame writes.
+    /// Each slot stays read-only until its own submission finishes.
+    in_flight: [Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>; 3],
+    desk_buffers: [Option<Retained<ProtocolObject<dyn MTLBuffer>>>; 3],
+    cursor_buffers: [Option<Retained<ProtocolObject<dyn MTLBuffer>>>; 3],
+    desk_vertices: Vec<Vertex>,
+    cursor_mesh: Vec<Vertex>,
+    plain: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
+    /// Next candidate in the ring.
     buffer_slot: usize,
     /// The polygon and sweep a fill reuses, stroke after stroke.
     ///
@@ -300,7 +245,7 @@ pub struct Surface {
     /// is no selection.
     ink_paint: Paint,
     /// The document's page on the GPU, and the identity of the rasterisation it holds.
-    page_texture: Option<(usize, Retained<ProtocolObject<dyn MTLTexture>>)>,
+    page_texture: Option<(gpui_kit::ImageId, Retained<ProtocolObject<dyn MTLTexture>>)>,
     /// The multisampled target the passes draw into, resolved into the drawable. Made with the size.
     msaa: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     /// The stencil the ink's two passes share, made once per size.
@@ -318,11 +263,12 @@ impl Surface {
     /// Gives a view a Metal layer, and the pipelines a canvas is drawn with.
     pub fn install(view: &objc2_app_kit::NSView, scale: f64) -> Option<Self> {
         let device = objc2_metal::MTLCreateSystemDefaultDevice()?;
+        if !device.supportsTextureSampleCount(SAMPLES) {
+            return None;
+        }
         let queue = device.newCommandQueue()?;
 
-        let library = device
-            .newLibraryWithSource_options_error(&NSString::from_str(SHADERS), None)
-            .ok()?;
+        let library = shader_library(&device)?;
 
         let solid = pipeline(&device, &library, "solid_vertex", "solid_fragment")?;
         let page = pipeline(&device, &library, "page_vertex", "page_fragment")?;
@@ -345,10 +291,8 @@ impl Surface {
         // Three in flight: enough for the compositor to hold one while the next is drawn, and no more — a
         // drawable is a window-sized surface.
         layer.setMaximumDrawableCount(3);
-        // A drawable that is not ready is a frame to skip, not a thread to park: the pen's pump
-        // draws on the main thread, and waiting here would hold the next reading behind the
-        // compositor. The next wake tries again (see `NoteApp::present_canvas`).
-        layer.setAllowsNextDrawableTimeout(false);
+        // Allow Core Animation to time out rather than waiting indefinitely.
+        layer.setAllowsNextDrawableTimeout(true);
         // The display's clock is the compositor's; a frame that waits for it is a frame the pen
         // waited for. Whether to wait is the note's setting (see `Settings::vsync`), applied here as
         // the layer's default and moved by `Surface::set_vsync` when the switch is thrown. The
@@ -365,6 +309,13 @@ impl Surface {
         }
 
         Some(Surface {
+            plain: device.newDepthStencilStateWithDescriptor(&MTLDepthStencilDescriptor::new())?,
+            in_flight: [None, None, None],
+            drawables: None,
+            desk_buffers: [None, None, None],
+            cursor_buffers: [None, None, None],
+            desk_vertices: Vec::new(),
+            cursor_mesh: Vec::new(),
             device,
             queue,
             solid,
@@ -409,15 +360,22 @@ impl Surface {
         })
     }
 
+    pub(super) fn enable_async_drawables(&mut self) -> std::io::Result<()> {
+        self.drawables = Some(super::drawables::Drawables::new(self.layer.clone())?);
+        Ok(())
+    }
+
     /// Matches the drawable to the view. `width` and `height` are device pixels.
     pub fn resize(&mut self, width: usize, height: usize, scale: f64) {
-        if (self.width, self.height) == (width, height) {
+        if self.layer.contentsScale() != scale {
+            self.layer.setContentsScale(scale);
+        }
+        if (self.width, self.height) == (width.max(1), height.max(1)) {
             return;
         }
 
         self.width = width.max(1);
         self.height = height.max(1);
-        self.layer.setContentsScale(scale);
         self.layer
             .setDrawableSize(objc2_core_foundation::CGSize::new(
                 self.width as f64,
@@ -452,23 +410,12 @@ fn pipeline(
     let attachment = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
     attachment.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
 
-    // Source over destination, in the sRGB values the app's colours are written in — the same arithmetic
-    // Core Graphics did, so a highlighter over a page looks the way it looked before.
-    //
-    // SAFETY: the attachment came from the descriptor above, which is alive for the length of this
-    // function, and `objectAtIndexedSubscript(0)` returned a borrowed reference to it rather than a
-    // new object — so `&*attachment` is that live reference, not a dangling one, and the six
-    // `msg_send!` writes go to the attachment the pass will render into. Each selector is one the
-    // `MTLRenderPipelineColorAttachmentDescriptor` protocol declares, and the values are the
-    // documented enum ordinals for source-over.
-    unsafe {
-        let attachment = &*attachment;
-        let _: () = objc2::msg_send![attachment, setBlendingEnabled: true];
-        let _: () = objc2::msg_send![attachment, setSourceRGBBlendFactor: 4u64];
-        let _: () = objc2::msg_send![attachment, setDestinationRGBBlendFactor: 5u64];
-        let _: () = objc2::msg_send![attachment, setSourceAlphaBlendFactor: 4u64];
-        let _: () = objc2::msg_send![attachment, setDestinationAlphaBlendFactor: 5u64];
-    }
+    // Straight RGB. The fragment alpha already represents coverage.
+    attachment.setBlendingEnabled(true);
+    attachment.setSourceRGBBlendFactor(MTLBlendFactor::SourceAlpha);
+    attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+    attachment.setSourceAlphaBlendFactor(MTLBlendFactor::One);
+    attachment.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
 
     device
         .newRenderPipelineStateWithDescriptor_error(&descriptor)
@@ -478,7 +425,7 @@ fn pipeline(
 /// What the **mark** pass does: count, per sample, the strokes whose pieces have reached it.
 ///
 /// `Increment` rather than a set: the count is what tells a stroke from an earlier one (see
-/// [`Surface::ink_pass`]), and it is idempotent for the purpose that matters — a sample covered by ten of
+/// [`InkPass`]), and it is idempotent for the purpose that matters — a sample covered by ten of
 /// one stroke's pieces is counted once, because the count advances per *pass*, not per triangle.
 ///
 /// The front and back faces are treated alike: a triangle here is the shape being filled rather than an edge
@@ -683,16 +630,18 @@ impl Surface {
                     ..
                 } = self;
 
-                open(translucent_ink, vertices.len(), colour);
+                let start = vertices.len();
                 fill(
                     vertices, scratch, sweep, stroke, &mapping, ink.offset, colour,
                 );
+                record_band(translucent_ink, start..vertices.len(), colour);
 
                 if let Some(colour) = ink.selection {
-                    open(translucent_ink, vertices.len(), colour);
+                    let start = vertices.len();
                     fill(
                         vertices, scratch, sweep, stroke, &mapping, ink.offset, colour,
                     );
+                    record_band(translucent_ink, start..vertices.len(), colour);
                 }
             }
         }
@@ -708,7 +657,7 @@ impl Surface {
                 ..
             } = self;
 
-            open(translucent_ink, vertices.len(), colour);
+            let start = vertices.len();
             fill(
                 vertices,
                 scratch,
@@ -718,6 +667,7 @@ impl Surface {
                 (0.0, 0.0),
                 colour,
             );
+            record_band(translucent_ink, start..vertices.len(), colour);
         }
 
         // The ink changed: every slot now holds nothing of the list (see `fill_ink`). Said here so the
@@ -799,7 +749,7 @@ impl Surface {
             }
 
             let colour = ink_colour(stroke.color);
-            open(translucent_ink, vertices.len(), colour);
+            let start = vertices.len();
             fill(
                 vertices,
                 scratch,
@@ -809,6 +759,7 @@ impl Surface {
                 (0.0, 0.0),
                 colour,
             );
+            record_band(translucent_ink, start..vertices.len(), colour);
         }
     }
 
@@ -842,7 +793,7 @@ impl Surface {
                     ..
                 } = self;
 
-                open(translucent_ink, vertices.len(), colour);
+                let start = vertices.len();
                 fill(
                     vertices,
                     scratch,
@@ -852,6 +803,7 @@ impl Surface {
                     (0.0, 0.0),
                     colour,
                 );
+                record_band(translucent_ink, start..vertices.len(), colour);
             }
         }
 
@@ -941,8 +893,7 @@ impl Surface {
     /// the question needs: a band's edge is a fraction of a pixel, so marking whole pixels would undo the
     /// coverage `SAMPLES` exists to give.
     ///
-    /// `None` when the device refuses it, in which case [`Self::ink_pass`] draws the ink without one: a
-    /// translucent band that reads as opaque is better than no ink at all.
+    /// If allocation fails the frame is retried with matching attachments.
     fn stencil(&mut self) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
         if let Some(texture) = &self.stencil_texture {
             return Some(texture.clone());
@@ -1031,7 +982,6 @@ impl Surface {
 
         self.open.clear();
         self.translucent_open.clear();
-        open(&mut self.translucent_open, 0, colour);
         fill(
             &mut self.open,
             &mut self.scratch,
@@ -1041,10 +991,7 @@ impl Surface {
             (0.0, 0.0),
             colour,
         );
-        if self.translucent_open.first() == Some(&self.open.len()) {
-            // `fill` drew nothing, so there is nothing to mark.
-            self.translucent_open.pop();
-        }
+        record_band(&mut self.translucent_open, 0..self.open.len(), colour);
         self.open_points = points.len();
     }
 
@@ -1095,6 +1042,9 @@ impl Surface {
 
     /// Uploads the open stroke into the current frame's buffer.
     fn upload_open(&mut self, slot: usize) {
+        if self.open.is_empty() {
+            return;
+        }
         let buffer = self.open_buffers[slot].take();
         self.open_buffers[slot] = Self::upload(&self.device, &self.open, buffer).0;
     }
@@ -1180,7 +1130,7 @@ impl Surface {
         canvas: &Canvas,
     ) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
         let page = canvas.page.as_ref()?;
-        let key = Arc::as_ptr(&page.image) as usize;
+        let key = page.image.id;
 
         if self.page_texture.as_ref().map(|(cached, _)| *cached) == Some(key) {
             return self
@@ -1193,7 +1143,7 @@ impl Surface {
         let size = page.image.size(0);
         let (width, height) = (size.width.0 as usize, size.height.0 as usize);
 
-        if width == 0 || height == 0 {
+        if width == 0 || height == 0 || width.checked_mul(height)?.checked_mul(4)? > bytes.len() {
             return None;
         }
 
@@ -1251,9 +1201,7 @@ impl Surface {
     fn with_device() -> Option<Self> {
         let device = objc2_metal::MTLCreateSystemDefaultDevice()?;
         let queue = device.newCommandQueue().expect("a queue");
-        let library = device
-            .newLibraryWithSource_options_error(&NSString::from_str(SHADERS), None)
-            .expect("the shaders compile");
+        let library = shader_library(&device).expect("the shaders compile");
         let solid = pipeline(&device, &library, "solid_vertex", "solid_fragment")
             .expect("the solid pipeline");
         let page =
@@ -1269,6 +1217,13 @@ impl Surface {
             .expect("a sampler");
 
         Some(Surface {
+            plain: device.newDepthStencilStateWithDescriptor(&MTLDepthStencilDescriptor::new())?,
+            in_flight: [None, None, None],
+            drawables: None,
+            desk_buffers: [None, None, None],
+            cursor_buffers: [None, None, None],
+            desk_vertices: Vec::new(),
+            cursor_mesh: Vec::new(),
             device,
             queue,
             solid,
@@ -1394,7 +1349,7 @@ impl Surface {
     }
 }
 
-/// Notes that the vertices after `at` are one translucent stroke's pieces.
+/// Records exactly one translucent stroke, including a stroke starting at vertex zero.
 ///
 /// The stencil pass is what keeps a stroke one layer, and it needs a stroke at a time: mark this stroke's
 /// pieces, colour the marked area once, then clear the stencil for the next. Two strokes therefore stay two
@@ -1403,13 +1358,13 @@ impl Surface {
 ///
 /// A stroke that filled nothing has nothing to mark, and one that is opaque is drawn without the stencil
 /// (`fill` already made its colour opaque), so neither is recorded.
-fn open(translucent: &mut Vec<usize>, at: usize, colour: gpui_kit::Hsla) {
-    if colour.a >= 1.0 {
-        return;
-    }
-
-    if at > translucent.last().copied().unwrap_or(0) {
-        translucent.push(at);
+fn record_band(
+    bands: &mut Vec<std::ops::Range<usize>>,
+    vertices: std::ops::Range<usize>,
+    colour: gpui_kit::Hsla,
+) {
+    if colour.a < 1.0 && !vertices.is_empty() {
+        bands.push(vertices);
     }
 }
 
@@ -1489,7 +1444,7 @@ fn fill(
     //
     // The pieces overlap by construction (a disc reaches into its neighbour's trapezoid), and the stencil
     // pass is what makes that one layer of ink: it marks which samples the pieces reach and colours each
-    // of them once (`Surface::ink_pass`). A stroke with no pieces at all — an older page, a test that made
+    // of them once (`InkPass`). A stroke with no pieces at all — an older page, a test that made
     // its own outline — falls back to the sweep over the boundary, which fills by the nonzero rule.
     let colour = Vertex::rgb(colour);
     let polygons = stroke.pieces_at_detail();
@@ -1949,12 +1904,7 @@ const STENCIL: MTLPixelFormat = MTLPixelFormat::Stencil8;
 /// The value the stencil holds where nothing has been coloured: what the frame clears to.
 const STENCIL_EMPTY: u32 = 0;
 
-/// The value written where a sample has been coloured, and so must not be coloured again.
-///
-/// `MTLStencilOperation::Replace` writes the encoder's **reference value**, not a value in the descriptor, so
-/// the two passes take turns setting it (see [`ink_pass`]): the mark pass runs with this, marking every sample
-/// a stroke's pieces reach; the colour pass runs with [`STENCIL_EMPTY`], keeps only the samples nothing has
-/// reached, and writes this over each one it colours.
+/// Replace writes this reference. Equal tests it and Zero consumes it.
 const STENCIL_MARKED: u32 = 1;
 
 /// How far the sheet may move before the built ink is thrown away, as a fraction of the screen.
@@ -2408,17 +2358,13 @@ fn device(rect: Rect, scale: f32) -> Rect {
 }
 
 /// The document's page, as the two triangles its texture is stretched over.
-fn page_quad(canvas: &Canvas, scale: f32) -> Vec<PageVertex> {
-    let Some(page) = &canvas.page else {
-        return Vec::new();
-    };
-
-    let rect = device(page.rect, scale);
+fn page_quad(rect: Rect, scale: f32) -> [PageVertex; 6] {
+    let rect = device(rect, scale);
     let (x, y) = (rect.x, rect.y);
     let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
     let corner = |x: f32, y: f32, u: f32, v: f32| PageVertex { x, y, u, v };
 
-    vec![
+    [
         corner(x, y, 0.0, 0.0),
         corner(right, y, 1.0, 0.0),
         corner(x, bottom, 0.0, 1.0),
@@ -2429,66 +2375,63 @@ fn page_quad(canvas: &Canvas, scale: f32) -> Vec<PageVertex> {
 }
 
 impl Surface {
-    /// Draws one description of the canvas, and the pen's mark over it. `false` when there was no drawable.
+    /// Draws one description of the canvas, and the pen's mark over it. `false` when the frame must be retried.
     pub fn draw(&mut self, canvas: &Canvas, mark: Option<&Mark>) -> bool {
         self.draw_with_wait(canvas, mark).0
     }
 
-    /// [`Self::draw`], and how much of it was spent waiting for a drawable.
-    ///
-    /// The wait is the display's clock, not the app's work: `nextDrawable` blocks while the compositor
-    /// still holds the layer's buffers, which is why a frame's total carries one refresh interval even
-    /// for an empty page. The benchmark needs the two apart to say what a rebuild actually costs, and a
-    /// figure it can only get from inside the first call of the frame.
+    /// Draw and measure only the drawable acquisition wait separately.
     pub fn draw_with_wait(&mut self, canvas: &Canvas, mark: Option<&Mark>) -> (bool, Duration) {
-        let scale = if canvas.scale > 0.0 {
-            canvas.scale
-        } else {
-            1.0
-        };
+        objc2::rc::autoreleasepool(|_| self.submit(canvas, mark))
+    }
 
-        // A drawable that is not ready is a frame to skip, not work to do: the pen's pump is on
-        // the main thread, and building a frame nobody can see would hold the next reading.
-        let waited = Instant::now();
-        let drawable = self.layer.nextDrawable();
-        let waited = waited.elapsed();
-
-        let Some(drawable) = drawable else {
-            return (false, waited);
-        };
-
-        let Some(msaa) = self.multisample() else {
-            return (false, waited);
-        };
-
-        // The buffer slot this frame writes. It advances only when a frame is actually committed, so
-        // the slot from three frames ago is the one the compositor has finished with.
+    fn submit(&mut self, canvas: &Canvas, mark: Option<&Mark>) -> (bool, Duration) {
+        let skip = (false, Duration::ZERO);
         let slot = self.buffer_slot;
-
-        // The pen's mark: above the ink, below the interface. Built before the trace, so that "no cursor
-        // drawn" and "no cursor to draw" can be told apart.
-        let mut pointer = Vec::new();
-        if let Some(mark) = mark {
-            cursor_vertices(&mut pointer, mark, scale);
+        if let Some(previous) = &self.in_flight[slot] {
+            match previous.status() {
+                MTLCommandBufferStatus::Completed => {}
+                MTLCommandBufferStatus::Error => {
+                    eprintln!("Metal submission failed: {:?}", previous.error())
+                }
+                _ => return skip,
+            }
+            self.in_flight[slot] = None;
         }
 
-        if std::env::var_os("CHEAP_NOTE_TRACE").is_some() {
-            report::drawn(
-                self.ink.len(),
-                canvas
-                    .ink
-                    .open
-                    .as_deref()
-                    .map_or(0, |stroke| stroke.outline.len()),
-                pointer.len(),
-            );
+        let scale = finite_or_one(canvas.scale);
+        let (Some(msaa), Some(stencil)) = (self.multisample(), self.stencil()) else {
+            return skip;
+        };
+
+        self.refresh_ink(canvas);
+        self.upload_ink(slot);
+        self.open_stroke(canvas);
+        self.upload_open(slot);
+        if self.filled[slot] != self.ink.len()
+            || (!self.open.is_empty() && self.open_buffers[slot].is_none())
+        {
+            return skip;
+        }
+
+        let page = if let Some(page) = canvas.page.as_ref() {
+            let Some(texture) = self.page_texture(canvas) else {
+                return skip;
+            };
+            Some((page_quad(page.rect, scale), texture))
+        } else {
+            None
+        };
+
+        // Overlap acquisition with the small desk and cursor uploads.
+        if let Some(source) = &mut self.drawables {
+            source.request();
         }
         let (width, height) = (self.width as f32, self.height as f32);
-
-        // Behind the page: the desk, the shadow's steps, the sheet and the ruling, in the order painted.
-        let mut behind = Vec::with_capacity(8 + canvas.fills.len() * 6 + canvas.rules.len() * 6);
+        let behind = &mut self.desk_vertices;
+        behind.clear();
         quad(
-            &mut behind,
+            behind,
             Rect {
                 x: 0.0,
                 y: 0.0,
@@ -2497,164 +2440,131 @@ impl Surface {
             },
             canvas.desk,
         );
-
-        for mark in canvas.fills.iter().chain(canvas.rules.iter()) {
-            quad(&mut behind, device(mark.rect, scale), mark.colour);
+        for fill in canvas.fills.iter().chain(&canvas.rules) {
+            quad(behind, device(fill.rect, scale), fill.colour);
+        }
+        let pointer = &mut self.cursor_mesh;
+        pointer.clear();
+        if let Some(mark) = mark {
+            cursor_vertices(pointer, mark, scale);
         }
 
-        // Only a rebuild makes the uploaded buffers stale, and `refresh_ink` empties them itself when
-        // it makes one. A pan or a zoom that the ink already covers rebuilds nothing, so there is nothing
-        // to upload either: the list is byte for byte what the buffers hold, and copying a page's worth of
-        // it again into each of three buffers in flight is the one cost a still page has.
-        //
-        // A buffer cannot simply be handed to all three slots: a frame in flight may still be reading the
-        // one it was given, and writing it for the next frame would change what the GPU sees mid-draw.
-        // The ring exists for that reason and each slot is refilled on its own turn.
-        //
-        // A slot holds the current ink exactly when its figure is the list's length. There is no second
-        // flag to fall out of step with: an append leaves a slot's figure short, so every slot is refilled
-        // with the corners it is missing and none is drawn from a buffer it only partly has.
-        self.refresh_ink(canvas);
-        if self.ink_starts_at(slot).is_some() {
-            self.upload_ink(slot);
-        }
-        self.open_stroke(canvas);
-        self.upload_open(slot);
-
-        // Where the paper's own units land in the window: the one thing a scroll, a zoom or a change of
-        // screen changes, and the reason none of them rebuilds a triangle.
-        let sheet = Transform::of(canvas);
-        let page = self
-            .page_texture(canvas)
-            .map(|texture| (page_quad(canvas, scale), texture));
-
-        let pass = MTLRenderPassDescriptor::new();
-
-        // SAFETY: index 0 is the one attachment these pipelines were built for.
-        let attachment = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
-        attachment.setTexture(Some(&msaa));
-        attachment.setResolveTexture(Some(&drawable.texture()));
-        attachment.setLoadAction(MTLLoadAction::Clear);
-        attachment.setStoreAction(MTLStoreAction::MultisampleResolve);
-
-        // The stencil the ink's two passes share. Cleared once a frame, here: what it holds during the ink is
-        // per stroke, and it is cleared again between strokes because two strokes are two layers.
-        let stencil = self.stencil();
-        if let Some(texture) = &stencil {
-            let target = pass.stencilAttachment();
-            target.setTexture(Some(texture));
-            target.setLoadAction(MTLLoadAction::Clear);
-            target.setStoreAction(MTLStoreAction::DontCare);
-            target.setClearStencil(STENCIL_EMPTY);
-        }
-
-        let Some(buffer) = self.queue.commandBuffer() else {
-            return (false, waited);
-        };
-
-        let Some(encoder) = buffer.renderCommandEncoderWithDescriptor(&pass) else {
-            return (false, waited);
-        };
-
-        // Behind: the desk, the shadow, the sheet, the ruling.
-        if let Some(buffer) = self.buffer(&behind) {
-            self.solid(
-                &encoder,
-                &buffer,
-                behind.len(),
-                width,
-                height,
-                Transform::WINDOW,
-            );
-        }
-
-        // The document's page.
-        if let Some((quad, texture)) = &page {
-            if let Some(buffer) = self.buffer(quad) {
-                encoder.setRenderPipelineState(&self.page);
-                self.bind(&encoder, &buffer, width, height, Transform::WINDOW);
-
-                // SAFETY: a texture this surface keeps, and the sampler its pipeline was built with.
-                unsafe {
-                    encoder.setFragmentTexture_atIndex(Some(texture), 0);
-                    encoder.setFragmentSamplerState_atIndex(Some(&self.sampler), 0);
-                }
-
-                // SAFETY: six vertices — the two triangles of the page's quad.
-                unsafe {
-                    encoder.drawPrimitives_vertexStart_vertexCount(
-                        MTLPrimitiveType::Triangle,
-                        0,
-                        quad.len(),
-                    );
+        for (vertices, storage) in [
+            (&*behind, &mut self.desk_buffers[slot]),
+            (&*pointer, &mut self.cursor_buffers[slot]),
+        ] {
+            if !vertices.is_empty() {
+                *storage = Self::upload(&self.device, vertices, storage.take()).0;
+                if storage.is_none() {
+                    return skip;
                 }
             }
         }
 
-        // The finished ink, then the stroke under the pen: the order the page was painted in when Core
-        // Graphics drew it.
-        if let Some(buffer) = &self.ink_buffers[slot] {
-            ink_pass(
-                &encoder,
-                &self.solid,
-                &self.stencil,
-                &self.counting,
-                &self.counted,
-                buffer,
-                self.ink.len(),
-                &self.translucent_ink,
-                width,
-                height,
-                sheet,
-                stencil.as_deref(),
-            );
+        // Offscreen tools measure drawable acquisition explicitly.
+        let started = Instant::now();
+        let drawable = match &mut self.drawables {
+            Some(source) => source.acquire(),
+            None => self.layer.nextDrawable(),
+        };
+        let waited = started.elapsed();
+        let Some(drawable) = drawable else {
+            return (false, waited);
+        };
+        let target = drawable.texture();
+        if (target.width(), target.height()) != (self.width, self.height) {
+            // A resize overtook the outstanding request.
+            return (false, waited);
         }
 
-        if let Some(buffer) = &self.open_buffers[slot] {
-            ink_pass(
-                &encoder,
-                &self.solid,
-                &self.stencil,
-                &self.counting,
-                &self.counted,
-                buffer,
-                self.open.len(),
-                &self.translucent_open,
-                width,
-                height,
-                sheet,
-                stencil.as_deref(),
-            );
-        }
+        let pass = MTLRenderPassDescriptor::new();
+        // SAFETY: attachment zero is the single colour attachment.
+        let attachment = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
+        attachment.setTexture(Some(&msaa));
+        attachment.setResolveTexture(Some(&target));
+        attachment.setLoadAction(MTLLoadAction::Clear);
+        attachment.setStoreAction(MTLStoreAction::MultisampleResolve);
+        let mask = pass.stencilAttachment();
+        mask.setTexture(Some(&stencil));
+        mask.setLoadAction(MTLLoadAction::Clear);
+        mask.setStoreAction(MTLStoreAction::DontCare);
+        mask.setClearStencil(STENCIL_EMPTY);
 
-        // The pen, over everything the canvas drew: a cursor is the one thing on the sheet that has to be
-        // visible above the ink it is about to write.
-        if let Some(buffer) = self.buffer(&pointer) {
-            self.solid(
-                &encoder,
-                &buffer,
-                pointer.len(),
-                width,
-                height,
-                Transform::WINDOW,
-            );
+        let Some(buffer) = self.queue.commandBuffer() else {
+            return (false, waited);
+        };
+        let Some(encoder) = buffer.renderCommandEncoderWithDescriptor(&pass) else {
+            return (false, waited);
+        };
+        let mut pass = InkPass::new(
+            &encoder,
+            &self.solid,
+            &self.stencil,
+            &self.plain,
+            &self.counting,
+            &self.counted,
+            [width, height],
+        );
+        if let Some(desk) = &self.desk_buffers[slot] {
+            pass.vertices(desk, behind.len(), &[], Transform::WINDOW);
         }
-
+        if let Some((quad, texture)) = &page {
+            encoder.setRenderPipelineState(&self.page);
+            pass.pipeline = None;
+            // SAFETY: six tightly packed PageVertex values match page_vertex's buffer 0.
+            unsafe {
+                encoder.setVertexBytes_length_atIndex(
+                    NonNull::from(quad).cast(),
+                    std::mem::size_of_val(quad),
+                    0,
+                );
+                encoder.setFragmentTexture_atIndex(Some(texture), 0);
+                encoder.setFragmentSamplerState_atIndex(Some(&self.sampler), 0);
+                encoder.drawPrimitives_vertexStart_vertexCount(
+                    MTLPrimitiveType::Triangle,
+                    0,
+                    quad.len(),
+                );
+            }
+        }
+        let sheet = Transform::of(canvas);
+        if let Some(ink) = &self.ink_buffers[slot] {
+            pass.vertices(ink, self.ink.len(), &self.translucent_ink, sheet);
+        }
+        if let Some(open) = &self.open_buffers[slot] {
+            pass.vertices(open, self.open.len(), &self.translucent_open, sheet);
+        }
+        if let Some(cursor) = &self.cursor_buffers[slot] {
+            pass.vertices(cursor, pointer.len(), &[], Transform::WINDOW);
+        }
         encoder.endEncoding();
-
-        // SAFETY: `presentDrawable:` is the command buffer's own method for the drawable it was handed.
-        unsafe {
-            let _: () = objc2::msg_send![&*buffer, presentDrawable: &*drawable];
-        }
-
+        buffer.presentDrawable(ProtocolObject::from_ref(&*drawable));
         buffer.commit();
-
-        // Kept for `settle`: the app never reads it, the benchmark does.
+        self.in_flight[slot] = Some(buffer.clone());
         self.last_commit = Some(buffer);
-
-        self.buffer_slot = (self.buffer_slot + 1) % self.ink_buffers.len();
-
+        self.buffer_slot = (slot + 1) % self.in_flight.len();
+        if std::env::var_os("CHEAP_NOTE_TRACE").is_some() {
+            report::drawn(
+                self.ink.len(),
+                canvas.ink.open.as_deref().map_or(0, |s| s.outline.len()),
+                pointer.len(),
+            );
+        }
         (true, waited)
+    }
+
+    /// Hardware timestamps are valid only after completion.
+    pub fn gpu_duration(&self) -> Option<Duration> {
+        let last = self.last_commit.as_ref()?;
+        if last.status() != MTLCommandBufferStatus::Completed {
+            return None;
+        }
+        let start = last.GPUStartTime();
+        let end = last.GPUEndTime();
+        if start <= 0.0 || end <= start {
+            return None;
+        }
+        Duration::try_from_secs_f64(end - start).ok()
     }
 
     /// Waits for every command buffer this surface has committed to finish on the GPU.
@@ -2675,276 +2585,123 @@ impl Surface {
     }
 }
 
-impl Surface {
-    /// Uploads one of the small runs — the desk, the page's quad, the highlight, the pen's mark —
-    /// and hands back the buffer to bind.
-    ///
-    /// One allocation per run per frame, a few kilobytes each. The two large runs — the finished ink
-    /// and the open stroke — are kept in `ink_buffers`/`open_buffers` instead, because they are the
-    /// ones whose size makes an allocation per frame worth avoiding.
-    fn buffer<T>(&self, vertices: &[T]) -> Option<Retained<ProtocolObject<dyn MTLBuffer>>> {
-        if vertices.is_empty() {
-            return None;
-        }
+/// Per-encoder cache. A band marks its exact range, colours each covered
+/// sample once and clears it. Opaque runs between bands bypass the stencil.
+#[derive(Clone, Copy, PartialEq)]
+enum Mask {
+    Plain,
+    Mark,
+    Colour,
+}
+struct InkPass<'a> {
+    encoder: &'a ProtocolObject<dyn MTLRenderCommandEncoder>,
+    solid: &'a ProtocolObject<dyn MTLRenderPipelineState>,
+    stencil: &'a ProtocolObject<dyn MTLRenderPipelineState>,
+    plain: &'a ProtocolObject<dyn MTLDepthStencilState>,
+    counting: &'a ProtocolObject<dyn MTLDepthStencilState>,
+    counted: &'a ProtocolObject<dyn MTLDepthStencilState>,
+    pipeline: Option<bool>,
+    mask: Mask,
+}
 
-        let bytes = std::mem::size_of_val(vertices);
-        let buffer = self
-            .device
-            .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)?;
-
-        // SAFETY: a buffer of exactly this many bytes, written once before anything reads it.
+impl<'a> InkPass<'a> {
+    fn new(
+        encoder: &'a ProtocolObject<dyn MTLRenderCommandEncoder>,
+        solid: &'a ProtocolObject<dyn MTLRenderPipelineState>,
+        stencil: &'a ProtocolObject<dyn MTLRenderPipelineState>,
+        plain: &'a ProtocolObject<dyn MTLDepthStencilState>,
+        counting: &'a ProtocolObject<dyn MTLDepthStencilState>,
+        counted: &'a ProtocolObject<dyn MTLDepthStencilState>,
+        viewport: [f32; 2],
+    ) -> Self {
+        // An encoder starts with depth and stencil disabled. Set the explicit
+        // plain state only when returning from a stencil pass.
+        encoder.setStencilReferenceValue(STENCIL_MARKED);
+        // SAFETY: the encoder copies the float2 immediately. All pipelines use slot 1.
         unsafe {
-            std::ptr::copy_nonoverlapping(
-                vertices.as_ptr().cast::<u8>(),
-                buffer.contents().as_ptr().cast::<u8>(),
-                bytes,
+            encoder.setVertexBytes_length_atIndex(
+                NonNull::from(&viewport).cast(),
+                std::mem::size_of_val(&viewport),
+                1,
             );
         }
-
-        Some(buffer)
-    }
-
-    /// Binds a run of vertices, the window they are placed in, and how the paper's units land in it.
-    fn bind(
-        &self,
-        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
-        buffer: &ProtocolObject<dyn MTLBuffer>,
-        width: f32,
-        height: f32,
-        transform: Transform,
-    ) {
-        bind(encoder, buffer, width, height, transform)
-    }
-
-    /// One run of coloured vertices, in one draw call.
-    ///
-    /// The stencil is released here rather than left to the caller: this is the draw everything that is not
-    /// the ink goes through — the desk, the page, the pen — and the ink leaves a stencil state behind it (see
-    /// [`ink_pass`]). A cursor drawn under a `Equal`-against-the-mark test would be drawn nowhere that the
-    /// ink had not already been, which is the one place a cursor is not needed and every place it is.
-    fn solid(
-        &self,
-        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
-        buffer: &ProtocolObject<dyn MTLBuffer>,
-        count: usize,
-        width: f32,
-        height: f32,
-        transform: Transform,
-    ) {
-        encoder.setRenderPipelineState(&self.solid);
-        encoder.setDepthStencilState(None);
-        self.bind(encoder, buffer, width, height, transform);
-
-        // SAFETY: `count` vertices, all of them in the buffer just bound.
-        unsafe {
-            encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, count);
-        }
-    }
-}
-
-/// The ink: opaque runs as they always were, and every translucent stroke counted so it is one layer.
-///
-/// A free function rather than a method because the test that guards it reads pixels back through it, and a
-/// [`Surface`] needs a view and a window to exist at all (see [`a_highlighter_band_comes_out_at_its_alpha`]).
-///
-/// ## The problem it solves
-///
-/// A stroke is filled from *pieces* — a disc at every reading and a trapezoid between neighbours — and they
-/// overlap by construction (see `note_format::ink::pieces_of`). That costs nothing for a pen: the same colour
-/// over itself is the same colour. A highlighter is not: 35% over itself is 58%, and a point under ten of
-/// them is `1 − 0.65¹⁰` — 99%, opaque, hiding the writing it was meant to mark.
-///
-/// ## What is drawn
-///
-/// The vertices are one list, and `translucent` says where each translucent stroke begins in it. Walking the
-/// list, a run no stroke claims is opaque ink and goes out in one draw; a run a stroke claims is drawn twice
-/// — once to count the samples its pieces reach, once to colour them. Where the pieces overlap the count
-/// advances once, so the colour pass sees one layer, which is the whole of the fix.
-///
-/// ## Why the stencil needs no clearing between strokes
-///
-/// Because two strokes are two things the reader drew. A band that crosses itself, or doubles back over its
-/// own path, is one stroke and one layer of 35%; a band laid over another is a second layer, and composes to
-/// `1 − 0.65²` where they overlap — what a highlighter used twice leaves, and what `HIGHLIGHTER-BUG.md` asks
-/// for. A stencil cannot be cleared inside a pass, and a pass per stroke would cost a full-screen clear for
-/// every band on the page.
-///
-/// It does not have to be cleared. A stroke's colour pass writes a sample's mark *away* as it colours it
-/// ([`MTLStencilOperation::Zero`]), so when the stroke is done the stencil is exactly as it found it, and the
-/// next stroke's mark pass starts from nothing. The stencil never needs to know how many strokes there are,
-/// so the frame clears it once and no stroke pays for a pass of its own.
-///
-/// `stencil_texture` is what the frame's pass was given. Without one — a device that refused it — the ink is
-/// drawn straight through as before: bands that read as opaque rather than no ink at all.
-#[allow(clippy::too_many_arguments)]
-fn ink_pass(
-    encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
-    solid: &ProtocolObject<dyn MTLRenderPipelineState>,
-    stencil: &ProtocolObject<dyn MTLRenderPipelineState>,
-    counting: &ProtocolObject<dyn MTLDepthStencilState>,
-    counted: &ProtocolObject<dyn MTLDepthStencilState>,
-    buffer: &ProtocolObject<dyn MTLBuffer>,
-    count: usize,
-    translucent: &[usize],
-    width: f32,
-    height: f32,
-    transform: Transform,
-    stencil_texture: Option<&ProtocolObject<dyn MTLTexture>>,
-) {
-    if count == 0 {
-        return;
-    }
-
-    if stencil_texture.is_none() || translucent.is_empty() {
-        echo(encoder, solid, buffer, 0, count, width, height, transform);
-        return;
-    }
-
-    // The runs: whatever precedes the first translucent stroke, then each stroke, then the rest. A run no
-    // stroke claims is opaque ink, and goes out as it always did.
-    let mut opaque_from = 0;
-    for (index, &from) in translucent.iter().enumerate() {
-        let to = translucent.get(index + 1).copied().unwrap_or(count);
-
-        echo(
+        Self {
             encoder,
             solid,
-            buffer,
-            opaque_from,
-            from,
-            width,
-            height,
-            transform,
-        );
-        band(
-            encoder, solid, stencil, counting, counted, buffer, from, to, width, height, transform,
-        );
-        opaque_from = to;
+            stencil,
+            plain,
+            counting,
+            counted,
+            pipeline: None,
+            mask: Mask::Plain,
+        }
     }
 
-    echo(
-        encoder,
-        solid,
-        buffer,
-        opaque_from,
-        count,
-        width,
-        height,
-        transform,
-    );
-
-    encoder.setDepthStencilState(None);
-}
-
-/// Vertices `from..to` in one draw, with no stencil: the same colour over itself is the same colour.
-#[allow(clippy::too_many_arguments)]
-fn echo(
-    encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
-    solid: &ProtocolObject<dyn MTLRenderPipelineState>,
-    buffer: &ProtocolObject<dyn MTLBuffer>,
-    from: usize,
-    to: usize,
-    width: f32,
-    height: f32,
-    transform: Transform,
-) {
-    if to <= from {
-        return;
-    }
-
-    encoder.setRenderPipelineState(solid);
-    // No stencil: this run is opaque, and the same colour over itself is the same colour. Saying so here also
-    // keeps the state from leaking out of the ink into whatever is drawn next (see [`ink_pass`]).
-    encoder.setDepthStencilState(None);
-    bind(encoder, buffer, width, height, transform);
-
-    // SAFETY: these vertices, in the buffer just bound.
-    unsafe {
-        encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, from, to - from);
-    }
-}
-
-/// One translucent stroke: counted so its pieces read once, then coloured where it reaches.
-///
-/// `stroke` is which translucent stroke this is, from nought. After the count pass the stencil reads the
-/// number of strokes that have reached each sample, so `stroke` is the value the colour pass compares
-/// against — see [`ink_pass`] for why that is the test.
-#[allow(clippy::too_many_arguments)]
-fn band(
-    encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
-    solid: &ProtocolObject<dyn MTLRenderPipelineState>,
-    stencil: &ProtocolObject<dyn MTLRenderPipelineState>,
-    counting: &ProtocolObject<dyn MTLDepthStencilState>,
-    counted: &ProtocolObject<dyn MTLDepthStencilState>,
-    buffer: &ProtocolObject<dyn MTLBuffer>,
-    from: usize,
-    to: usize,
-    width: f32,
-    height: f32,
-    transform: Transform,
-) {
-    if to <= from {
-        return;
-    }
-
-    // The mark pass marks every sample this stroke's pieces reach, so the colour pass below skips exactly
-    // what they cover. The mark is idempotent: the thirty-odd triangles over a point inside the band leave
-    // what one of them would.
-    // SAFETY: the encoder this frame is being drawn through.
-    let _: () = unsafe { objc2::msg_send![encoder, setStencilReferenceValue: STENCIL_MARKED] };
-    encoder.setRenderPipelineState(stencil);
-    encoder.setDepthStencilState(Some(counting));
-    bind(encoder, buffer, width, height, transform);
-
-    // SAFETY: this stroke's vertices, in the buffer just bound.
-    unsafe {
-        encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, from, to - from);
-    }
-
-    // The colour pass colours exactly the samples the mark pass covered, one fragment at a time, and clears
-    // the mark under each so the pieces after it are skipped. The reference stays the mark: the same value
-    // the mark pass wrote, and the only value the colour pass will colour.
-    encoder.setRenderPipelineState(solid);
-    encoder.setDepthStencilState(Some(counted));
-
-    // SAFETY: the same vertices, now through the stencil that decides which samples they colour.
-    unsafe {
-        encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, from, to - from);
-    }
-}
-
-/// Binds `buffer` as the vertices, with the viewport and the transform the shader places them by.
-fn bind(
-    encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
-    buffer: &ProtocolObject<dyn MTLBuffer>,
-    width: f32,
-    height: f32,
-    transform: Transform,
-) {
-    let viewport: [f32; 2] = [width, height];
-    let transform: [f32; 4] = [
-        transform.scale[0],
-        transform.scale[1],
-        transform.shift[0],
-        transform.shift[1],
-    ];
-
-    // SAFETY: the buffer holds the vertices the draw call reads, and the two values after it are bytes the
-    // encoder copies before this function returns.
-    unsafe {
-        encoder.setVertexBuffer_offset_atIndex(Some(buffer), 0, 0);
-        let _: () = objc2::msg_send![
-            encoder,
-            setVertexBytes: viewport.as_ptr() as *const std::ffi::c_void,
-            length: std::mem::size_of_val(&viewport),
-            atIndex: 1usize
+    fn vertices(
+        &mut self,
+        buffer: &ProtocolObject<dyn MTLBuffer>,
+        count: usize,
+        bands: &[std::ops::Range<usize>],
+        transform: Transform,
+    ) {
+        if count == 0 {
+            return;
+        }
+        let placement = [
+            transform.scale[0],
+            transform.scale[1],
+            transform.shift[0],
+            transform.shift[1],
         ];
-        let _: () = objc2::msg_send![
-            encoder,
-            setVertexBytes: transform.as_ptr() as *const std::ffi::c_void,
-            length: std::mem::size_of_val(&transform),
-            atIndex: 2usize
-        ];
+        debug_assert!(count <= buffer.length() / std::mem::size_of::<Vertex>());
+        // SAFETY: both ink pipelines share the same packed vertices and float4.
+        unsafe {
+            self.encoder
+                .setVertexBuffer_offset_atIndex(Some(buffer), 0, 0);
+            self.encoder.setVertexBytes_length_atIndex(
+                NonNull::from(&placement).cast(),
+                std::mem::size_of_val(&placement),
+                2,
+            );
+        }
+        let mut start = 0;
+        for band in bands {
+            debug_assert!(start <= band.start && band.end <= count);
+            self.run(start..band.start, Mask::Plain);
+            self.run(band.clone(), Mask::Mark);
+            self.run(band.clone(), Mask::Colour);
+            start = band.end;
+        }
+        self.run(start..count, Mask::Plain);
+    }
+
+    fn run(&mut self, range: std::ops::Range<usize>, mask: Mask) {
+        if range.is_empty() {
+            return;
+        }
+        let mark = mask == Mask::Mark;
+        if self.pipeline != Some(mark) {
+            self.encoder
+                .setRenderPipelineState(if mark { self.stencil } else { self.solid });
+            self.pipeline = Some(mark);
+        }
+        if self.mask != mask {
+            let state = match mask {
+                Mask::Plain => self.plain,
+                Mask::Mark => self.counting,
+                Mask::Colour => self.counted,
+            };
+            self.encoder.setDepthStencilState(Some(state));
+            self.mask = mask;
+        }
+        // SAFETY: ranges are recorded from the bound vertex slice during tessellation.
+        unsafe {
+            self.encoder.drawPrimitives_vertexStart_vertexCount(
+                MTLPrimitiveType::Triangle,
+                range.start,
+                range.len(),
+            );
+        }
     }
 }
 
@@ -3143,6 +2900,22 @@ mod tests {
 
         canvas.ink.strokes = Arc::new(strokes);
         canvas
+    }
+
+    #[test]
+    fn busy_slot_defers_drawing_before_any_upload() {
+        let Some(mut surface) = Surface::with_device() else {
+            return;
+        };
+        let canvas = page_of([0x111111, 0x222222, 0x333333]);
+        let command = surface.queue.commandBuffer().expect("command buffer");
+        surface.in_flight[0] = Some(command.clone());
+        assert!(!surface.draw(&canvas, None));
+        assert!(surface.ink_buffers[0].is_none());
+        assert!(surface.in_flight[0].is_some());
+        assert_eq!(surface.buffer_slot, 0);
+        command.commit();
+        command.waitUntilCompleted();
     }
 
     /// A real surface on that page, built by the surface's own `rebuild_ink` — the fixture the slot tests
@@ -4190,7 +3963,7 @@ mod fill_tests {
         // What the band covers: the rectangle the nib sweeps, plus a round cap at each end — the caps are
         // what a nib's round end leaves, and they are half a disc each. The pieces overlap each other by
         // construction, so the *area sum* is not the overlap a reader sees: the renderer marks the pieces
-        // into a stencil and colours each sample once (`Surface::ink_pass`), and what that leaves is the
+        // into a stencil and colours each sample once (`InkPass`), and what that leaves is the
         // region, coloured once. This asks the two things that follow from the region: every place in it
         // is reached, and no place outside it is.
         let travel = stroke.points.last().expect("a stroke").x;
@@ -5231,6 +5004,35 @@ mod fill_tests {
         );
     }
 
+    #[test]
+    fn first_highlight_blends_once_and_releases_the_following_pen() {
+        let Some(device) = objc2_metal::MTLCreateSystemDefaultDevice() else {
+            return;
+        };
+        let library = shader_library(&device).expect("the shaders compile");
+        let mut vertices = quad_vertices((0., 0.), (150., 150.), 0xffeb3b);
+        for v in &mut vertices {
+            v.colour = [255, 235, 59, 89];
+        }
+        vertices.extend_from_within(..);
+        let mut bands = Vec::new();
+        record_band(
+            &mut bands,
+            0..vertices.len(),
+            gpui_kit::rgba(0xffeb3b59).into(),
+        );
+        let start = vertices.len();
+        vertices.extend(quad_vertices((90., 90.), (110., 110.), 0));
+        record_band(
+            &mut bands,
+            start..vertices.len(),
+            gpui_kit::rgba(0xff).into(),
+        );
+        let (centre, corner) = band_then(&device, &library, &vertices, &bands, (200, 200), |_| {});
+        assert_eq!(centre, 0);
+        assert!(corner.abs_diff(187) <= 2, "blue after one blend: {corner}");
+    }
+
     /// The pen's cursor is drawn after the ink, and the ink must not take it with it.
     ///
     /// The cursor is the last thing in a frame and shares the frame's encoder. The ink leaves a stencil state
@@ -5243,9 +5045,7 @@ mod fill_tests {
         let Some(device) = objc2_metal::MTLCreateSystemDefaultDevice() else {
             return;
         };
-        let library = device
-            .newLibraryWithSource_options_error(&NSString::from_str(SHADERS), None)
-            .expect("the shaders compile");
+        let library = shader_library(&device).expect("the shaders compile");
 
         // A highlight near the middle, so the ink runs through the test's two sample points.
         let band = 18.0_f32;
@@ -5279,42 +5079,32 @@ mod fill_tests {
             ink_colour(stroke.color),
         );
 
-        // What the frame draws last: a black square where the pen is. Drawn through `Surface::solid`'s own
+        // What the frame draws last: a black square where the pen is. Drawn through the frame's own
         // sequence, minus the `Surface` — the pipeline, the released stencil, the draw.
         let pen = quad_vertices((50.0, 50.0), (60.0, 60.0), 0x000000);
 
-        let (_, corner) = band_then(&device, &library, &vertices, &[0], (400, 200), |encoder| {
-            // SAFETY: a buffer and a pipeline that outlive the closure, drawn the way a frame draws the pen.
-            let buffer = unsafe {
-                let pointer = std::ptr::NonNull::new(pen.as_ptr() as *mut std::ffi::c_void)
-                    .expect("the pen has vertices");
-                device
-                    .newBufferWithBytes_length_options(
-                        pointer,
-                        std::mem::size_of_val(&pen[..]),
-                        MTLResourceOptions::StorageModeShared,
-                    )
-                    .expect("a buffer for the pen")
-            };
-            let solid =
-                pipeline(&device, &library, "solid_vertex", "solid_fragment").expect("solid");
-            encoder.setRenderPipelineState(&solid);
-            encoder.setDepthStencilState(None);
-            // `buffer` is owned here, and `bind` borrows it for the length of the call only: the
-            // explicit `&` is what says so (the compiler's own auto-ref would count as a clippy
-            // `needless_borrow`, because it resolves the deref to the same `&ProtocolObject`).
-            #[allow(clippy::needless_borrow)]
-            bind(&encoder, &buffer, 400.0, 200.0, Transform::WINDOW);
-
-            // SAFETY: the pen's own vertices, in the buffer just bound.
-            unsafe {
-                encoder.drawPrimitives_vertexStart_vertexCount(
-                    MTLPrimitiveType::Triangle,
-                    0,
-                    pen.len(),
-                );
-            }
-        });
+        let (_, corner) = band_then(
+            &device,
+            &library,
+            &vertices,
+            &[0..vertices.len()],
+            (400, 200),
+            |pass| {
+                // SAFETY: a buffer and a pipeline that outlive the closure, drawn the way a frame draws the pen.
+                let buffer = unsafe {
+                    let pointer = std::ptr::NonNull::new(pen.as_ptr() as *mut std::ffi::c_void)
+                        .expect("the pen has vertices");
+                    device
+                        .newBufferWithBytes_length_options(
+                            pointer,
+                            std::mem::size_of_val(&pen[..]),
+                            MTLResourceOptions::StorageModeShared,
+                        )
+                        .expect("a buffer for the pen")
+                };
+                pass.vertices(&buffer, pen.len(), &[], Transform::WINDOW);
+            },
+        );
 
         // Black pen over white paper: if the state leaked, the pixel is untouched paper.
         assert!(
@@ -5354,9 +5144,7 @@ mod fill_tests {
             return;
         };
 
-        let library = device
-            .newLibraryWithSource_options_error(&NSString::from_str(SHADERS), None)
-            .expect("the shaders compile");
+        let library = shader_library(&device).expect("the shaders compile");
 
         pipeline(&device, &library, "solid_vertex", "solid_fragment").expect("the solid pass");
         pipeline(&device, &library, "page_vertex", "page_fragment").expect("the page pass");
@@ -5382,9 +5170,7 @@ mod fill_tests {
             return;
         };
 
-        let library = device
-            .newLibraryWithSource_options_error(&NSString::from_str(SHADERS), None)
-            .expect("the shaders compile");
+        let library = shader_library(&device).expect("the shaders compile");
 
         // A band across the middle of a small page, in the app's own colour and width for it.
         let band = 18.0_f32;
@@ -5421,7 +5207,13 @@ mod fill_tests {
         );
 
         // One translucent stroke, and nothing else: the range the renderer would record for it.
-        let blue = band_over_white(&device, &library, &vertices, &[0], (400, 200));
+        let blue = band_over_white(
+            &device,
+            &library,
+            &vertices,
+            &[0..vertices.len()],
+            (400, 200),
+        );
 
         // The paper is white and the band is `0xFF, 0xEB, 0x3B` at 35%, so blue is the channel that moves
         // furthest: `255 - 0.35 * (255 - 59)` is about 186. Drawn once per piece it would be 59 — the
@@ -5448,9 +5240,7 @@ mod fill_tests {
         let Some(device) = objc2_metal::MTLCreateSystemDefaultDevice() else {
             return;
         };
-        let library = device
-            .newLibraryWithSource_options_error(&NSString::from_str(SHADERS), None)
-            .expect("the shaders compile");
+        let library = shader_library(&device).expect("the shaders compile");
 
         let band = 18.0_f32;
         let mapping = Mapping {
@@ -5480,7 +5270,7 @@ mod fill_tests {
             }
             stroke.close_at(1.0);
 
-            starts.push(vertices.len());
+            let start = vertices.len();
             fill(
                 &mut vertices,
                 &mut scratch,
@@ -5490,6 +5280,7 @@ mod fill_tests {
                 (0.0, 0.0),
                 ink_colour(stroke.color),
             );
+            record_band(&mut starts, start..vertices.len(), ink_colour(stroke.color));
         }
 
         let blue = band_over_white(&device, &library, &vertices, &starts, (400, 200));
@@ -5513,7 +5304,7 @@ mod fill_tests {
         device: &ProtocolObject<dyn MTLDevice>,
         library: &ProtocolObject<dyn MTLLibrary>,
         vertices: &[Vertex],
-        translucent: &[usize],
+        translucent: &[std::ops::Range<usize>],
         (width, height): (usize, usize),
     ) -> u8 {
         band_then(
@@ -5537,9 +5328,9 @@ mod fill_tests {
         device: &ProtocolObject<dyn MTLDevice>,
         library: &ProtocolObject<dyn MTLLibrary>,
         vertices: &[Vertex],
-        translucent: &[usize],
+        translucent: &[std::ops::Range<usize>],
         (width, height): (usize, usize),
-        after: impl FnOnce(&ProtocolObject<dyn MTLRenderCommandEncoder>),
+        after: impl FnOnce(&mut InkPass<'_>),
     ) -> (u8, u8) {
         use objc2_metal::MTLClearColor;
 
@@ -5622,24 +5413,20 @@ mod fill_tests {
             .renderCommandEncoderWithDescriptor(&pass)
             .expect("an encoder");
 
-        ink_pass(
+        let plain = device
+            .newDepthStencilStateWithDescriptor(&MTLDepthStencilDescriptor::new())
+            .unwrap();
+        let mut pass = InkPass::new(
             &encoder,
             &solid,
             &stencil,
+            &plain,
             &counting,
             &counted,
-            &buffer,
-            vertices.len(),
-            translucent,
-            width as f32,
-            height as f32,
-            Transform::WINDOW,
-            Some(&mask),
+            [width as f32, height as f32],
         );
-
-        // Anything the caller wants drawn after the ink, through the same encoder and whatever state the
-        // ink left: this is where the pen's cursor goes in a frame.
-        after(&encoder);
+        pass.vertices(&buffer, vertices.len(), translucent, Transform::WINDOW);
+        after(&mut pass);
 
         encoder.endEncoding();
         command.commit();
@@ -5667,7 +5454,7 @@ mod fill_tests {
                 );
             }
 
-            // A `BGRA8Unorm` pixel: blue is the first byte.
+            assert_eq!(pixel[3], 255, "source-over on white must remain opaque");
             pixel[0]
         };
 

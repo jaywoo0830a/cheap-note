@@ -234,11 +234,19 @@ So: bake in the paper's units, and pass the placement to the shader as one unifo
 does this in `Mapping` (paper → drawn) and `Transform` (drawn → window); the ink's cache key deliberately
 leaves `origin`, `zoom` and `scale` out. The one thing that can move while the ink stays valid is the
 *culling* rectangle, grown by `CULL_SLACK` before the cull and re-culled once the sheet has scrolled that
-far. Both buffers are reused across frames in a ring of three, so the CPU never overwrites one the GPU is
-still reading; the finished ink is uploaded again only when the ink changes, not every frame.
+far. Each of three slots keeps its last command buffer. The renderer checks completion before
+writing the slot's ink, desk and cursor buffers. A busy slot leaves the canvas dirty for a retry.
 
-That last clause is a property of `refresh_ink`'s *return value*, and it is worth naming because it was
-wrong: the slot invalidation used to belong to the caller, which ran it on every frame whether the ink was
+The window requests a drawable on a worker after preparing ink and page data. Only one request
+can be pending. The UI thread checks for a response without blocking and drops a drawable if its
+size has become stale during resize. Offscreen benchmarks acquire synchronously to measure the wait.
+
+The macOS build embeds a compiled `canvas.metallib` when Xcode provides both `metal` and
+`metallib`. With Command Line Tools alone, or with `CHEAP_NOTE_METAL_SOURCE=1` set at build time,
+the renderer compiles `canvas.metal` at runtime. To check the render path, run
+`MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_WARNING_MODE=nslog target/release/cheap-note --bench`.
+
+Finished ink uploads depend on cache invalidation. Previously, the slot invalidation used to belong to the caller, which ran it on every frame whether the ink was
 rebuilt or not. A pan rebuilds nothing — a scroll is a `Transform` — so each of the three buffers was
 refilled with the whole page's geometry every frame, once the ring had rotated through them. The
 invalidation is now part of the build (`refresh_ink` returns `true` and clears the slots itself), so a
@@ -310,7 +318,7 @@ pen, and stay unchecked in the repository because they need the hardware in hand
 | a release crash says nothing | `panic = "abort"` drops the message of a panic inside an AppKit callback | `std::panic::set_hook` in `main` prints it before the abort (and a backtrace with `RUST_BACKTRACE`) |
 | scrolling stuttered | baking the origin into the triangles re-tessellated the page per trackpad reading | bake in the paper's units, place with a uniform (§4.4) |
 | the ghost eased instead of tracking | a layer animates `frame`/`contents` by default | `CATransaction.setDisableActions(true)` (§4.3) |
-| the benchmark's `warm` looked page-independent | the frame's first act is asking `CAMetalLayer` for a drawable, which waits for the display when the layer's buffers are still out; `warm` therefore cannot fall below one refresh interval (8.2–8.5 ms at 120 Hz, for 0 strokes and 8 182 alike) | read `present` and `rebuild` for drawing cost; `doc/CLI.md` says so under the table. A sampler puts 98.3 % of the main thread in `IOSurface` and 0.3 % in this app — the thread is parked, not drawing |
+| the benchmark's `warm` looked page-independent | drawable acquisition can wait for the display | compare `present` for GPU execution and `frame` for elapsed time including waits (see `doc/CLI.md`) |
 
 ### Profiling a release build
 

@@ -50,7 +50,8 @@ impl InkCanvas {
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
 
-        let surface = Surface::install(&view, scale)?;
+        let mut surface = Surface::install(&view, scale)?;
+        surface.enable_async_drawables().ok()?;
 
         // Below GPUI's view: the interface is painted over the ink, never the other way round.
         parent.addSubview_positioned_relativeTo(

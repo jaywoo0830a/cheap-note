@@ -2162,7 +2162,7 @@ impl NoteApp {
 
                 // A canvas that could not get a drawable — or that the reader's frame cap held back — is
                 // still the newest canvas: try again on this wake rather than leaving the last reading
-                // unpresented. `nextDrawable` does not block (see `metal.rs`), so a retry is a cheap check.
+                // unpresented. On macOS the drawable worker handles any compositor wait.
                 //
                 // Through `draw_canvas` and not `present_canvas`, so that the cap is checked here too: the
                 // pump is the *only* thing drawing when the page is still, and a retry that skipped the cap

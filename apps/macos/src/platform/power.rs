@@ -47,7 +47,9 @@ pub fn run(plan: &Plan, out: &mut impl std::io::Write) -> i32 {
             .as_mut()
             .ok_or_else(|| String::from("no Metal surface"))?;
         // `draw` commits and returns; `settle` is what turns "queued" into "paid", as in the bench.
-        surface.draw(canvas, None);
+        if !surface.draw(canvas, None) {
+            return Err("Metal frame was not submitted".into());
+        }
         surface.settle();
         Ok(())
     };

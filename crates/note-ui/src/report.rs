@@ -504,19 +504,11 @@ impl Options {
 ///
 /// ## Why `rebuild_work` and `present`
 ///
-/// Those are the two columns that hold the app's own work with none of the display's clock in them, and
-/// between them they cover both halves of a frame — the one a zoom or a new stroke forces, and the GPU's
-/// share of every frame after it.
+/// On macOS the rebuild metric excludes drawable acquisition. The present
+/// column measures command-buffer GPU execution from hardware timestamps.
+/// On Windows the two intervals are CPU draw and present respectively.
+/// Neither backend measures the time until a pixel becomes visible.
 ///
-/// Every other duration in the bench is timed from the start of a draw, whose first act is to ask
-/// `CAMetalLayer` for a drawable — a call that **waits for the display** while the compositor still holds
-/// the buffers. Measured on an arm64 laptop, `warm` and `rebuild` both read 8.2 ms on an **empty** page,
-/// and that 8.2 ms is the wait. Gating any of them against a 120 Hz budget would fail the app for the
-/// panel's clock, and — the reason this exists — would not see the work a rebuild does at all: a 52 ms
-/// improvement to the rebuild moves `rebuild` by 52 ms but `present` by nothing.
-///
-/// `rebuild_work` is the rebuild's draw stage with the measured wait subtracted, so it is what the
-/// benchmark observed the app doing. `present` is the GPU's share, taken after the drawable is in hand.
 ///
 /// ## The consequence, stated plainly
 ///

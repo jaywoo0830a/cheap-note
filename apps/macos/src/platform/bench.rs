@@ -10,8 +10,8 @@
 //! ## Timing boundaries
 //!
 //! The shared columns are defined in `note_ui::bench` and documented in `doc/CLI.md`.
-//! On Metal, `warm` includes [`Surface::settle`], and `present` times that wait separately.
-//! The historical `frame` sum therefore counts the wait twice. Use `warm` for elapsed time.
+//! On Metal the warm interval ends at GPU completion. The GPU timestamp
+//! interval is reported separately and never added to elapsed time.
 //! `rebuild_work` excludes detail generation, drawable acquisition waits and GPU completion.
 
 use std::sync::Arc;
@@ -70,7 +70,7 @@ fn measure(options: &Options, format: Format) -> Result<i32, String> {
 
     let note = match format {
         Format::Table => Some(format!(
-            "{} warm frames per page · `present` is the GPU's whole frame on macOS",
+            "{} warm frames per page · `present` measures GPU execution within the frame",
             options.frames
         )),
         Format::Json => None,
@@ -137,11 +137,11 @@ fn measure_page(surface: &mut Surface, strokes: usize, frames: u32) -> Result<Pa
     for _ in 0..frames {
         let started = Instant::now();
         draw(surface, &canvas)?;
-        let gpu_started = Instant::now();
         surface.settle();
-        gpu += gpu_started.elapsed();
-
         let elapsed = started.elapsed();
+        gpu += surface
+            .gpu_duration()
+            .ok_or("Metal GPU timestamps unavailable")?;
         warm += elapsed;
         worst = worst.max(elapsed);
     }
@@ -212,6 +212,7 @@ fn measure_page(surface: &mut Surface, strokes: usize, frames: u32) -> Result<Pa
         rebuild_work,
         pan,
         present: gpu / frames,
+        frame: warm / frames,
     })
 }
 

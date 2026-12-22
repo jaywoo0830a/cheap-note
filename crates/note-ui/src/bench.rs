@@ -125,6 +125,8 @@ pub struct PageCost {
     pub rebuild_work: Duration,
     pub pan: Duration,
     pub present: Duration,
+    /// Mean elapsed frame time, including any overlapping GPU work only once.
+    pub frame: Duration,
 }
 
 /// Both backends report the same columns. Each backend owns its timing boundaries.
@@ -159,7 +161,7 @@ pub fn report(
                 Value::Millis(ms(cost.rebuild_work)),
                 Value::Millis(ms(cost.pan)),
                 Value::Millis(ms(cost.present)),
-                Value::Millis(ms(cost.warm + cost.present)),
+                Value::Millis(ms(cost.frame)),
             ],
         ));
     }
@@ -274,12 +276,19 @@ mod tests {
             rebuild_work: Duration::from_millis(4),
             pan: Duration::from_millis(7),
             present: Duration::from_millis(3),
+            frame: Duration::from_millis(11),
         };
         let measured = |cost| report(&options, "test", "test".into(), &[cost], None);
         let result = measured(cost);
         assert_eq!(result.verdict, Verdict::Ok);
         assert!(
             matches!(result.rows[0].get(&result.columns, "frame"), Some(Value::Millis(ms)) if (*ms - 11.0).abs() < 1e-9)
+        );
+        // Metal's GPU interval already falls inside the elapsed frame.
+        cost.frame = cost.warm;
+        let metal = measured(cost);
+        assert!(
+            matches!(metal.rows[0].get(&metal.columns, "frame"), Some(Value::Millis(ms)) if (*ms - 8.0).abs() < 1e-9)
         );
         cost.present = Duration::from_millis(6);
         assert_eq!(measured(cost).verdict, Verdict::Failed);

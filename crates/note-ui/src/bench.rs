@@ -15,15 +15,16 @@ const SHEET: (f32, f32) = (720.0, 1_000.0);
 /// Where the sheet sits on the desk.
 const MARGIN: f32 = 40.0;
 
-/// The pages to measure, in strokes: the counts `doc/WINDOWS.md` §5 quotes, plus 8 182 — the page the
-/// macOS figures were taken on.
-const DEFAULT_STROKES: [usize; 5] = [0, 29, 316, 1_000, 8_182];
+/// Empty baseline followed by powers of two from 2^0 through 2^13.
+const DEFAULT_STROKES: [usize; 15] = [
+    0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192,
+];
 
 /// How many warm frames each page is measured over.
 const DEFAULT_FRAMES: u32 = 30;
 
 /// Usage is identical on both platforms, including the two budgeted columns.
-pub const USAGE: &str = "usage: cheap-note --bench [--format table|json] [--strokes 0,29,316,1000,8182] [--frames 30] [--max-ms N]\n\n\
+pub const USAGE: &str = "usage: cheap-note --bench [--format table|json] [--strokes 0,1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192] [--frames 30] [--max-ms N]\n\n\
     Draws synthetic pages with the application's native renderer. Reports first, warm, worst, rebuild, pan, present and frame times.\n\
     --max-ms N fails the run (exit 1) if any row's `rebuild_work` or `present` exceeds N milliseconds. For 120 Hz use 8.33.\n";
 
@@ -314,7 +315,7 @@ mod tests {
 
     #[test]
     fn the_stroke_list_is_a_list() {
-        assert_eq!(parse_strokes("0, 29,316").unwrap(), vec![0, 29, 316]);
+        assert_eq!(parse_strokes("0, 2,16").unwrap(), vec![0, 2, 16]);
         assert_eq!(parse_strokes("1000").unwrap(), vec![1000]);
     }
 
@@ -324,7 +325,12 @@ mod tests {
     fn the_defaults_are_the_shared_page_set() {
         let options = Options::parse(&args(&[])).unwrap().unwrap();
 
-        assert_eq!(options.strokes, vec![0, 29, 316, 1_000, 8_182]);
+        assert_eq!(
+            options.strokes,
+            std::iter::once(0)
+                .chain((0..=13).map(|n| 1usize << n))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(options.frames, DEFAULT_FRAMES);
     }
 

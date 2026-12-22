@@ -121,11 +121,14 @@ For an example of checking specific allocations, see [macOS leak checks](MEASURE
 ### Run the shipped renderer benchmark
 
 ```sh
-cheap-note --bench --format json --strokes 0,29,316,1000,8182 --frames 60
+cheap-note --bench --format json --strokes 0,1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192 --frames 30
 cheap-note --bench --max-ms 8.33
 ```
 
-The default run measures five pages and 30 unchanged frames per page. Both backends use the
+A single run measures 15 pages, with 30 unchanged frames per page. The empty page is a baseline.
+The remaining pages double from 1 to 8192 strokes (2⁰ through 2¹³). The macOS installer runs
+the full sequence three times and prints [arithmetic means by stroke count](MEASUREMENTS.md#metal-benchmark).
+Both backends use the
 [same fixture](../crates/note-ui/src/bench.rs) with 24 points per stroke on a 1280×900 canvas.
 The offscreen run checks renderer regressions. To measure the time from a pen action to a
 visible update, use the [large-note protocol](LONG-NOTES.md).
@@ -153,7 +156,7 @@ not expose this command.
 
 ```sh
 cheap-note --power-report [--format table|json]
-    [--workload rung|frame|both] [--strokes 1000,8182]
+    [--workload rung|frame|both] [--strokes COUNTS]
     [--repeats 20] [--warmup 2] [--threads N] [--frames 30]
     [--energy-source auto|meter|platform|none] [--meter meter.csv] [--meter-offset 0]
     [--require-energy] [--max-ms N] [--max-joules-per-op N] [--min-ops-per-joule N]
@@ -181,12 +184,12 @@ rebuild, one `Arc` clone of the page's finished list is held the way a frame's d
 that is what makes the rebuild pay the `Arc::make_mut` copy it pays in the app, rather than measuring
 an unshared page as a lower bound.
 
-The default counts are `1 000` and `8 182` strokes, because below a thousand the rebuild is already
-under a millisecond and a joule reading of it is mostly the meter's own noise; pass `--strokes` for
-the bench's smaller pages.
+The power report has separate [defaults](../crates/note-ui/src/power_report.rs) for larger pages
+because small rebuilds can fall below the meter's resolution. Pass `--strokes 1024,2048,4096,8192`
+to compare the four largest renderer workloads.
 
 This is **the view's half only.** On Windows a rung also rebakes the canvas's realizations, which is
-the bench's `rebuild` column (134–140 ms for 8,182 strokes in `doc/WINDOWS.md` §6.4). That is a
+the bench's `rebuild` column (see [Windows rendering](WINDOWS.md)). That is a
 platform renderer's cost and belongs to `--bench`; the two reports are kept separate so the seam
 stays visible.
 
@@ -405,7 +408,7 @@ or an invalid required duration cannot pass a timing budget.
 - **`summary`** — the figures the verdict was made from, `tolerance` included, so the number can be
   argued with rather than only obeyed.
 
-The benchmark's object is the same shape:
+The benchmark uses the same shape. This example uses illustrative timings.
 
 ```json
 {
@@ -416,7 +419,7 @@ The benchmark's object is the same shape:
   "unmeasured": [],
   "columns": ["strokes", "first", "warm", "worst", "rebuild", "rebuild_work", "pan", "present", "frame"],
   "rows": [
-    { "label": "316 strokes", "strokes": 316, "first": 12.4, "warm": 4.1, "worst": 6.8, "rebuild": 11.2, "rebuild_work": 11.2, "pan": 3.9, "present": 2.2, "frame": 6.3 }
+    { "label": "512 strokes", "strokes": 512, "first": 12.4, "warm": 4.1, "worst": 6.8, "rebuild": 11.2, "rebuild_work": 11.2, "pan": 3.9, "present": 2.2, "frame": 6.3 }
   ],
   "summary": {},
   "verdict": "ok",

@@ -69,6 +69,9 @@ class InstallDesktop(unittest.TestCase):
         plan = self.invoke("--fast", "--dry-run", "--no-install")
         for text in ("cargo build", "--locked", "pen-macos", "--bench", "codesign", "ditto"):
             self.assertIn(text, plan)
+        counts = [0] + [2**n for n in range(14)]
+        self.assertIn("--strokes " + ",".join(map(str, counts)) + " --frames 30", plan)
+        self.assertIn("3 runs", plan)
         self.assertNotIn("Desktop", plan)
         for args in (("--binary", "."), ("--binary",), ("--binary", "--fast"), ("--bad",)):
             self.invoke(*args, success=False)
@@ -86,6 +89,43 @@ esac""")
         self.invoke("--app-only", "--no-install", EVENT=json.dumps(event))
         self.assertTrue((self.dist / APP).is_dir())
         self.assertFalse(self.desktop.exists())
+
+    def test_benchmark_averages_each_page_and_rejects_missing_rows(self):
+        self.stub("cargo", "exit 0")
+        target = self.root / "target"
+        binary = target / "release/cheap-note"
+        binary.parent.mkdir(parents=True)
+        # Use a real executable so the installer's Mach-O checks still run.
+        subprocess.run(["cc", "-x", "c", "-", "-o", binary], check=True, text=True,
+                       input=r"""
+#include <stdio.h>
+#include <stdlib.h>
+int main(void) {
+    for (int i = 1; i <= 3; i++) {
+        char path[32];
+        snprintf(path, sizeof path, "run%d.json", i);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        int c;
+        while ((c = fgetc(f)) != EOF) putchar(c);
+        fclose(f);
+        return remove(path);
+    }
+    return 1;
+}
+""")
+        for i, value in enumerate([1, 2, 9], 1):
+            fields = "first warm worst rebuild rebuild_work pan present frame".split()
+            rows = [dict.fromkeys(fields, value + n) | {"strokes": n}
+                    for n in [0] + [2**k for k in range(14)]]
+            (self.root / f"run{i}.json").write_text(json.dumps({"verdict": "ok", "rows": rows}))
+        args = ("--no-build", "--no-install")
+        output = self.invoke(*args, CARGO_TARGET_DIR=str(target))
+        self.assertRegex(output, r"(?m)^ +0 +(?:4\.00 +){8}250\.0$")
+        self.assertRegex(output, r"(?m)^ +1 +(?:5\.00 +){8}200\.0$")
+        (self.root / "run1.json").write_text(json.dumps({"verdict": "ok", "rows": rows[:-1]}))
+        error = self.invoke(*args, success=False, CARGO_TARGET_DIR=str(target))
+        self.assertIn("incomplete Metal benchmark", error)
 
     def test_prebuilt_and_existing_release_modes(self):
         self.install()

@@ -102,7 +102,41 @@ test_app() {
         fast) run cargo test --locked -p cheap-note-macos -p pen-macos ;;
         none) return 0 ;;
     esac
-    run "$binary" --bench --strokes 0,29,316,1000,8182 --frames 30
+    set -- "$binary" --bench --format json --strokes 0,1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192 --frames 30
+    printf '$ %s  # 3 runs, arithmetic means per stroke count\n' "$*"
+    if [ "$dry" = yes ]; then return 0; fi
+    python3 - "$@" <<'PY'
+import json
+import math
+import statistics
+import subprocess
+import sys
+
+command = sys.argv[1:]
+counts = list(map(int, command[command.index("--strokes") + 1].split(",")))
+fields = "first warm worst rebuild rebuild_work pan present frame".split()
+runs = []
+for number in range(1, 4):
+    print(f"Metal benchmark {number}/3", flush=True)
+    result = subprocess.run(command, stdout=subprocess.PIPE, text=True)
+    if result.returncode:
+        sys.exit(result.stdout or f"benchmark exited with {result.returncode}")
+    report = json.loads(result.stdout)
+    rows = report["rows"]
+    if report["verdict"] != "ok" or [row["strokes"] for row in rows] != counts:
+        sys.exit("incomplete Metal benchmark")
+    for row in rows:
+        if any(not math.isfinite(row[key]) or row[key] < 0 for key in fields):
+            sys.exit("invalid Metal timing")
+    runs.append(rows)
+
+print("Mean of 3 runs (ms), 30 warm frames per run. FPS = 1000 / mean frame (ms)")
+print(f"{'strokes':>8}", *(f"{key:>12}" for key in fields), "     FPS")
+for samples in zip(*runs):
+    means = [statistics.mean(row[key] for row in samples) for key in fields]
+    fps = f"{1000 / means[-1]:.1f}" if means[-1] else "n/a"
+    print(f"{samples[0]['strokes']:8}", *(f"{value:12.2f}" for value in means), f"{fps:>8}")
+PY
 }
 
 if [ "$dry" = yes ]; then
@@ -126,7 +160,9 @@ fi
 for tool in codesign ditto lipo otool plutil; do
     command -v "$tool" >/dev/null || die "missing tool: $tool"
 done
-if [ "$build" = yes ]; then command -v python3 >/dev/null || die "building requires python3"; fi
+if [ "$build" = yes ] || [ "$tests" != none ]; then
+    command -v python3 >/dev/null || die "building and benchmarking require python3"
+fi
 plutil -lint "$plist" >/dev/null
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
 printf '%s\n' "$version" | grep -Eq '^[0-9]+([.][0-9]+){0,2}$' || die "invalid app version"

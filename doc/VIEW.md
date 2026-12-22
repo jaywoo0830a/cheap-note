@@ -1048,7 +1048,9 @@ counts the rebuilds a zoom's change of detail forced (see `ink_layer/render.rs`)
 
 ### What a frame actually costs, and what it does not
 
-Measured on a 25-page, 8,182-stroke note at 2560×1600 on a 144 Hz display, with `CHEAP_NOTE_TRACE=1`: **143
+These historical traces used a 25-page note. For current synthetic workloads see the [Metal benchmark](MEASUREMENTS.md#metal-benchmark).
+
+At 2560×1600 on a 144 Hz display with `CHEAP_NOTE_TRACE=1`, the trace recorded **143
 to 146 draws a second under continuous load**, with the ink at 350,000–400,000 vertices and one rebuild a
 second. That is the number to hold onto, because two things about it were not obvious and each cost a
 detour.
@@ -1079,7 +1081,7 @@ them had to be.
 A pinch on a long page stepped rather than glided, and the step was not in the zoom — that is a continuous
 `f32` and `pen_zoom_factor` is a smooth exponential. It was in the **detail**: a stroke's outline is cut for
 the rung the zoom falls in (`detail_zoom`, a factor of 1.5), and crossing a rung re-derived every stroke on
-the page. Measured on the page of 8,182 strokes, one rung was **23.7 ms** — three and a half frames at
+the page. On the profiled page, one rung took **23.7 ms** — three and a half frames at
 144 Hz — and it was done inside `render`, so the frame that crossed the rung paid for all of it. A nib
 travelling 117 pixels crosses a rung, so the hitch came round every 117 pixels of a pinch.
 
@@ -1102,7 +1104,7 @@ core on work that is one stroke wide. Every stroke's outline is derived from tha
 strokes are independent and the loop over them was the one place in the view where the machine's other cores
 were doing nothing. `build_detail` now runs the rebuild over a `rayon` pool:
 
-| 8,182 strokes, one rung | time |
+| One zoom rung on the profiled page | time |
 | --- | --- |
 | a `for` loop, one core | 23.6 ms |
 | the pool, twelve-core M6 | **5.0 ms** |
@@ -1123,7 +1125,7 @@ so.
 A pan does not get the same treatment, and the reason is arithmetic rather than taste. The two gestures look
 alike and cost nothing alike:
 
-| | 8,182 strokes |
+| Operation | Time on the profiled page |
 |---|---|
 | a zoom rung, re-deriving every outline | **24.3 ms** |
 | a pan's cull, asking every stroke if it is on screen | **6.3 µs** |

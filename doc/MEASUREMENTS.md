@@ -1,10 +1,35 @@
-# Past macOS measurements
+# macOS measurements
 
 [Documentation](README.md) · [Current measurement commands](CLI.md)
 
-These observations explain why memory mapping, the page limit and the frame budget were
-introduced. The original runs used different workloads and builds. Treat the numbers as
-historical examples. For a regression check, measure both builds on the same machine.
+## Metal benchmark
+
+MacBook Neo, release build, 1280×900 offscreen. Each row is the arithmetic mean of three
+runs of `cheap-note --bench` with 30 warm frames per page. These runs used the explicit
+[stroke list](CLI.md#cheap-note---bench) now supplied by default. The source timing values
+were rounded to 0.01 ms by the table output. The installer now reads full precision JSON.
+
+All durations are in milliseconds. `worst` averages three per-run maxima. GPU execution
+(`present`) is included in `frame`. Equivalent FPS is 1000 divided by the mean frame time.
+Onscreen delivery and pen latency require a separate trace.
+
+| strokes | first | warm | worst | rebuild | rebuild_work | pan | present | frame | FPS |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 6.56 | 8.20 | 15.04 | 9.78 | 0.14 | 7.46 | 2.26 | 8.20 | 122.0 |
+| 1 | 9.77 | 8.32 | 13.91 | 7.56 | 0.14 | 12.03 | 2.00 | 8.32 | 120.2 |
+| 2 | 4.62 | 8.33 | 15.15 | 12.10 | 0.18 | 4.39 | 2.32 | 8.33 | 120.0 |
+| 4 | 9.52 | 8.38 | 13.18 | 5.95 | 0.18 | 9.64 | 1.89 | 8.38 | 119.4 |
+| 8 | 7.47 | 8.33 | 14.59 | 11.34 | 0.17 | 5.27 | 1.86 | 8.33 | 120.1 |
+| 16 | 11.15 | 8.32 | 14.34 | 5.85 | 0.15 | 12.29 | 1.84 | 8.32 | 120.2 |
+| 32 | 3.94 | 8.40 | 15.26 | 10.36 | 0.18 | 6.18 | 2.26 | 8.40 | 119.1 |
+| 64 | 9.30 | 8.31 | 14.20 | 7.52 | 0.23 | 9.15 | 1.94 | 8.31 | 120.3 |
+| 128 | 6.39 | 8.57 | 15.11 | 7.13 | 0.27 | 7.97 | 2.49 | 8.57 | 116.7 |
+| 256 | 6.46 | 8.51 | 15.05 | 10.45 | 0.19 | 6.87 | 2.88 | 8.51 | 117.5 |
+| 512 | 9.98 | 8.88 | 15.28 | 14.99 | 0.19 | 8.91 | 4.82 | 8.88 | 112.6 |
+| 1024 | 18.66 | 9.09 | 16.03 | 25.29 | 0.14 | 14.19 | 5.26 | 9.09 | 110.0 |
+| 2048 | 34.83 | 10.39 | 26.00 | 32.75 | 0.09 | 10.38 | 8.10 | 10.39 | 96.2 |
+| 4096 | 38.45 | 12.00 | 28.67 | 38.84 | 0.08 | 9.20 | 10.94 | 12.00 | 83.4 |
+| 8192 | 59.29 | 21.78 | 42.74 | 76.10 | 0.11 | 20.85 | 20.19 | 21.78 | 45.9 |
 
 ## Memory after closing a document
 
@@ -81,24 +106,7 @@ symbols on purpose, and a stripped binary's leak report names addresses only.
 ## Choosing a frame budget
 
 `cheap-note --bench --max-ms 8.33` gates `rebuild_work` and `present`, and exits `1` when a row exceeds
-either. An earlier macOS run produced these results. `8.33` → `FAILED — over the 8.33 ms budget: 8182 strokes rebuild_work 18.44` /
-`1`; `25` → `ok` / `0`; `--max-ms abc` → exit `2` with the usage.
-
-**Two corrections were needed to get here, and both are worth keeping written down.**
-
-*First*, every other duration in the bench (`warm`, `rebuild`, `frame`) is timed from the start of a draw,
-whose first act is to ask `CAMetalLayer` for a drawable — a call that waits for the display. `warm` and
-`rebuild` both read ~8.2 ms on an **empty** page, so a 120 Hz budget on them fails the app for the panel's
-clock. That is why `rebuild_work` exists: it is the rebuild's draw stage with the measured wait subtracted
-(0.09 ms at 0 strokes, 22.28 ms at 8 182, where `rebuild` is 8.42 and 30.78).
-
-*Second*, an earlier version gated `present` alone — a figure with no wait in it, but one that a renderer
-optimisation barely moves. The chunking work took 8 182 strokes of rebuild from 70.7 ms to 18.2 ms and moved
-`present` by **+1.6 ms**, so that gate passed identically before and after the improvement it was meant to
-protect. `rebuild_work` is the column that moves: 62.5 ms of work before, 10.0 ms after.
-
-**What this gate is not:** latency. A frame that meets it can still miss a tick, because reaching the glass
-within 8.33 ms also depends on the display's rate and the compositor. `frame` stays ungated for that reason.
-
-**Result on the measured build.** at 8 182 strokes the rebuild's own work is 18.4–22.3 ms against an 8.33 ms
-budget, so the 120 Hz gate fails on the largest page by roughly 10 ms. See the [current renderer benchmark](CLI.md#cheap-note---bench) for the timing boundaries on each platform.
+either. The gate applies to individual runs. The installer averages are descriptive.
+The renderer excludes drawable acquisition from `rebuild_work` so display waits do not
+dominate this measurement. A passing run can still miss a display deadline.
+See the [timing definitions](CLI.md#cheap-note---bench) for each backend.

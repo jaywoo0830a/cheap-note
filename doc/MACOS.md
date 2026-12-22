@@ -52,6 +52,13 @@ scripts/macos/install-desktop.sh --dry-run         # preview the plan without wr
 scripts/macos/install-desktop.sh --binary target/aarch64-apple-darwin/release/cheap-note
 ```
 
+**Metal benchmark.** The installer runs three passes, each with 30 warm frames per page.
+Each pass starts at zero strokes, then doubles from 1 to 8192. Python 3 reads the JSON reports
+and prints the arithmetic mean of each timing for each page, including the mean of the three
+per-run maxima in `worst`. The FPS estimate uses 1000 divided by mean `frame` in milliseconds.
+See the [MacBook Neo results](MEASUREMENTS.md#metal-benchmark). The `--fast` option shortens
+the test suite and keeps all three passes.
+
 **Choosing a binary.** Builds use `--locked` and Python 3 to read the executable path from
 Cargo's JSON output. With `--no-build`, the default is `target/release/cheap-note`. The script
 honors `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET`. Use `--binary` for any other path, relative to
@@ -328,7 +335,7 @@ inlined binary points at code that is not the code that ships. It is never bundl
 
 ```sh
 cargo build --profile release-sym -p cheap-note-macos
-samply record --save-only -o /tmp/warm.json.gz -- ./target/release-sym/cheap-note --bench --format json --strokes 316 --frames 400
+samply record --save-only -o /tmp/warm.json.gz -- ./target/release-sym/cheap-note --bench --format json --strokes 512 --frames 400
 ```
 
 Check that the profiled binary reproduces the release `warm` before believing a profile: the same

@@ -30,7 +30,6 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -450,16 +449,11 @@ impl ListDelegate for MarksDelegate {
         _window: &mut Window,
         _cx: &mut Context<ListState<Self>>,
     ) -> impl IntoElement {
-        Empty::new()
-            .header(
-                EmptyHeader::new()
-                    .title(EmptyTitle::new().child("No page is marked"))
-                    .description(EmptyDescription::new().child(format!(
-                        "Mark the page you are on \u{2014} {}, or the bookmark button on the bar \u{2014} and it waits here, a place to come back to.",
-                        keys::label(keys::chord::MARK)
-                    ))),
-            )
-            .into_any_element()
+        let description = format!(
+            "Mark the page you are on \u{2014} {}, or the bookmark button on the bar \u{2014} and it waits here, a place to come back to.",
+            keys::label(keys::chord::MARK)
+        );
+        crate::list_screen::empty_list("No page is marked", description)
     }
 }
 

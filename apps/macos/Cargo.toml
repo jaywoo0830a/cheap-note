@@ -2,7 +2,7 @@
 name = "cheap-note-macos"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.100"
 description = "cheap-note on macOS: the platform half of the view, and nothing else."
 license = "MIT OR Apache-2.0"
 publish = false
@@ -25,7 +25,7 @@ path = "src/bin/adapter.rs"
 [dependencies]
 note-ui = { path = "../../crates/note-ui" }
 note-format = { path = "../../crates/note-format" }
-gpui-kit = "=0.9.1"
+gpui-kit.workspace = true
 
 # The adapter's request and its report are JSON on a pipe: one small, pinned parser and printer, the same
 # version `note-ui` reaches for its own state files.

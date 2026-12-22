@@ -40,10 +40,7 @@ use crate::platform::system_cursor::SystemCursor;
 use crate::platform::vitals::ProcessStats;
 
 /// What this platform hands the view.
-pub static INSTALLER: Installer = Installer {
-    before_window: ink_layer::leave_the_surface_unpainted,
-    install,
-};
+pub static INSTALLER: Installer = install;
 
 /// Installs the services on a window that has just been made.
 fn install(window: &mut Window) -> Platform {

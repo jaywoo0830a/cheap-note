@@ -18,11 +18,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Disableable as _, Selectable as _};
+use gpui_kit::base::{Disableable as _, Selectable as _, ToolbarGroup};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::tooltip::Tooltip;
@@ -1407,10 +1408,8 @@ pub struct NoteApp {
     /// is the palette's case over again (see [`Self::ghost_suppressed`]): the ghost goes and the system
     /// pointer is the cursor, or a list of options is a list with no cursor on it.
     ///
-    /// The chooser's own state cannot answer this — `SelectState` keeps its `open` flag private — so it is
-    /// tracked here from every way a list is opened or closed: the click on the box, a press anywhere else,
-    /// a confirmed choice, and Escape. See [`Self::chooser_toggled`] and [`Self::chooser`].
-    chooser_open: bool,
+    /// Track the owner so dismissing one menu cannot clear another menu's cursor.
+    open_chooser: Option<EntityId>,
     /// The field the zoom is typed into, between the two steps.
     ///
     /// A field rather than a third pair of buttons, because the zoom a person wants is usually a *number* they already
@@ -1670,7 +1669,7 @@ impl NoteApp {
             frame_select,
             memory_select,
             scale_select,
-            chooser_open: false,
+            open_chooser: None,
             home: Home::open(window, cx),
         };
 
@@ -1683,119 +1682,53 @@ impl NoteApp {
             }
         }
 
-        // What a chooser reports is the label that was showing, so a label is what has to become a
-        // setting again. A `Confirm` with no choice behind it — the box has been cleaned — is not
-        // one, and is ignored: a sheet always has a size, something printed on it, and a pen.
-        cx.subscribe(
+        Self::bind_chooser(
             &app.sheet_select,
-            |app, _, event: &SelectEvent<Vec<String>>, cx| {
-                // A confirmed choice closes the list, and that is the cursor's answer too: no press
-                // outside the box arrives to say so (see [`NoteApp::chooser_toggled`]).
-                app.chooser_toggled(false, cx);
-
-                if let SelectEvent::Confirm(Some(label)) = event {
-                    if let Some(size) = CanvasSize::from_label(label) {
-                        app.set_canvas_size(size, cx);
-                    }
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe(
+            |_, label| CanvasSize::from_label(label),
+            Self::set_canvas_size,
+            cx,
+        );
+        Self::bind_chooser(
             &app.rule_select,
-            |app, _, event: &SelectEvent<Vec<String>>, cx| {
-                app.chooser_toggled(false, cx);
-
-                if let SelectEvent::Confirm(Some(label)) = event {
-                    if let Some(style) = CanvasStyle::from_label(label) {
-                        app.set_canvas_style(style, cx);
-                    }
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe(
+            |_, label| CanvasStyle::from_label(label),
+            Self::set_canvas_style,
+            cx,
+        );
+        Self::bind_chooser(
             &app.pen_select,
-            |app, _, event: &SelectEvent<Vec<String>>, cx| {
-                app.chooser_toggled(false, cx);
-
-                if let SelectEvent::Confirm(Some(label)) = event {
-                    if let Some(weight) =
-                        PenWeight::from_label(label, app.settings.no_pressure_width)
-                    {
-                        app.set_pen_weight(weight, cx);
-                    }
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe(
+            |app, label| PenWeight::from_label(label, app.settings.no_pressure_width),
+            Self::set_pen_weight,
+            cx,
+        );
+        Self::bind_chooser(
             &app.highlighter_select,
-            |app, _, event: &SelectEvent<Vec<String>>, cx| {
-                app.chooser_toggled(false, cx);
-
-                if let SelectEvent::Confirm(Some(label)) = event {
-                    if let Some(weight) = HighlighterWeight::from_label(label) {
-                        app.set_highlighter_weight(weight, cx);
-                    }
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe(
+            |_, label| HighlighterWeight::from_label(label),
+            Self::set_highlighter_weight,
+            cx,
+        );
+        Self::bind_chooser(
             &app.frame_select,
-            |app, _, event: &SelectEvent<Vec<String>>, cx| {
-                app.chooser_toggled(false, cx);
-
-                if let SelectEvent::Confirm(Some(label)) = event {
-                    if let Some(cap) = FrameCap::from_label(label) {
-                        app.set_frame_cap(cap, cx);
-                    }
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe(
+            |_, label| FrameCap::from_label(label),
+            Self::set_frame_cap,
+            cx,
+        );
+        Self::bind_chooser(
             &app.memory_select,
-            |app, _, event: &SelectEvent<Vec<String>>, cx| {
-                app.chooser_toggled(false, cx);
-
-                // A label with no mode behind it — the box has been cleaned — is not a choice, and is
-                // ignored: a note always has a memory mode, as it always has a paper size.
-                if let SelectEvent::Confirm(Some(label)) = event {
-                    if let Some(mode) = MemoryMode::from_label(label) {
-                        app.set_memory_mode(mode, cx);
-                    }
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe(
+            |_, label| MemoryMode::from_label(label),
+            Self::set_memory_mode,
+            cx,
+        );
+        Self::bind_chooser(
             &app.scale_select,
-            |app, _, event: &SelectEvent<Vec<String>>, cx| {
-                app.chooser_toggled(false, cx);
-
-                // A label is a percentage this build wrote; a label it cannot read is ignored, the
-                // same way a paper size with no name behind it is. The preference holds the index
-                // (see [`Prefs`]), so the list order is the only thing that has to stay stable.
-                if let SelectEvent::Confirm(Some(label)) = event {
-                    if let Some(scale) = ScaleStep::ALL
-                        .iter()
-                        .copied()
-                        .find(|step| scale_label(*step) == *label)
-                    {
-                        app.set_interface_scale(scale, cx);
-                    }
-                }
+            |_, label| {
+                ScaleStep::ALL
+                    .iter()
+                    .copied()
+                    .find(|step| scale_label(*step) == label)
             },
-        )
-        .detach();
+            Self::set_interface_scale,
+            cx,
+        );
 
         // The keyboard's way to the same two commands: *global* handlers, because this window has no
         // focusable node for a binding to reach — a binding would work only on the days something had it.
@@ -3453,12 +3386,12 @@ impl NoteApp {
     /// with the system pointer, so the ghost goes while it is up and the system cursor is what the hand
     /// sees over the ring. A chooser's list is the same case with a different shape — the popup is drawn
     /// *below* its box, over the page, so the one place the reader has to aim at is a place the bar's own
-    /// line calls page (see [`Self::chooser_open`]).
+    /// line calls page (see [`Self::open_chooser`]).
     ///
     /// The screens come from [`Self::screen_in_front`] rather than being listed again here: this was the
     /// one place that kept its own list, and it was the one that was missing two entries.
     fn ghost_suppressed(&self) -> bool {
-        self.screen_in_front() || self.chooser_open
+        self.screen_in_front() || self.open_chooser.is_some()
     }
 
     /// Whether the pen has a cursor of its own where it is, so the system pointer should be out of the way.
@@ -3756,18 +3689,46 @@ impl NoteApp {
         cx.notify();
     }
 
-    /// Records that a chooser's list was opened or closed, and lets the cursor follow.
-    ///
-    /// The off answer is sent whether or not it was asked for: a press outside the box dismisses a list that
-    /// was never open (the press was on the page), and saying so is cheaper than asking the chooser. What
-    /// does *not* happen is a frame — a press that changed nothing about the list changes nothing on screen,
-    /// and a cursor rule that has already been followed is not worth one.
-    fn chooser_toggled(&mut self, open: bool, cx: &mut Context<Self>) {
-        if self.chooser_open == open {
+    /// GPUI Kit 1.1 routes focus to the list while a Select is open. Observe that
+    /// transition for both keyboard and mouse opens. DismissEvent covers Escape,
+    /// blur and confirmation, even when the component consumes the click.
+    fn bind_chooser<T: 'static>(
+        state: &Entity<SelectState<Vec<String>>>,
+        parse: fn(&Self, &str) -> Option<T>,
+        apply: fn(&mut Self, T, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
+        let trigger = state.read(cx).focus_handle(cx);
+        cx.observe(state, move |app, state, cx| {
+            if state.read(cx).focus_handle(cx) != trigger {
+                app.set_open_chooser(Some(state.entity_id()), cx);
+            }
+        })
+        .detach();
+        cx.subscribe(state, |app, state, _: &DismissEvent, cx| {
+            if app.open_chooser == Some(state.entity_id()) {
+                app.set_open_chooser(None, cx);
+            }
+        })
+        .detach();
+        cx.subscribe(
+            state,
+            move |app, _, event: &SelectEvent<Vec<String>>, cx| {
+                if let SelectEvent::Confirm(Some(label)) = event {
+                    if let Some(value) = parse(app, label) {
+                        apply(app, value, cx);
+                    }
+                }
+            },
+        )
+        .detach();
+    }
+
+    fn set_open_chooser(&mut self, owner: Option<EntityId>, cx: &mut Context<Self>) {
+        if self.open_chooser == owner {
             return;
         }
-
-        self.chooser_open = open;
+        self.open_chooser = owner;
 
         // The list is a screen over the page for as long as it is up, so the ghost and the pointer swap over
         // exactly as they do for the palette (see [`Self::ghost_suppressed`]) — and the canvas has to be told,
@@ -5128,10 +5089,9 @@ impl NoteApp {
                         self.answer(false, cx);
                     } else if self.naming.is_some() {
                         self.stop_note_name(window, cx);
-                    } else if self.chooser_open {
-                        // A chooser's list is dismissed by Escape too, and the app has to hear it: the flag is
-                        // what keeps the pointer the system's while the list is up (see [`Self::ghost_suppressed`]).
-                        self.chooser_toggled(false, cx);
+                    } else if self.open_chooser.is_some() {
+                        // Select owns Escape and reports dismissal itself.
+                        return;
                     } else if self.ink.has_selection() {
                         // A selection is let go of *before* the note is left: a reader who has just lassoed
                         // something meant to put it down, not to go home — the same precedence the name being
@@ -6133,16 +6093,16 @@ impl NoteApp {
         let switches = vec![
             // The one switch with a chord, so the one that names it on hover: `⌘\` or `Ctrl+\`, the panel
             // toggle both platforms already know (see [`keys::chord::BAR`]).
-            chorded_switch(
+            visibility_switch(
                 "show-bar",
                 "Bar",
-                keys::tooltip::BAR.as_str(),
                 self.settings.show_toolbar,
                 cx,
                 |app: &mut NoteApp, on: bool, cx: &mut Context<NoteApp>| {
                     app.set_toolbar_shown(on, cx)
                 },
-            ),
+            )
+            .tooltip(keys::tooltip::BAR.as_str()),
             visibility_switch(
                 "show-status",
                 "Status",
@@ -6154,20 +6114,33 @@ impl NoteApp {
             ),
         ];
 
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(window_px(self.metrics.space_1)))
+        let gap = px(window_px(self.metrics.space_1));
+        gpui_kit::base::h_flex()
+            .gap(gap)
             .w_full()
             .text_color(muted)
             .child(self.title_chip(cx))
             .child(toolbar_divider(hairline))
-            .children(tools)
+            .child(
+                ToolbarGroup::new("drawing-tools")
+                    .label("Drawing tools")
+                    .gap(gap)
+                    .children(tools),
+            )
             .child(div().flex_1())
-            .children(actions)
+            .child(
+                ToolbarGroup::new("note-actions")
+                    .label("Note actions")
+                    .gap(gap)
+                    .children(actions),
+            )
             .child(toolbar_divider(hairline))
-            .children(switches)
+            .child(
+                ToolbarGroup::new("view-options")
+                    .label("View options")
+                    .gap(gap)
+                    .children(switches),
+            )
     }
 
     /// The note's name, at the left of the bar, where a notebook shows its title.
@@ -6554,10 +6527,10 @@ impl NoteApp {
             .child(self.page_controls(cx))
             .child(toolbar_divider(hairline))
             .child(control_label("Sheet", muted, self.type_ramp.micro))
-            .child(self.chooser("chooser-sheet", &self.sheet_select, cx))
+            .child(self.chooser("chooser-sheet", "Sheet size", &self.sheet_select))
             .child(toolbar_divider(hairline))
             .child(control_label("Style", muted, self.type_ramp.micro))
-            .child(self.chooser("chooser-rule", &self.rule_select, cx))
+            .child(self.chooser("chooser-rule", "Sheet style", &self.rule_select))
             .child(toolbar_divider(hairline))
             .child(control_label("Paper", muted, self.type_ramp.micro))
             .children(paper)
@@ -6572,15 +6545,19 @@ impl NoteApp {
                     toolbar_divider(hairline).into_any_element(),
                     control_label(WeightControl::Pen.label(), muted, self.type_ramp.micro)
                         .into_any_element(),
-                    self.chooser("chooser-pen", &self.pen_select, cx)
+                    self.chooser("chooser-pen", "Pen weight", &self.pen_select)
                         .into_any_element(),
                 ],
                 Some(WeightControl::Marker) => vec![
                     toolbar_divider(hairline).into_any_element(),
                     control_label(WeightControl::Marker.label(), muted, self.type_ramp.micro)
                         .into_any_element(),
-                    self.chooser("chooser-highlighter", &self.highlighter_select, cx)
-                        .into_any_element(),
+                    self.chooser(
+                        "chooser-highlighter",
+                        "Highlighter width",
+                        &self.highlighter_select,
+                    )
+                    .into_any_element(),
                 ],
                 None => Vec::new(),
             })
@@ -6588,7 +6565,7 @@ impl NoteApp {
             // The canvas's own ceiling, beside the render option it is a sibling of: what it paces is the
             // canvas's work, not the display's. See [`FrameCap`].
             .child(control_label("Frames", muted, self.type_ramp.micro))
-            .child(self.chooser("chooser-frames", &self.frame_select, cx))
+            .child(self.chooser("chooser-frames", "Frame limit", &self.frame_select))
             // The display's clock, beside the canvas's own ceiling, where the surface can honour it:
             // the two are the whole of what paces a frame (see [`Settings::vsync`]).
             .children(vsync)
@@ -6621,12 +6598,12 @@ impl NoteApp {
             // sheet is worth, `Lean` a quarter of it (see [`MemoryMode`]).
             .child(toolbar_divider(hairline))
             .child(control_label("Memory", muted, self.type_ramp.micro))
-            .child(self.chooser("chooser-memory", &self.memory_select, cx))
+            .child(self.chooser("chooser-memory", "Memory mode", &self.memory_select))
             // How large the interface is drawn. A machine preference rather than the note's (see
             // [`Prefs`]), offered here because this row is where every other kind of size is chosen.
             .child(toolbar_divider(hairline))
             .child(control_label("Scale", muted, self.type_ramp.micro))
-            .child(self.chooser("chooser-scale", &self.scale_select, cx))
+            .child(self.chooser("chooser-scale", "Interface scale", &self.scale_select))
             // The pen's own half of that row: a light hand writes pale as well as thin. Beside the weights it
             // belongs to, and after the page's options so that the pen's controls stay together at the end.
             .child(visibility_switch(
@@ -6640,37 +6617,19 @@ impl NoteApp {
             ))
     }
 
-    /// One of the row's choosers, at the width the bar gives it.
-    ///
-    /// The wrapper is what lets the app know the list is up: the chooser keeps that to itself, and the two
-    /// presses that decide it are both seen here — the click on the box, which is the chooser's own toggle,
-    /// and a press anywhere else, which is what dismisses the list (see [`Self::chooser_toggled`]). Neither
-    /// listener consumes the event: the box still opens and closes the list it is the box for.
-    ///
-    /// `id` is the wrapper's own, because a press listener is a thing an identified element has: it is what
-    /// makes the click and the dismiss answerable at all.
+    /// Keep the trigger width fixed while the popup sizes itself to its items.
     fn chooser(
         &self,
         id: &'static str,
+        label: &'static str,
         state: &Entity<SelectState<Vec<String>>>,
-        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
-            .id(id)
             .w(px(112.0 * self.metrics.scale.factor()))
-            .child(Select::new(state).small())
-            // The box opens the list; it does not close it. `Select` attaches its own toggle *only* while the
-            // list is shut (`allow_open`), so a second press on the box is not a press that closes it — and a
-            // wrapper that flipped on every click would go out of step with the list the moment one landed.
-            // Closing is the list's own business, and both ways it happens are read below.
-            .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.chooser_toggled(true, cx)))
-            // A press outside the box is what dismisses the list (`Select` closes on exactly this), so it is
-            // also the answer for the cursor. Nothing is stopped here: the press belongs to whatever it landed
-            // on, ink included.
-            .on_mouse_down_out(cx.listener(|app, _, _, cx| app.chooser_toggled(false, cx)))
+            .child(Select::new(state).id(id).accessibility_label(label).small())
     }
 
-    /// Keeps the four choosers showing what the note is actually written with.
+    /// Keeps the choosers showing what the note is actually written with.
     fn sync_choosers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (canvas_size, canvas_style, pen_weight) = (
             self.settings.canvas_size,
@@ -6821,9 +6780,7 @@ impl NoteApp {
     /// page number stays between the arrows, so a page added (which changes the total) cannot move the
     /// number under the hand, which is the same rule that keeps the zoom pill's field a fixed width.
     fn page_pill(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (surface, hairline, foreground) =
-            (theme.title_bar, theme.title_bar_border, theme.foreground);
+        let foreground = cx.theme().foreground;
 
         // One page is still one page: a document with a single page, or no document at all, reads
         // as "1 / 1" rather than as a count of nothing.
@@ -6833,18 +6790,7 @@ impl NoteApp {
         // centred child of a full-width row, so without this its box would be the window's width and
         // the strip the pen refuses would be the whole row (see [`Self::pill_box`]).
         div().flex_none().child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(window_px(self.metrics.space_1)))
-                .px(px(window_px(self.metrics.space_1)))
-                .py(px(window_px(self.metrics.space_1)))
-                .rounded(px(window_px(self.metrics.radius_large)))
-                .bg(surface)
-                .border_1()
-                .border_color(hairline)
-                .shadow_sm()
+            self.pill_controls("page-navigation", "Page navigation", cx)
                 // The page's *previous* sheet, on the side it goes: left of the back arrow.
                 .child(icon_button(
                     "page-before",
@@ -6863,12 +6809,11 @@ impl NoteApp {
                     |app, cx| app.previous_page(cx),
                 ))
                 .child(
-                    div()
+                    Label::new(format!("{} / {total}", self.page_index + 1))
                         .text_size(px(self.type_ramp.base))
                         .text_color(foreground)
                         .whitespace_nowrap()
-                        .px_1()
-                        .child(format!("{} / {total}", self.page_index + 1)),
+                        .px_1(),
                 )
                 .child(icon_button(
                     "page-next",
@@ -6893,12 +6838,7 @@ impl NoteApp {
 
     /// The way the sheet is looked at: two steps, the number they are at, and the two fits.
     fn zoom_pill(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (surface, hairline, radius) = (
-            theme.title_bar,
-            theme.title_bar_border,
-            px(window_px(self.metrics.radius_large)),
-        );
+        let hairline = cx.theme().title_bar_border;
 
         // Collected before they are chained, for the reason the page commands give.
         let mut controls: Vec<AnyElement> = Vec::new();
@@ -6972,19 +6912,22 @@ impl NoteApp {
             .into_any_element(),
         );
 
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(window_px(self.metrics.space_1)))
-            .px(px(window_px(self.metrics.space_1)))
-            .py(px(window_px(self.metrics.space_1)))
-            .rounded(radius)
-            .bg(surface)
-            .border_1()
-            .border_color(hairline)
-            .shadow_sm()
+        self.pill_controls("zoom-controls", "Zoom", cx)
             .children(controls)
+    }
+
+    /// Same spacing for both floating groups. The outer probe measures their pen exclusion area.
+    fn pill_controls(&self, id: &'static str, label: &'static str, cx: &App) -> ToolbarGroup {
+        let spacing = px(window_px(self.metrics.space_1));
+        ToolbarGroup::new(id)
+            .label(label)
+            .gap(spacing)
+            .p(spacing)
+            .rounded(px(window_px(self.metrics.radius_large)))
+            .bg(cx.theme().title_bar)
+            .border_1()
+            .border_color(cx.theme().title_bar_border)
+            .shadow_sm()
     }
 
     /// The page's own commands on the bar: delete this page, and turn or mark it.
@@ -7089,10 +7032,8 @@ impl NoteApp {
             .into_any_element(),
         ];
 
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
+        ToolbarGroup::new("page-actions")
+            .label("Page actions")
             .gap(px(2.0 * self.metrics.scale.factor()))
             .children(controls)
     }
@@ -7539,16 +7480,16 @@ fn icon_button(
 
 /// A hairline between two groups of controls.
 fn toolbar_divider(color: Hsla) -> impl IntoElement {
-    div().w(px(1.0)).h_5().bg(color).mx_1()
+    Separator::vertical().color(color).h_5().mx_1()
 }
 
 /// A small muted caption in front of a group of controls.
 fn control_label(text: &'static str, color: Hsla, size: f32) -> impl IntoElement {
-    div()
+    Label::new(text)
+        .id(text)
         .text_size(px(size))
         .text_color(color)
         .mr_1()
-        .child(text)
 }
 
 /// A switch for one of the bar's two visibility options.
@@ -7563,27 +7504,6 @@ fn visibility_switch(
         .checked(on)
         .label(label)
         .small()
-        .on_change(cx.listener(move |app, checked: &bool, _, cx| handler(app, *checked, cx)))
-}
-
-/// A visibility switch that also names its chord, for the one of them a key can reach.
-///
-/// The bar is the only switch here with a chord, so it is the only one that needs a tooltip: the others are
-/// pointers-only, and a tooltip that says nothing but their own label would be noise on hover. The text comes
-/// from [`keys::tooltip`], so the words and the key are written in the platform's own spelling.
-fn chorded_switch(
-    id: &'static str,
-    label: &'static str,
-    tooltip: &'static str,
-    on: bool,
-    cx: &mut Context<NoteApp>,
-    handler: impl Fn(&mut NoteApp, bool, &mut Context<NoteApp>) + 'static,
-) -> Switch {
-    Switch::new(id)
-        .checked(on)
-        .label(label)
-        .small()
-        .tooltip(tooltip)
         .on_change(cx.listener(move |app, checked: &bool, _, cx| handler(app, *checked, cx)))
 }
 

@@ -73,11 +73,6 @@
 //! the canvas alone is about a millisecond, and it is handed over as soon as it is drawn: the
 //! compositor shows the newest canvas it is given and drops the rest (see [`device`]).
 
-use gpui_kit::base::{Root, RootPlugin};
-use gpui_kit::{
-    div, rgba, App, Context, Div, IntoElement, Refineable as _, Render, Stateful, StyleRefinement,
-    Styled as _, Window,
-};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
 
@@ -90,49 +85,6 @@ pub(crate) mod render;
 use note_ui::ink_layer::Canvas;
 
 use device::Device;
-
-/// Leaves the window's own surface unpainted, so that what GPUI leaves alone is the canvas.
-///
-/// ## What is in the way, and why this is the way through it
-///
-/// GPUI Kit paints the root surface with the theme's background: `gpui-component`'s window state is
-/// a [`RootPlugin`], and its `style` hook refines the surface with `.bg(theme.background)` — which
-/// is the desk, one opaque rectangle over everything the app's own elements do not cover. Elements
-/// *inside* the surface cannot undo it, because it is painted behind them.
-///
-/// A `RootPlugin` registered **after** that one is applied after it — plugins style the surface in
-/// registration order — so the last refinement of the background is the one that stands. This
-/// registers a plugin that draws nothing and refines nothing but that one field.
-///
-/// Registered before the window is made: a window's plugins are read when it is created.
-pub fn leave_the_surface_unpainted(cx: &mut App) {
-    Root::register_plugin(cx, bare);
-}
-
-/// The plugin's own entity, which exists for its `style` hook and draws nothing.
-struct Bare;
-
-fn bare(_: &mut Window, _: &mut Context<Bare>) -> Bare {
-    Bare
-}
-
-impl Render for Bare {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
-
-impl RootPlugin for Bare {
-    /// No background: the desk is the canvas layer's to paint (see the module docs).
-    ///
-    /// Only the background. The surface's font and text colour are GPUI Kit's to set, and a plugin
-    /// that replaced the whole style would be a plugin that had to keep following the library.
-    fn style(&self, surface: &mut Stateful<Div>, _window: &mut Window, _cx: &mut App) {
-        surface
-            .style()
-            .refine(&StyleRefinement::default().bg(rgba(0x0000_0000)));
-    }
-}
 
 /// The canvas, drawn by a renderer of the app's own.
 ///

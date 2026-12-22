@@ -6,17 +6,19 @@ resolver = "2"
 # The apps' and the crates' own dependencies live in their manifests. What is left here is what
 # Cargo insists a workspace root holds: the profiles.
 
+[workspace.dependencies]
+gpui-kit = "=1.1.0"
+
 # Keep debug builds usable: the UI stack is compiled with optimizations while the
 # application's own crates stay fast to rebuild and debuggable.
 [profile.dev.package]
-gpui-pre = { opt-level = 3 }
+gpui = { opt-level = 3 }
 gpui-kit = { opt-level = 3 }
 gpui-base = { opt-level = 3 }
 gpui-component = { opt-level = 3 }
 gpui-kit-assets = { opt-level = 3 }
-gpui-pre-macros = { opt-level = 3 }
-gpui-pre-platform = { opt-level = 3 }
-rustybuzz = { opt-level = 3 }
+gpui-macros = { opt-level = 3 }
+gpui_platform = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 
@@ -46,11 +48,7 @@ debug = 1
 # Undoes the release profile's strip: a profile of a binary with no names in it names nothing.
 strip = "none"
 
-# One dependency is vendored because a published release broke an assumption this platform's
-# canvas is built on. `gpui-pre-windows` 0.3.12 moved GPUI's DirectComposition target from the
-# window's topmost layer to its non-topmost one; Windows has only those two layers, and the canvas
-# needs the non-topmost one to be drawn behind GPUI's interface. The local copy restores the
-# topmost choice, and `third_party/gpui-pre-windows/README.md` records the one-line difference and
-# what to do when the dependency is next upgraded. Remove both when upstream restores it.
+# GPUI owns the topmost visual and our Direct2D canvas owns the lower one.
+# See third_party/gpui_renderer_d3d11/README.md.
 [patch.crates-io]
-gpui-pre-windows = { path = "third_party/gpui-pre-windows" }
+gpui_renderer_d3d11 = { path = "third_party/gpui_renderer_d3d11" }

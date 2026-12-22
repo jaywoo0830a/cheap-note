@@ -4,7 +4,9 @@ mod pdfium;
 fn main() {
     #[cfg(windows)]
     embed_the_icon();
-    pdfium::stage("dll");
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        pdfium::stage("dll");
+    }
 }
 
 /// Puts the application's icon in the executable, from `assets/app.rc`.

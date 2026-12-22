@@ -2,19 +2,19 @@
 name = "cheap-note"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.100"
 description = "Minimal, high-performance handwriting note-taking prototype (pen input + PDF pages)."
 license = "MIT OR Apache-2.0"
 publish = false
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 # The view: everything above the seam.
 note-ui = { path = "../../crates/note-ui" }
 # The format, for the handful of types the platform services name (a stroke, an error).
 note-format = { path = "../../crates/note-format" }
 
-# UI framework: the canvas's own renderer registers a window plugin with it, and `main` boots it.
-gpui-kit = "=0.9.1"
+# Shared GPUI window and image types.
+gpui-kit.workspace = true
 
 # Low-latency pen input on Windows. This crate is not published on crates.io, so it is pinned to the
 # 0.3.0 git tag. Earlier tags worked out a reading's delay by subtracting a 32-bit stamp from a
@@ -33,7 +33,6 @@ anyhow = "=1.0.104"
 
 # Windows-only: the pen capture's window hook, the ghost cursor's layered window, the pointer
 # hook, and the Direct3D 11 / Direct2D 1.1 / DirectComposition canvas.
-[target.'cfg(windows)'.dependencies]
 # Low-latency pen input (§ above): WM_POINTER readings on a thread of its own. Gated here so the
 # crate is present on Windows and absent everywhere else, which is what makes `--workspace` build on
 # a Mac.

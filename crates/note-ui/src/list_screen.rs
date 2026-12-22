@@ -1,5 +1,6 @@
 //! Focus and layout shared by the bookmark and document outline screens.
 use gpui_kit::base::v_flex;
+use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::list::{List, ListDelegate, ListEvent, ListState};
 use gpui_kit::component::status_bar::StatusBar;
@@ -8,6 +9,15 @@ use gpui_kit::*;
 
 use crate::app::{window_px, NoteApp};
 use crate::design::LayoutMetrics;
+
+/// Keep the same heading and description hierarchy across searchable lists.
+pub(crate) fn empty_list(title: impl IntoElement, description: impl IntoElement) -> Empty {
+    Empty::new().header(
+        EmptyHeader::new()
+            .title(EmptyTitle::new().child(title))
+            .description(EmptyDescription::new().child(description)),
+    )
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Visibility {

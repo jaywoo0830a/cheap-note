@@ -28,11 +28,9 @@ cargo run -p cheap-note-macos --bin cheap-note  # the app: it opens on the home 
 cargo test --workspace
 ```
 
-`rust-toolchain.toml` pins the compiler (1.99.1), so `cargo` in this directory uses it whether or not
-it is the default — nothing has to be installed by hand. That pin and `Cargo.toml`'s
-`rust-version = "1.90"` answer two different questions: the pin is the compiler the project is
-*built* with, and `rust-version` is the oldest one it is promised to work on. The promise is real
-today — 1.90 is the highest `rust-version` anywhere in the macOS and Windows dependency trees.
+`rust-toolchain.toml` pins Rust 1.100.1. The UI and both applications require at least
+Rust 1.100 because GPUI 0.3.0 macros call `str::trim_prefix`. The standalone format and
+pen crates retain their own minimum versions.
 
 `cargo test --workspace` now works on a Mac: `apps/windows` compiles to a stub off Windows (its platform
 modules are `#[cfg(windows)]`, and `pen-windows` is a `cfg(windows)` dependency), so it builds with no
@@ -111,8 +109,8 @@ These are the things the Windows side settled, and the Mac build inherits unchan
   aarch64-apple-darwin` still prints `windows-sys`/`windows-link`, but those are reached only through a
   **proc-macro** graph (gpui-kit's `rust-embed`/`rust-i18n` and their `dirs`/`ignore`), which builds for
   the *host*; on a Mac they are not in the graph at all. Nothing the view depends on names a Windows API.
-* **The toolkit has a mac backend.** `gpui-kit` `0.9.1` → `gpui-pre-platform` (gpui-pre 0.3.12), which selects
-  `gpui-pre-macos` + `gpui-pre-apple` for macOS (both published, 0.3.x).
+* **The toolkit has a mac backend.** `gpui-kit` `1.1.0` → `gpui_platform` (GPUI 0.3.0), which selects
+  `gpui_platform_macos` + `gpui_platform_apple` for macOS (both published, 0.3.x).
 * **The chords are the platform's.** Bindings are `secondary-z`/`secondary-shift-c`/… and handlers ask
   `keys::is_primary`, which calls `Modifiers::secondary(cx)` — gpui resolves it per target: `⌘` on macOS,
   `Ctrl` everywhere else. Since the 0.9.0 move the argument matters twice over: the resolution needs the
@@ -143,7 +141,7 @@ service the view asks for.
    startup, once, with the reason.
 
 ```rust
-pub static INSTALLER: Installer = Installer { before_window, install };
+pub static INSTALLER: Installer = install;
 ```
 
 ### 4.1 `platform/pen.rs` — `PenSource`

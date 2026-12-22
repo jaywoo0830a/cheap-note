@@ -30,7 +30,6 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -419,16 +418,11 @@ impl ListDelegate for OutlineDelegate {
         _window: &mut Window,
         _cx: &mut Context<ListState<Self>>,
     ) -> impl IntoElement {
-        Empty::new()
-            .header(
-                EmptyHeader::new()
-                    .title(EmptyTitle::new().child("No contents"))
-                    .description(EmptyDescription::new().child(format!(
-                        "This document was not made with a table of contents. Pages of the note can still be marked with {}, and listed from the bar.",
-                        keys::label(keys::chord::MARK)
-                    ))),
-            )
-            .into_any_element()
+        let description = format!(
+            "This document was not made with a table of contents. Pages of the note can still be marked with {}, and listed from the bar.",
+            keys::label(keys::chord::MARK)
+        );
+        crate::list_screen::empty_list("No contents", description)
     }
 }
 

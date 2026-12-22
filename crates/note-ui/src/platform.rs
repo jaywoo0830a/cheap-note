@@ -63,7 +63,7 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{App, Window};
+use gpui_kit::Window;
 
 use crate::ink_layer::Canvas;
 use crate::input::{PenInbox, PenStats, Reading};
@@ -388,16 +388,5 @@ mod object_safety {
     }
 }
 
-/// The platform's two halves: what has to happen before a window exists, and what has to happen once
-/// it does.
-///
-/// Two functions rather than one, because the canvas registers a window plugin and a window's plugins
-/// are read when it is created: there is no window to install anything on yet, and the surface has to
-/// be told to leave its background unpainted before there is one to paint.
-#[derive(Clone, Copy)]
-pub struct Installer {
-    /// Called once, on the application, before the window is opened.
-    pub before_window: fn(&mut App),
-    /// Called once, on the window's own thread, when the view is built.
-    pub install: fn(&mut Window) -> Platform,
-}
+/// Installs the native services on the window thread when the view is built.
+pub type Installer = fn(&mut Window) -> Platform;

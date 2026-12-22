@@ -363,6 +363,11 @@ at is a control. Both of them therefore suppress the ghost while they are up, an
 cursor over them. The list is the sharper case of the two: it is a list of *options*, meant to be pressed one
 by one, and a list with no pointer on it cannot be pressed at all.
 
+GPUI Kit 1.1 gives the open `Select` its list’s focus handle. The view observes this change
+and clears the matching chooser on `DismissEvent`. A late dismissal from a previous menu
+cannot hide the pointer while a different chooser is open. The toolbar groups and floating
+page and zoom controls use `ToolbarGroup` so the sheet keeps its arrow-key navigation.
+
 ## 6. The keyboard
 
 Undo and redo are **actions** — GPUI's unit of a keyboard command — rather than key listeners, so a

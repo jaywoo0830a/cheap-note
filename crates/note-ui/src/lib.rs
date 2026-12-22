@@ -129,12 +129,6 @@ pub fn run(installer: Installer) {
         // GPUI Kit must be initialized before any of its components or theme tokens are used.
         gpui_kit::init(cx);
 
-        // And, immediately after that, the one thing the canvas needs from the *application*: a
-        // surface with no background of its own, so that the desk the canvas paints is visible through
-        // it. Registered here — before the window — because a window's plugins are read when it is
-        // created (see [`platform::Installer`]).
-        (installer.before_window)(cx);
-
         // The app's own look, before the first element is built: the bundled font and the palette.
         // After `init`, because that is what creates the theme this writes into, and before the
         // window, because the first frame is laid out with the font.
@@ -219,13 +213,14 @@ pub fn run(installer: Installer) {
                 ..Default::default()
             };
 
-            cx.open_window(options, |window, cx| {
-                let platform = (installer.install)(window);
+            cx.open_window(options, move |window, cx| {
+                let platform = installer(window);
                 let view = cx.new(|cx| app::NoteApp::new(window, start, platform, cx));
-                // The first element in a window must be a `Root`: it owns the overlay layers the
-                // styled components draw into.
-                cx.new(|cx| Root::new(view, window, cx))
+                // GPUI Kit applies Root styles after plugin styles. Leave the native
+                // Metal or Direct2D canvas visible beneath the component overlays.
+                cx.new(|cx| Root::new(view, window, cx).bg(rgba(0x0000_0000)))
             })
+            .await
             .expect("failed to open the cheap-note window");
         })
         .detach();

@@ -2,7 +2,7 @@
 name = "note-ui"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.100"
 description = "The cheap-note view: the bar, the home screen, the sheet, the frame loop, and the seam a platform plugs into."
 license = "MIT OR Apache-2.0"
 publish = false
@@ -14,13 +14,13 @@ publish = false
 #
 # So the rule for this manifest is the same one `note-format` has, one layer up: nothing here may
 # name a platform's own API. `gpui-kit` is not an exception — it is a cross-platform toolkit, and
-# `gpui-pre-platform` picks the windowing backend per target.
+# `gpui_platform` picks the windowing backend per target.
 [dependencies]
 note-format = { path = "../note-format" }
 
-# UI framework. GPUI Kit 0.9.0 pulls in GPUI + gpui-base + gpui-component; the view never lists GPUI
+# UI framework. GPUI Kit pulls in GPUI + gpui-base + gpui-component; the view never lists GPUI
 # itself. On Windows, macOS and Linux the platform crates behind it choose the backend.
-gpui-kit = "=0.9.1"
+gpui-kit.workspace = true
 
 # Which keys are held, asked of the operating system rather than of this window's keyboard.
 #

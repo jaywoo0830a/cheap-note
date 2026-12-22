@@ -15,7 +15,7 @@
 //! `NSCursor.set` makes the receiver the current cursor, and AppKit replaces it the next time it applies a
 //! **cursor rect**: a view's answer to "what should the pointer be here", installed with
 //! `addCursorRect:cursor:` and applied on a `cursorUpdate:` event. GPUI installs one over its whole view
-//! (`resetCursorRects` in `gpui-pre-macos`) and invalidates it whenever its own cursor style changes, so a
+//! (`resetCursorRects` in `gpui_platform_macos`) and invalidates it whenever its own cursor style changes, so a
 //! `set` is only the cursor until the next update — which is how an arrow (or a pointing hand) comes back
 //! over a window whose ghost says the pointer is the pen's.
 //!

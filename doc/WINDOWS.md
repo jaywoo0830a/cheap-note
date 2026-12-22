@@ -242,8 +242,8 @@ The fix is one word in a vendored copy of the dependency:
 +let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, true) }?;
 ```
 
-`third_party/gpui-pre-windows/` is the published 0.3.12 crate with only that line changed (and the
-reason written above it); the workspace `Cargo.toml` selects it with `[patch.crates-io]`, and the
+`third_party/gpui_renderer_d3d11/` contains the GPUI 0.3.0 renderer with the same one-line fix.
+The workspace `Cargo.toml` selects it with `[patch.crates-io]`, and the
 vendored README records the check to make when GPUI is next upgraded. The crate is Apache-2.0, and its
 licence is carried with it.
 
@@ -517,7 +517,7 @@ grep -rn 'cfg(target_os' crates/note-ui/src
 #   keys/tests.rs:106    a mac-only chord-formatting test
 
 # The one patched dependency still asks for the topmost layer the canvas does not take (§3.5).
-grep -rn 'CreateTargetForHwnd(hwnd, true)' third_party/gpui-pre-windows/src
+grep -rn 'CreateTargetForHwnd(hwnd, true)' third_party/gpui_renderer_d3d11/src
 
 # The Windows document is mapped through the kernel32 calls, not copied into the heap (§8.1).
 grep -n 'CreateFileMappingW' crates/note-format/src/mapped.rs

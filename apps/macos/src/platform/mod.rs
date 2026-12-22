@@ -11,11 +11,7 @@ pub mod vitals;
 
 use std::sync::Arc;
 
-use gpui_kit::base::{Root, RootPlugin};
-use gpui_kit::{
-    div, rgba, App, Context, Div, IntoElement, Refineable as _, Render, Stateful, StyleRefinement,
-    Styled as _, Window, WindowBackgroundAppearance,
-};
+use gpui_kit::{Window, WindowBackgroundAppearance};
 use note_ui::platform::{GhostFeed, Installer, Platform, SystemPointer};
 
 use crate::platform::canvas::InkCanvas;
@@ -25,42 +21,7 @@ use crate::platform::pointer::SystemCursor;
 use crate::platform::vitals::ProcessStats;
 
 /// What this platform hands the view.
-pub static INSTALLER: Installer = Installer {
-    before_window,
-    install,
-};
-
-/// Leaves the window's own surface unpainted, so that what GPUI leaves alone is the canvas.
-///
-/// The same plugin the Windows build registers, for the same reason: GPUI Kit's window state is a
-/// `RootPlugin` that refines the root surface with `.bg(theme.background)` — an opaque rectangle over
-/// everything the app's own elements do not cover. A plugin registered **after** that one is applied
-/// after it, so the last refinement of the background is the one that stands.
-fn before_window(cx: &mut App) {
-    Root::register_plugin(cx, bare);
-}
-
-/// The plugin's own entity, which exists for its `style` hook and draws nothing.
-struct Bare;
-
-fn bare(_: &mut Window, _: &mut Context<Bare>) -> Bare {
-    Bare
-}
-
-impl Render for Bare {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
-
-impl RootPlugin for Bare {
-    /// No background: the desk is the canvas layer's to paint (see [`canvas`]).
-    fn style(&self, surface: &mut Stateful<Div>, _window: &mut Window, _cx: &mut App) {
-        surface
-            .style()
-            .refine(&StyleRefinement::default().bg(rgba(0x0000_0000)));
-    }
-}
+pub static INSTALLER: Installer = install;
 
 /// Installs the services on a window that has just been made.
 fn install(window: &mut Window) -> Platform {

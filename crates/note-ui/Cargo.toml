@@ -61,3 +61,5 @@ rayon = "=1.12.0"
 # dependency here that exists to call into C at all — which is the point: before it, this manifest
 # carried the `windows` crate for `LoadLibraryW` and the other two platforms had a stub.
 libloading = "=0.9.0"
+
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }

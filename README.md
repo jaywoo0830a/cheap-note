@@ -49,3 +49,11 @@ frame times and, on macOS, CPU time or energy.
 Both apps implement the [platform interfaces](crates/note-ui/src/platform.rs) and share
 [Pdfium staging and process sampling](apps/shared). For module ownership and thread
 boundaries, see [Architecture](doc/ARCHITECTURE.md).
+
+## Server library
+
+Run the sibling cheap-note-server project and open **Server** on the home screen.
+Sign in to the same HTTPS address on each computer. Tick one local note, then choose
+**Upload as new** or **Update linked copy**. **Download copy** always creates a new
+local note. Transfers are manual. The server rejects updates from stale copies.
+See the server project's README for setup, backup and conflict handling.

@@ -37,6 +37,7 @@ use crate::canvas::{
 };
 use crate::cursor::{nib_radius_for_width, PenCursor};
 use crate::design::{LayoutMetrics, LayoutPx, ScaleStep, TypeRamp};
+mod cloud;
 use crate::home::Home;
 use crate::ink::{InkTransform, Notes, Stroke, Tool};
 use crate::ink_layer::{Canvas, Ink, Page, Rect};
@@ -1421,6 +1422,7 @@ pub struct NoteApp {
     _zoom_events: Subscription,
     /// The screen that offers what was opened recently, and the app starts on.
     home: Home,
+    cloud: cloud::Cloud,
 }
 
 impl NoteApp {
@@ -1671,6 +1673,7 @@ impl NoteApp {
             scale_select,
             open_chooser: None,
             home: Home::open(window, cx),
+            cloud: cloud::Cloud::default(),
         };
 
         // What the app was asked to open on the command line, if anything: an argument is a
@@ -7199,6 +7202,9 @@ impl Render for NoteApp {
         if self.home_is_open() {
             // Once per frame: the list is handed what the index holds, given the keyboard when the
             // screen has just appeared, and scrolled to the note the app came from.
+            if self.cloud.open {
+                return self.cloud_view(cx);
+            }
             self.home.settle(window, cx);
             let home = self.home.view(&self.message, self.metrics, cx);
 

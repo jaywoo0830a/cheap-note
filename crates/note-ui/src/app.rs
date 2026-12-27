@@ -1192,6 +1192,8 @@ pub struct NoteApp {
     /// A drawable that is not ready is a frame to skip, not a thread to park: the pen's pump leaves
     /// this set and the display pump tries again (see [`Self::present_canvas`]).
     canvas_dirty: bool,
+    /// Mark in the last successful canvas submission, including across page changes.
+    submitted_cursor: bool,
     /// When the status line was last rebuilt on the clock, so its counters move while the reader
     /// is only watching (see [`STATUS_REFRESH_INTERVAL`]).
     status_refreshed_at: Instant,
@@ -1617,6 +1619,7 @@ impl NoteApp {
             ink_revision: 0,
             last_present: None,
             canvas_dirty: false,
+            submitted_cursor: false,
             status_refreshed_at: Instant::now(),
             status_log: StatusLog::open(),
             system_stats,
@@ -2032,16 +2035,25 @@ impl NoteApp {
         // anyway, so waiting would only add latency to a drawing that is already on its way. The canvas is
         // marked dirty so the pump tries again, which is where the next frame comes from when nothing else
         // is moving — the pen's own wake is faster than any cap and is not relied on here.
-        if held_by_cap(
-            self.settings.frame_cap,
-            self.last_present.map(|last| last.elapsed()),
-        ) {
+        // A cursor handoff must not wait for another movement or a capped frame.
+        let mark = self.cursor.as_ref().and_then(|feed| feed.canvas_cursor());
+        if !cursor_handoff(self.submitted_cursor, mark)
+            && held_by_cap(
+                self.settings.frame_cap,
+                self.last_present.map(|last| last.elapsed()),
+            )
+        {
             self.canvas_dirty = true;
             return;
         }
 
         self.describe_ink();
-        self.present_canvas();
+        if self.present_canvas() && cursor_handoff(self.submitted_cursor, mark) {
+            if let Some(visible) = mark {
+                self.submitted_cursor = visible;
+                self.follow_pen_with_pointer();
+            }
+        }
     }
 
     /// Hands the canvas to its layer, and reports a failure without losing the layer.
@@ -2049,11 +2061,8 @@ impl NoteApp {
     /// A layer that has no drawable ready is not a failure: the canvas stays dirty and the next
     /// wake tries again. That is what keeps the pen's pump from waiting for the compositor — the
     /// one wait a reading cannot afford (see [`crate::platform::InkSurface`]).
-    fn present_canvas(&mut self) {
-        if self.canvas.sheet.is_none() {
-            self.canvas_dirty = false;
-            return;
-        }
+    fn present_canvas(&mut self) -> bool {
+        debug_assert!(self.canvas.sheet.is_some());
 
         // Timed by hand rather than with a guard, which would hold a borrow of the counters across the
         // layer's own borrow of the app. This is what the status line's `canvas` clause counts.
@@ -2063,6 +2072,7 @@ impl NoteApp {
             None => Ok(true),
         };
 
+        let submitted = matches!(drawn, Ok(true));
         match drawn {
             Ok(true) => {
                 self.timings.canvas.record(started.elapsed());
@@ -2089,6 +2099,7 @@ impl NoteApp {
                 }
             }
         }
+        submitted
     }
 
     /// Keeps the counters and the page being rasterised up to date.
@@ -3506,7 +3517,12 @@ impl NoteApp {
     /// Keeps the system pointer in step with the ghost cursor, hiding it exactly while the ghost replaces
     /// it.
     fn follow_pen_with_pointer(&mut self) {
-        let has_its_own = self.pen_has_its_own_cursor();
+        // The captured sample can run ahead of last_pen. For a composited
+        // mark, keep the previous owner until the replacement frame succeeds.
+        let has_its_own = match self.cursor.as_ref().and_then(|feed| feed.canvas_cursor()) {
+            Some(_) => self.submitted_cursor,
+            None => self.pen_has_its_own_cursor(),
+        };
 
         if let Some(system_cursor) = &mut self.system_cursor {
             system_cursor.follow(has_its_own);
@@ -3525,6 +3541,11 @@ impl NoteApp {
     /// [`Self::close_palette`]).
     fn publish_cursor(&mut self) {
         self.publish_screen();
+        // A list may replace the whole UI without ever drawing the underlying
+        // sheet. Clear its mark before returning the arrow, even with a still pen.
+        if self.submitted_cursor && self.ghost_suppressed() {
+            self.draw_canvas();
+        }
         self.follow_pen_with_pointer();
     }
 
@@ -7883,6 +7904,10 @@ enum NibOwner {
 /// part worth testing, and a test can ask it without a window.
 fn pen_cursor_shows(at: (f32, f32), controls: Controls, slack: LayoutPx) -> bool {
     !controls.boxes(slack).held(at)
+}
+
+fn cursor_handoff(submitted: bool, next: Option<bool>) -> bool {
+    next.is_some_and(|visible| visible != submitted)
 }
 
 /// The status line's hardware clause, sampled — and the whole of the rule that keeps it free when

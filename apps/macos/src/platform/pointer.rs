@@ -26,9 +26,9 @@
 //! makes the seam's `true` a *state* rather than one call: the monitor is what keeps it true between the
 //! view's calls.
 //!
-//! The cursor is also set again per reading, because AppKit puts the arrow back whenever the interface
-//! handles an event and the pen's readings are the moments that count — a `set` on a cached cursor, which
-//! is not the `resetCursorRects` path the strategy rejects.
+//! While the mark is on the canvas, suspend the note window's cursor rects
+//! too. A layout pass can rebuild them without a monitored cursor event.
+//! Restore them once on handoff so AppKit can choose a hand or I-beam.
 
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,14 +36,17 @@ use std::sync::Arc;
 
 use block2::RcBlock;
 use note_ui::platform::SystemPointer;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
 use objc2::AnyThread;
-use objc2_app_kit::{NSCursor, NSEvent, NSEventMask, NSImage};
+use objc2_app_kit::{NSCursor, NSEvent, NSEventMask, NSImage, NSView, NSWindow};
 use objc2_foundation::{NSPoint, NSSize};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// The system pointer, invisible exactly while the pen has a mark of its own.
 pub struct SystemCursor {
+    window: Weak<NSWindow>,
+    suspended_rects: bool,
     /// A cursor that draws nothing: what the arrow is replaced by.
     ///
     /// Not an `Option`: making it is a pair of allocations and no failure, so the `None` a caller would
@@ -60,18 +63,31 @@ pub struct SystemCursor {
 
 impl SystemCursor {
     /// Installs the pointer, and the monitor that answers AppKit's cursor updates for it.
-    pub fn install() -> Self {
+    pub fn install(window: &gpui_kit::Window) -> Option<Self> {
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+            return None;
+        };
+        // SAFETY: GPUI owns this live content view on the main thread.
+        let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
+        let window = view.window()?;
         let transparent = transparent();
         let hidden = Arc::new(AtomicBool::new(false));
         // `None` is AppKit refusing a monitor, not a failure of this one: the pointer then falls back to
         // the per-reading `set` in [`SystemPointer::follow`] alone (see `watch_cursor_updates`).
-        let monitor = watch_cursor_updates(Arc::clone(&hidden), transparent.clone());
+        let monitor = watch_cursor_updates(
+            Arc::clone(&hidden),
+            transparent.clone(),
+            Weak::from_retained(&window),
+        );
 
-        SystemCursor {
+        Some(SystemCursor {
+            window: Weak::from_retained(&window),
+            suspended_rects: false,
             transparent,
             hidden,
             monitor,
-        }
+        })
     }
 }
 
@@ -99,9 +115,15 @@ fn transparent() -> Retained<NSCursor> {
 fn watch_cursor_updates(
     hidden: Arc<AtomicBool>,
     transparent: Retained<NSCursor>,
+    window: Weak<NSWindow>,
 ) -> Option<Retained<AnyObject>> {
     let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
-        if hidden.load(Ordering::Relaxed) {
+        if hidden.load(Ordering::Relaxed)
+            && window.load().is_some_and(|w| {
+                // SAFETY: AppKit keeps this event alive throughout the callback.
+                w.isKeyWindow() && w.windowNumber() == unsafe { event.as_ref() }.windowNumber()
+            })
+        {
             transparent.set();
 
             // Returning null from a local monitor is how an event is consumed: the cursor rect is not
@@ -122,30 +144,32 @@ fn watch_cursor_updates(
 
 impl SystemPointer for SystemCursor {
     fn follow(&mut self, pen_has_its_own_cursor: bool) {
-        if pen_has_its_own_cursor {
-            self.transparent.set();
-
-            if !self.hidden.swap(true, Ordering::Relaxed)
-                && std::env::var_os("CHEAP_NOTE_TRACE").is_some()
+        let window = self.window.load();
+        let hide = pen_has_its_own_cursor && window.as_ref().is_some_and(|w| w.isKeyWindow());
+        let was_hidden = self.hidden.swap(hide, Ordering::Relaxed);
+        if hide {
+            if let Some(w) = window
+                .as_ref()
+                .filter(|w| !was_hidden && w.areCursorRectsEnabled())
             {
-                eprintln!("pointer: the pen has its own cursor — arrow replaced");
+                w.disableCursorRects();
+                self.suspended_rects = true;
             }
-
-            return;
+            self.transparent.set();
+        } else if was_hidden {
+            if let Some(w) = window {
+                if w.isKeyWindow() {
+                    NSCursor::arrowCursor().set();
+                }
+                if self.suspended_rects {
+                    w.enableCursorRects();
+                    w.resetCursorRects();
+                }
+            }
+            self.suspended_rects = false;
         }
-
-        // The arrow is re-set on **every** call, not only on the transition, for the same reason the
-        // transparent cursor is: AppKit applies a cursor rect under the pointer whenever the interface
-        // handles an event, and the app's own readings are those moments. A transition-only `set`
-        // leaves the *transparent* cursor current — the pen was over the page a reading ago, and the
-        // desk's pills or the bar are where it is now — until something else happens to update it,
-        // which is a window with no cursor over its own controls.
-        NSCursor::arrowCursor().set();
-
-        if self.hidden.swap(false, Ordering::Relaxed)
-            && std::env::var_os("CHEAP_NOTE_TRACE").is_some()
-        {
-            eprintln!("pointer: the arrow is the cursor again");
+        if hide != was_hidden && std::env::var_os("CHEAP_NOTE_TRACE").is_some() {
+            eprintln!("pointer: canvas cursor active = {hide}");
         }
     }
 }
@@ -162,8 +186,6 @@ impl Drop for SystemCursor {
             unsafe { NSEvent::removeMonitor(&monitor) };
         }
 
-        if self.hidden.swap(false, Ordering::Relaxed) {
-            NSCursor::arrowCursor().set();
-        }
+        self.follow(false);
     }
 }

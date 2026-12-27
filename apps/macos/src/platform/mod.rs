@@ -39,7 +39,8 @@ fn install(window: &mut Window) -> Platform {
     let pen = PenService::attach(window, Arc::clone(&ghost));
 
     // After the capture, so the pointer has the last word on a window that is activated or entered.
-    let pointer = Some(Box::new(SystemCursor::install()) as Box<dyn SystemPointer>);
+    let pointer =
+        SystemCursor::install(window).map(|pointer| Box::new(pointer) as Box<dyn SystemPointer>);
 
     // The canvas, which is the platform's own renderer here rather than the frame's. The app cannot run
     // without one: the frame leaves the desk to it (see `NoteApp::render`).

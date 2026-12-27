@@ -129,7 +129,47 @@ impl GhostFeed for Ghost {
         }
     }
 
+    fn canvas_cursor(&self) -> Option<bool> {
+        Some(self.mark().is_some())
+    }
+
     fn is_alive(&self) -> bool {
         true
     }
+}
+
+#[test]
+fn stationary_pen_survives_page_and_palette_transitions() {
+    use note_ui::input::{Phase, Point};
+    use note_ui::platform::ControlRect;
+    let ghost = Ghost::new();
+    let mut screen = Screen {
+        suppressed: false,
+        scale: 2.0,
+        ..Screen::default()
+    };
+    let sample = Reading {
+        phase: Phase::Hover,
+        pixel: Point::new(250.0, 300.0),
+        ..Reading::default()
+    };
+    ghost.state.lock().unwrap().cursor = PenCursor::from_sample(sample, screen.scale);
+    for suppressed in [false, false, true, true, false, true, false] {
+        screen.suppressed = suppressed;
+        ghost.set_screen(screen);
+        assert_eq!(ghost.canvas_cursor(), Some(!suppressed));
+    }
+    screen.controls.pills[0] = Some(ControlRect {
+        left: 240.,
+        top: 290.,
+        right: 270.,
+        bottom: 320.,
+    });
+    ghost.set_screen(screen);
+    assert_eq!(ghost.canvas_cursor(), Some(false));
+    screen.controls.pills[0] = None;
+    ghost.set_screen(screen);
+    assert_eq!(ghost.canvas_cursor(), Some(true));
+    ghost.state.lock().unwrap().cursor = None;
+    assert_eq!(ghost.canvas_cursor(), Some(false));
 }

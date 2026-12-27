@@ -1811,3 +1811,13 @@ impl crate::platform::SystemStats for PoisonedSampler {
         Some(Vitals::from((512 << 20, 42.5, 0)))
     }
 }
+
+#[test]
+fn cursor_handoffs_bypass_the_cap_only_until_submitted() {
+    assert!(!super::cursor_handoff(true, Some(true))); // page turn
+    assert!(super::cursor_handoff(true, Some(false))); // palette opens
+    assert!(super::cursor_handoff(true, Some(false))); // no drawable yet
+    assert!(!super::cursor_handoff(false, Some(false)));
+    assert!(super::cursor_handoff(false, Some(true))); // palette closes
+    assert!(!super::cursor_handoff(false, None)); // separate overlay
+}

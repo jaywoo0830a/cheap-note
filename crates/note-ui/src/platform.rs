@@ -194,6 +194,12 @@ pub trait GhostFeed: Send + Sync {
     fn set_screen(&self, screen: Screen);
     /// Whether the ghost's own window is still there to draw into.
     fn is_alive(&self) -> bool;
+
+    /// For a cursor composited into the ink surface, whether the next canvas
+    /// submission contains the mark. Independent overlay windows use None.
+    fn canvas_cursor(&self) -> Option<bool> {
+        None
+    }
 }
 
 /// Hides the system pointer while the pen has a cursor of its own, and gives it back when it does not.

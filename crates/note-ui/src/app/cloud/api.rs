@@ -31,7 +31,7 @@ pub(super) struct File {
     pub size: u64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Link {
     pub origin: String,
     pub version: Version,
@@ -50,6 +50,7 @@ pub(super) enum Task {
     Logout,
     Upload(PathBuf, String, Option<Version>),
     Download(File),
+    Create(String),
     Rename(Version, String),
     Delete(Version),
 }
@@ -57,6 +58,7 @@ pub(super) enum Task {
 pub(super) enum Outcome {
     Library(Session, Vec<File>, String),
     Downloaded(Recent),
+    Created(Recent, File),
     SignedOut,
     Stale(Session, String),
 }
@@ -113,6 +115,9 @@ use std::sync::{
 pub(super) struct Progress(Arc<(AtomicU64, AtomicU64)>);
 
 impl Progress {
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
     pub fn counts(&self) -> (u64, u64) {
         (
             self.0 .0.load(Ordering::Relaxed),
@@ -215,7 +220,7 @@ fn import(
     let mut note = note::Note::placed_from(&archive, &folder)?;
     note.store_mut().set_source(None)?;
     note.store_mut().set_title(&file.title)?;
-    let document = note.store().facts()?.document;
+    let facts = note.store().facts()?;
     drop(note);
     save_link(&folder, server, file.version)?;
     let dest = root.join(format!(
@@ -224,13 +229,10 @@ fn import(
     ));
     ensure!(!dest.exists(), "Local name already in use");
     fs::rename(folder, &dest)?;
-    Ok(Recent::note(
-        dest,
-        None,
-        file.title,
-        document,
-        recent::now_ms(),
-    ))
+    let mut entry = Recent::note(dest, None, file.title, facts.document, recent::now_ms());
+    entry.summary = facts.summary;
+    entry.stamp = recent::Stamp::of(&entry.folder.join(note::NOTE_DB));
+    Ok(entry)
 }
 
 #[cfg(test)]
@@ -294,6 +296,49 @@ pub(super) fn execute(
         Task::Logout => {
             send(auth(client.post(format!("{}/v1/logout", session.origin))))?;
             return Ok(Outcome::SignedOut);
+        }
+        Task::Create(title) => {
+            // Build the same portable note as a normal upload. No server migration required.
+            fs::create_dir_all(root)?;
+            let stage = tempfile::tempdir_in(root.parent().context("Missing local storage")?)?;
+            let folder = stage.path().join("blank");
+            let mut note = note::Note::open(&folder)?;
+            note.store_mut().set_title(&title)?;
+            let summary = note.store().facts()?.summary;
+            drop(note);
+            let archive = stage.path().join("blank.zip");
+            note::export_selection(std::slice::from_ref(&folder), &archive)?;
+            let size = archive.metadata()?.len();
+            let version: Version = send(
+                auth(client.post(&base))
+                    .query(&[("title", &title)])
+                    .body(fs::File::open(archive)?),
+            )?
+            .json()
+            .context("Refresh to check whether the note was created.")?;
+            let dest = root.join(format!(
+                "cloud-{}",
+                stage.path().file_name().unwrap().to_string_lossy()
+            ));
+            let publish = || -> Result<()> {
+                endpoint(&base, &version)?;
+                ensure!(!dest.exists(), "Local name already in use");
+                save_link(&folder, &session.origin, version.clone())?;
+                fs::rename(&folder, &dest)?;
+                Ok(())
+            };
+            publish().context("Created on server. Refresh and download to open it.")?;
+            let mut entry = Recent::note(dest, None, title.clone(), None, recent::now_ms());
+            entry.summary = summary;
+            entry.stamp = recent::Stamp::of(&entry.folder.join(note::NOTE_DB));
+            return Ok(Outcome::Created(
+                entry,
+                File {
+                    version,
+                    title,
+                    size,
+                },
+            ));
         }
         Task::Download(file) => {
             let v = &file.version;
@@ -423,6 +468,43 @@ mod tests {
             s
         };
         let a = login();
+        let Outcome::Created(blank, file) =
+            run(Some(a.clone()), Task::Create("서버 노트".into()), &root).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(file.title, "서버 노트");
+        let mut document = note::Note::open(&blank.folder).unwrap();
+        document.put_document("edit.pdf", b"%PDF-edited").unwrap();
+        drop(document);
+        let Outcome::Library(_, files, _) = run(
+            Some(a.clone()),
+            Task::Upload(blank.folder.clone(), file.title, Some(file.version)),
+            &root,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(files[0].version.rev, 2);
+        let Outcome::Downloaded(copy) =
+            run(Some(a.clone()), Task::Download(files[0].clone()), &root).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            fs::read(copy.folder.join("source.pdf")).unwrap(),
+            b"%PDF-edited"
+        );
+        assert_ne!(copy.folder, blank.folder);
+        assert_eq!(blank.summary.pages, 1);
+        assert!(copy.counted());
+        assert_eq!(copy.summary.pages, 1);
+        run(
+            Some(a.clone()),
+            Task::Delete(files[0].version.clone()),
+            &root,
+        )
+        .unwrap();
         let act = |s: &Session, t| run(Some(s.clone()), t, &root);
         assert!(act(
             &a,

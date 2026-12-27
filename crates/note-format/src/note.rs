@@ -1297,6 +1297,8 @@ pub enum Job {
     },
     /// The write-ahead log to fold back into the note file.
     Checkpoint,
+    /// Signal a background reader after earlier pen writes have reached SQLite.
+    BeforeRead(Sender<std::result::Result<(), String>>),
     /// The note to write out as one file, and to say so when it is done.
     Export {
         /// Where the file goes.
@@ -1386,8 +1388,17 @@ impl NoteWriter {
             .spawn(move || {
                 // The queue is the lifetime: when the app drops the writer, the loop ends and the
                 // connection closes, which is the last checkpoint the note needs.
+                let mut ink_error = None;
                 while let Ok(job) = queue.recv() {
+                    if let Job::BeforeRead(reply) = job {
+                        let _ = reply.send(ink_error.clone().map_or(Ok(()), Err));
+                        continue;
+                    }
+                    let ink = matches!(job, Job::Append { .. } | Job::Rewrite { .. });
                     if let Err(error) = run(&mut store, &dir, job, &reporter) {
+                        if ink {
+                            ink_error = Some(error.to_string());
+                        }
                         let _ = reporter.send(Report::Failed(error.to_string()));
                     }
                 }
@@ -1416,6 +1427,13 @@ impl NoteWriter {
             }
         }
         Ok(())
+    }
+
+    /// Wait on this receiver off the UI thread before exporting the active note.
+    pub fn before_read(&self) -> Receiver<std::result::Result<(), String>> {
+        let (reply, result) = mpsc::channel();
+        let _ = self.jobs.sender.send(Job::BeforeRead(reply));
+        result
     }
 
     /// Adds ink to a page, and tells the note what its history did. Nothing waits for it.
@@ -1480,6 +1498,7 @@ fn run(store: &mut NoteStore, dir: &Path, job: Job, reports: &Sender<Report>) ->
         } => store.rewrite(page, &strokes, &history),
         Job::Compact { page } => store.compact(page).map(|_| ()),
         Job::Checkpoint => store.checkpoint(),
+        Job::BeforeRead(_) => unreachable!("handled by the queue"),
 
         Job::Export { target } => {
             export(store, dir, &target)?;
@@ -1825,6 +1844,7 @@ mod tests {
                     Job::Compact { .. } => "compact",
                     Job::Append { .. } => "append",
                     Job::Rewrite { .. } => "rewrite",
+                    Job::BeforeRead(_) => "before read",
                     Job::Export { .. } => "export",
                 };
                 seen.lock().expect("the log").push(name);
@@ -1864,6 +1884,15 @@ mod tests {
         writer.compact(0);
         writer.rewrite(1, vec![stroke(3, 200.0)], HistoryUpdate::default());
 
+        writer
+            .before_read()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        let snapshot = Note::open(&home).unwrap();
+        assert_eq!(snapshot.store().stroke_count(0).unwrap(), 2);
+        assert_eq!(snapshot.store().stroke_count(1).unwrap(), 1);
+        drop(snapshot);
         let carried = scratch.join("carried.zip");
         writer.export(carried.clone());
 

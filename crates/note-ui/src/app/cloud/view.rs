@@ -23,50 +23,19 @@ fn size_label(bytes: u64) -> String {
     }
 }
 
+#[track_caller]
 fn caption(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     Label::new(text.into())
         .text_sm()
         .text_color(cx.theme().muted_foreground)
 }
 
+#[track_caller]
 fn heading(text: impl Into<SharedString>) -> impl IntoElement {
     Label::new(text.into()).font_weight(FontWeight::SEMIBOLD)
 }
 
 impl Cloud {
-    fn selection_help(&self) -> String {
-        let Some((_, _, link)) = &self.selected else {
-            return "To upload, tick one note in Local notes and return here.".into();
-        };
-        let Some(link) = link else {
-            return "Upload to create a linked server copy.".into();
-        };
-        if self
-            .session
-            .as_ref()
-            .is_none_or(|session| session.origin != link.origin)
-        {
-            return "Linked to another server. Upload as new to switch.".into();
-        }
-        if self.stale {
-            return "Refresh to verify the linked copy.".into();
-        }
-        let Some(remote) = self
-            .files
-            .iter()
-            .find(|file| file.version.id == link.version.id)
-        else {
-            return "The linked copy is missing. You can upload as new.".into();
-        };
-        if !self.can_update() {
-            return format!(
-                "Local v{} · Server v{}. Download the latest copy or upload as new.",
-                link.version.rev, remote.version.rev
-            );
-        }
-        format!("Linked to v{} · Updates are manual.", link.version.rev)
-    }
-
     fn matching(&self, query: &str) -> Vec<&File> {
         let query = query.trim().to_lowercase();
         self.files
@@ -93,7 +62,7 @@ impl NoteApp {
                 Button::new("local")
                     .ghost()
                     .icon(IconName::ArrowLeft)
-                    .label("Local notes")
+                    .label("Home")
                     .on_click(cx.listener(|app, _, window, cx| app.local_notes(window, cx))),
             )
             .child(div().flex_1())
@@ -133,8 +102,27 @@ impl NoteApp {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key.as_str() == "escape" {
+                if crate::keys::is_primary(event.keystroke.modifiers, cx)
+                    && app.cloud.session.is_some()
+                    && app.cloud.pending.is_none()
+                {
+                    match event.keystroke.key.as_str() {
+                        "n" => app.begin_create(window, cx),
+                        "r" => app.transfer(Task::Refresh, cx),
+                        "f" => app
+                            .cloud
+                            .fields
+                            .as_ref()
+                            .unwrap()
+                            .search
+                            .update(cx, |f, cx| f.focus(window, cx)),
+                        "u" => app.switch_browser(true, window, cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                } else if event.keystroke.key.as_str() == "escape" {
                     if app.cloud.editing.take().is_some() {
+                        app.cloud.focus_pending = true;
                         cx.notify()
                     } else {
                         app.local_notes(window, cx)
@@ -170,8 +158,24 @@ impl NoteApp {
                             .flex_1()
                             .text_sm()
                             .text_color(color)
-                            .child(cloud.description()),
-                    ),
+                            .child(Label::new(cloud.description()).id("transfer-status")),
+                    )
+                    .when(!cloud.queue.is_empty(), |bar| {
+                        bar.child(
+                            Button::new("stop-batch")
+                                .small()
+                                .label(if cloud.stopping {
+                                    "Stopping…"
+                                } else {
+                                    "Stop after this note"
+                                })
+                                .disabled(cloud.stopping)
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.cloud.stopping = true;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             );
         }
         let body = if cloud.session.is_none() {
@@ -182,7 +186,15 @@ impl NoteApp {
         panel
             .child(
                 div()
-                    .id("server-content")
+                    .id((
+                        "server-content",
+                        cloud.page * 4
+                            + usize::from(cloud.local) * 2
+                            + usize::from(matches!(
+                                cloud.editing,
+                                Some(Edit::NewCopy(..) | Edit::Create | Edit::UploadCopies)
+                            )),
+                    ))
                     .w_full()
                     .flex_1()
                     .min_h_0()
@@ -214,7 +226,10 @@ impl NoteApp {
                         .font_weight(FontWeight::BOLD),
                 ),
             )
-            .child(caption("Sign in to transfer notes between computers.", cx))
+            .child(caption(
+                "Create, edit and transfer notes across computers.",
+                cx,
+            ))
             .child(
                 v_flex()
                     .gap_1()
@@ -280,123 +295,256 @@ impl NoteApp {
             .into_any_element()
     }
 
-    fn selection_card(&self, cx: &mut Context<Self>) -> AnyElement {
-        let cloud = &self.cloud;
-        let busy = cloud.pending.is_some() || cloud.stale;
-        let mut card = v_flex()
-            .w_full()
-            .gap_2()
-            .p_3()
-            .rounded_lg()
-            .bg(cx.theme().muted);
-        if let Some((_, title, _)) = &cloud.selected {
-            card = card.child(
-                h_flex()
-                    .gap_2()
-                    .child(Icon::new(IconName::CloudUpload))
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title.clone()),
-                    ),
-            );
-            if matches!(cloud.editing, Some(Edit::NewCopy)) {
-                return card.child(caption("Create a separate server file and link this local note to it? The old server file will remain.",cx))
-                    .child(self.confirm_buttons("Create copy",false,cx)).into_any_element();
-            }
-            let mut actions = h_flex().gap_2().flex_wrap();
-            if cloud.can_update() {
-                actions = actions.child(
-                    Button::new("update")
-                        .primary()
-                        .label("Update linked copy")
-                        .disabled(busy)
-                        .on_click(cx.listener(|app, _, _, cx| app.upload(false, cx))),
-                );
-            }
-            card = card.child(caption(cloud.selection_help(), cx)).child(
-                actions.child(
-                    Button::new("new-copy")
-                        .label("Upload as new")
-                        .disabled(busy)
-                        .on_click(cx.listener(|app, _, _, cx| app.upload(true, cx))),
-                ),
-            );
-        } else {
-            card = card.child(caption(cloud.selection_help(), cx));
-        }
-        card.into_any_element()
+    pub(in crate::app) fn server_save_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        Button::new("server-save")
+            .small()
+            .primary()
+            .icon(IconName::CloudUpload)
+            .label(if self.cloud.pending.is_some() {
+                "Saving…"
+            } else {
+                "Save to server"
+            })
+            .disabled(self.cloud.pending.is_some())
+            .on_click(cx.listener(|app, _, _, cx| app.save_server_note(cx)))
+            .into_any_element()
     }
 
     fn library(&self, cx: &mut Context<Self>) -> AnyElement {
         let cloud = &self.cloud;
-        let search = &cloud.fields.as_ref().unwrap().search;
-        let matches = cloud.matching(&search.read(cx).value());
-        let pages = matches.len().div_ceil(PAGE).max(1);
+        let busy = cloud.pending.is_some();
+        let blocked = busy || cloud.stale;
+        let fields = cloud.fields.as_ref().unwrap();
+        let query = fields.search.read(cx).value().trim().to_lowercase();
+        let locals: Vec<_> = self.home.entries().iter().filter(|e| !e.gone).collect();
+        let local_total = locals.len();
+        let locals: Vec<_> = locals
+            .into_iter()
+            .filter(|e| {
+                e.shown_title().to_lowercase().contains(&query)
+                    || e.document
+                        .as_ref()
+                        .is_some_and(|d| d.to_lowercase().contains(&query))
+            })
+            .collect();
+        let files = cloud.matching(&query);
+        let count = if cloud.local {
+            locals.len()
+        } else {
+            files.len()
+        };
+        let pages = count.div_ceil(PAGE).max(1);
         let page = cloud.page.min(pages - 1);
-        let mut content = v_flex()
-            .w_full()
-            .gap_3()
-            .child(self.selection_card(cx))
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .justify_between()
-                    .child(
-                        Label::new(format!("Server library  ·  {}", matches.len()))
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD),
-                    )
-                    .child(
-                        div().w(px(260.)).child(
-                            Input::new(search)
-                                .aria_label("Search server notes")
-                                .prefix(Icon::new(IconName::Search))
-                                .cleanable(true),
-                        ),
-                    ),
+        let selected = if cloud.local {
+            cloud.uploads.len()
+        } else {
+            cloud.downloads.len()
+        };
+        let mut tabs = h_flex().flex_wrap().gap_2().items_center();
+        for (key, label, local, icon) in [
+            (
+                "remote",
+                format!("Server notes  ·  {}", cloud.files.len()),
+                false,
+                IconName::Cloud,
+            ),
+            (
+                "computer",
+                format!("This computer  ·  {local_total}"),
+                true,
+                IconName::FolderOpen,
+            ),
+        ] {
+            let tab = Button::new(key).icon(icon).label(label).on_click(
+                cx.listener(move |app, _, window, cx| app.switch_browser(local, window, cx)),
             );
-        if matches.is_empty() {
-            let (title, help) = if cloud.stale {
-                ("Library unavailable", "Refresh to load server notes.")
-            } else if cloud.pending.is_some() {
-                ("Loading notes…", "")
-            } else if cloud.files.is_empty() {
-                (
-                    "No server notes yet",
-                    "Select a local note to make your first upload.",
-                )
+            tabs = tabs.child(if cloud.local == local {
+                tab.primary()
             } else {
+                tab.ghost()
+            });
+        }
+        tabs = tabs
+            .child(div().flex_1())
+            .when(!cloud.local && !cloud.files.is_empty(), |bar| {
+                bar.child(
+                    Button::new("upload-here")
+                        .icon(IconName::CloudUpload)
+                        .label("Upload")
+                        .on_click(
+                            cx.listener(|app, _, window, cx| app.switch_browser(true, window, cx)),
+                        ),
+                )
+            })
+            .child(
+                Button::new("create-server-note")
+                    .icon(IconName::Plus)
+                    .label("New server note")
+                    .disabled(blocked)
+                    .on_click(cx.listener(|app, _, window, cx| app.begin_create(window, cx))),
+            );
+        let mut screen = v_flex().w_full().gap_3().child(tabs);
+        match &cloud.editing {
+            Some(Edit::Create) => {
+                screen=screen.child(v_flex().gap_2().rounded_lg().bg(cx.theme().muted).p_4()
+                    .child(heading("New blank server note"))
+                    .child(Input::new(&fields.title).aria_label("New server note name"))
+                    .child(caption("A linked working copy will open here. Use Save to server to publish edits.",cx))
+                    .child(self.confirm_buttons("Create and open",false,cx)));
+            }
+            Some(Edit::NewCopy(..) | Edit::UploadCopies) => {
+                let detail = match &cloud.editing {
+                    Some(Edit::NewCopy(_, title)) => {
+                        format!("Upload “{title}” as a separate server note?")
+                    }
+                    _ => format!("Create {selected} separate server notes?"),
+                };
+                screen=screen.child(v_flex().gap_2().rounded_lg().bg(cx.theme().muted).p_4()
+                    .child(heading(detail))
+                    .child(caption("The local notes will link to the new copies. Existing server notes stay unchanged.",cx))
+                    .child(self.confirm_buttons("Upload as new",false,cx)));
+            }
+            _ => {}
+        }
+        let help = if cloud.local {
+            "Upload creates a new server note. Update server saves changes to the linked version."
+        } else {
+            "Open to edit, or download an additional local copy. Upload from This computer."
+        };
+        let mut tools = h_flex()
+            .w_full()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                div().w(px(245.)).child(
+                    Input::new(&fields.search)
+                        .aria_label("Search notes")
+                        .prefix(Icon::new(IconName::Search))
+                        .cleanable(true),
+                ),
+            )
+            .child(div().flex_1());
+        let paths: Vec<_> = locals.iter().map(|e| e.folder.clone()).collect();
+        let ids: Vec<_> = files.iter().map(|f| f.version.id.clone()).collect();
+        if count > 0 {
+            tools = tools.child(
+                Button::new("select-all")
+                    .small()
+                    .ghost()
+                    .label(if query.is_empty() {
+                        "Select all"
+                    } else {
+                        "Select results"
+                    })
+                    .disabled(busy)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if app.cloud.local {
+                            app.cloud.uploads.extend(paths.iter().cloned())
+                        } else {
+                            app.cloud.downloads.extend(ids.iter().cloned())
+                        }
+                        app.cloud.editing = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        if selected > 0 {
+            tools = tools
+                .child(
+                    Button::new("clear-selection")
+                        .small()
+                        .ghost()
+                        .label("Clear")
+                        .disabled(busy)
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            if app.cloud.local {
+                                app.cloud.uploads.clear()
+                            } else {
+                                app.cloud.downloads.clear()
+                            }
+                            app.cloud.editing = None;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("transfer-selected")
+                        .primary()
+                        .small()
+                        .disabled(blocked)
+                        .label(if cloud.local {
+                            format!("Upload as new ({selected})")
+                        } else {
+                            format!("Download ({selected})")
+                        })
+                        .on_click(cx.listener(|app, _, _, cx| app.batch(false, cx))),
+                );
+        }
+        screen = screen.child(caption(help, cx)).child(tools);
+        let mut rows = v_flex()
+            .w_full()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().title_bar);
+        if count == 0 {
+            let (title, detail) = if !query.is_empty() {
                 (
                     "No matching notes",
-                    "Try a different title or clear the search.",
+                    "Clear the search to see the full list.",
+                )
+            } else if cloud.local {
+                (
+                    "No local notes",
+                    "Download a server note or create a note on this computer.",
+                )
+            } else if cloud.stale {
+                ("Library unavailable", "Refresh to try again.")
+            } else if busy {
+                ("Loading…", "")
+            } else {
+                (
+                    "Your server library is empty",
+                    "Start a blank note or choose notes from this computer.",
                 )
             };
-            content = content.child(
-                v_flex()
-                    .items_center()
-                    .py_8()
-                    .gap_2()
-                    .child(Icon::new(IconName::Cloud))
-                    .child(heading(title))
-                    .child(caption(help, cx)),
-            );
+            let mut empty = v_flex()
+                .items_center()
+                .gap_3()
+                .py_8()
+                .child(Icon::new(IconName::Cloud))
+                .child(heading(title))
+                .child(caption(detail, cx));
+            if !cloud.local && !busy && query.is_empty() {
+                empty = empty.child(
+                    Button::new("empty-upload")
+                        .primary()
+                        .label("Upload from this computer")
+                        .disabled(blocked)
+                        .on_click(
+                            cx.listener(|app, _, window, cx| app.switch_browser(true, window, cx)),
+                        ),
+                );
+            }
+            rows = rows.child(empty);
         }
-        let mut rows = v_flex().w_full().rounded_lg().bg(cx.theme().title_bar);
-        for file in matches.into_iter().skip(page * PAGE).take(PAGE) {
-            rows = rows.child(self.server_row(file, cx));
+        if cloud.local {
+            for (i, entry) in locals.into_iter().enumerate().skip(page * PAGE).take(PAGE) {
+                rows = rows.child(self.local_row(entry, i, cx));
+            }
+        } else {
+            for file in files.into_iter().skip(page * PAGE).take(PAGE) {
+                rows = rows.child(self.server_row(file, cx));
+            }
         }
-        content = content.child(rows);
         if pages > 1 {
-            content = content.child(
+            screen = screen.child(
                 h_flex()
                     .gap_2()
                     .justify_center()
                     .child(
                         Button::new("prev")
+                            .small()
                             .label("Previous")
                             .disabled(page == 0)
                             .on_click(cx.listener(move |app, _, _, cx| {
@@ -405,9 +553,10 @@ impl NoteApp {
                                 cx.notify();
                             })),
                     )
-                    .child(caption(format!("{} / {pages}", page + 1), cx))
+                    .child(caption(format!("Page {} of {pages}", page + 1), cx))
                     .child(
                         Button::new("next")
+                            .small()
                             .label("Next")
                             .disabled(page + 1 >= pages)
                             .on_click(cx.listener(move |app, _, _, cx| {
@@ -418,7 +567,134 @@ impl NoteApp {
                     ),
             );
         }
-        content.into_any_element()
+        screen.child(rows).into_any_element()
+    }
+
+    fn local_row(
+        &self,
+        entry: &crate::recent::Recent,
+        i: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let cloud = &self.cloud;
+        let busy = cloud.pending.is_some() || cloud.stale;
+        let path = &entry.folder;
+        let linked = cloud.links.contains_key(path);
+        let version = cloud.current(path).cloned();
+        let status = if let Some(v) = &version {
+            format!("Linked · v{} · {}", v.rev, entry.counts())
+        } else if let Some(v) = cloud.linked(path) {
+            if cloud.stale {
+                "Refresh to check version".into()
+            } else if let Some(f) = cloud.files.iter().find(|f| f.version.id == v.id) {
+                format!(
+                    "Local v{} · Server v{} · Update blocked",
+                    v.rev, f.version.rev
+                )
+            } else {
+                "Server note missing · Local copy kept".into()
+            }
+        } else if linked {
+            "Linked to another server".into()
+        } else {
+            format!("Local only · {}", entry.counts())
+        };
+        let weak = cx.weak_entity();
+        let folder = path.clone();
+        let mut row = h_flex()
+            .id(("local-row", i))
+            .w_full()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .p_3()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                Checkbox::new(("pick-local", i))
+                    .checked(cloud.uploads.contains(path))
+                    .disabled(busy)
+                    .accessibility_label(entry.shown_title())
+                    .on_change(move |checked, _, cx| {
+                        weak.update(cx, |app, cx| {
+                            if *checked {
+                                app.cloud.uploads.insert(folder.clone());
+                            } else {
+                                app.cloud.uploads.remove(&folder);
+                            }
+                            app.cloud.editing = None;
+                            cx.notify();
+                        })
+                        .ok();
+                    }),
+            )
+            .child(Icon::new(if version.is_some() {
+                IconName::CloudCheck
+            } else {
+                IconName::FileText
+            }))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(170.))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(entry.shown_title()),
+                    )
+                    .child(caption(status, cx)),
+            );
+        if let Some(v) = version {
+            let folder = path.clone();
+            let title = entry.shown_title();
+            let edit_path = path.clone();
+            row = row
+                .child(
+                    Button::new(("edit-local", i))
+                        .small()
+                        .ghost()
+                        .label("Edit")
+                        .disabled(busy)
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.start_server_editor(edit_path.clone(), cx)
+                        })),
+                )
+                .child(
+                    Button::new(("push", i))
+                        .small()
+                        .primary()
+                        .label("Update server")
+                        .disabled(busy)
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.transfer(
+                                Task::Upload(folder.clone(), title.clone(), Some(v.clone())),
+                                cx,
+                            )
+                        })),
+                );
+        }
+        let folder = path.clone();
+        let title = entry.shown_title();
+        let button = Button::new(("upload", i))
+            .small()
+            .icon(IconName::CloudUpload)
+            .disabled(busy)
+            .label(if linked { "Upload as new" } else { "Upload" })
+            .on_click(cx.listener(move |app, _, _, cx| {
+                if linked {
+                    app.cloud.editing = Some(Edit::NewCopy(folder.clone(), title.clone()));
+                    cx.notify();
+                } else {
+                    app.transfer(Task::Upload(folder.clone(), title.clone(), None), cx)
+                }
+            }));
+        row.child(if linked {
+            button.ghost()
+        } else {
+            button.primary()
+        })
+        .into_any_element()
     }
 
     fn confirm_buttons(
@@ -455,11 +731,25 @@ impl NoteApp {
         let cloud = &self.cloud;
         let busy = cloud.pending.is_some() || cloud.stale;
         let id = &file.version.id;
-        let linked = cloud.selected.as_ref().is_some_and(|(_, _, l)| {
-            l.as_ref().is_some_and(|l| {
-                l.version.id == *id && cloud.session.as_ref().is_some_and(|s| s.origin == l.origin)
-            })
-        });
+        let linked = cloud.working_copy(&file.version).is_some();
+        let weak = cx.weak_entity();
+        let key = id.clone();
+        let check = Checkbox::new(ElementId::Name(format!("pick-{id}").into()))
+            .checked(cloud.downloads.contains(id))
+            .disabled(busy)
+            .accessibility_label(file.title.clone())
+            .on_change(move |checked, _, cx| {
+                weak.update(cx, |app, cx| {
+                    if *checked {
+                        app.cloud.downloads.insert(key.clone());
+                    } else {
+                        app.cloud.downloads.remove(&key);
+                    }
+                    app.cloud.editing = None;
+                    cx.notify();
+                })
+                .ok();
+            });
         let description = format!(
             "{}v{}  ·  {}  ·  {}",
             if linked { "Linked  ·  " } else { "" },
@@ -471,6 +761,7 @@ impl NoteApp {
             .gap_2()
             .flex_1()
             .min_w(px(175.))
+            .child(check)
             .child(Icon::new(if linked {
                 IconName::CloudCheck
             } else {
@@ -489,6 +780,7 @@ impl NoteApp {
                     .child(caption(description, cx)),
             );
         let mut row = v_flex()
+            .id(ElementId::Name(format!("remote-row-{id}").into()))
             .w_full()
             .flex_none()
             .gap_2()
@@ -519,16 +811,30 @@ impl NoteApp {
                 .into_any_element(),
             _ => {
                 let download = file.clone();
-                let mut actions = h_flex().gap_1().flex_wrap().child(
-                    Button::new(ElementId::Name(format!("get-{id}").into()))
-                        .small()
-                        .icon(IconName::Download)
-                        .label("Download copy")
-                        .disabled(busy)
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.transfer(Task::Download(download.clone()), cx)
-                        })),
-                );
+                let open = file.clone();
+                let mut actions = h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(
+                        Button::new(ElementId::Name(format!("open-{id}").into()))
+                            .small()
+                            .primary()
+                            .label(if linked { "Resume" } else { "Open" })
+                            .disabled(busy)
+                            .on_click(
+                                cx.listener(move |app, _, _, cx| app.open_remote(open.clone(), cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(format!("get-{id}").into()))
+                            .small()
+                            .icon(IconName::Download)
+                            .label("Download")
+                            .disabled(busy)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.transfer(Task::Download(download.clone()), cx)
+                            })),
+                    );
                 for (label, delete) in [("Rename", false), ("Delete", true)] {
                     let v = file.version.clone();
                     let text = file.title.clone();

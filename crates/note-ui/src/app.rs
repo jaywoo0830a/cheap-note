@@ -4574,6 +4574,7 @@ impl NoteApp {
         // answer could contradict.
         let _ = self.ink.go_to(self.page_index);
 
+        self.cloud.editor = None;
         self.note = Some(note);
         self.writer = Some(writer);
         self.home.hide();
@@ -4689,6 +4690,7 @@ impl NoteApp {
         }
 
         self.home.show();
+        self.return_from_server_editor(cx);
         self.start_scan(cx);
         // Escape is a keypress, so no reading will arrive to notice the screen: the ghost and the pointer
         // are told here (see [`Self::publish_cursor`]).
@@ -4754,6 +4756,7 @@ impl NoteApp {
 
         if keys::is_primary(keystroke.modifiers, cx) {
             match keystroke.key.as_str() {
+                "l" if keystroke.modifiers.shift => self.show_cloud(window, cx),
                 "n" => self.new_blank_sheet(cx),
                 "o" => self.prompt_for_pdf(cx),
                 "s" => self.save(cx),
@@ -4998,6 +5001,7 @@ impl NoteApp {
     /// note to another, which is the one thing [`crate::settings`] exists to have none of. See
     /// [`Settings::to_shipped`] for the two things kept anyway, and why each is not the note's to choose.
     pub(crate) fn new_blank_sheet(&mut self, cx: &mut Context<Self>) {
+        self.cloud.editor = None;
         self.close_page();
 
         self.note = None;
@@ -5158,6 +5162,9 @@ impl NoteApp {
             }
             "n" => self.new_blank_sheet(cx),
             "o" => self.prompt_for_pdf(cx),
+            "s" if self.cloud.editor.is_some() && !keystroke.modifiers.shift => {
+                self.save_server_note(cx)
+            }
             "s" => self.save(cx),
             // The measurement session, on the letter with nothing else to mean: `M` for measure. The
             // sheet's own key, like these, because a session is measured *while* writing — and one key
@@ -6089,6 +6096,10 @@ impl NoteApp {
             )
             .into_any_element(),
         );
+
+        if self.cloud.editor.is_some() {
+            actions.push(self.server_save_button(cx));
+        }
 
         // The bar's own switches: what is shown of the *interface*, and nothing about the writer. The pen's
         // ghost is deliberately not one of them — it is the cursor, and a pen with none is not a state
@@ -7203,6 +7214,7 @@ impl Render for NoteApp {
             // Once per frame: the list is handed what the index holds, given the keyboard when the
             // screen has just appeared, and scrolled to the note the app came from.
             if self.cloud.open {
+                self.cloud.restore_focus(window, cx);
                 return self.cloud_view(cx);
             }
             self.home.settle(window, cx);

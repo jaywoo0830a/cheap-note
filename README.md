@@ -52,8 +52,14 @@ boundaries, see [Architecture](doc/ARCHITECTURE.md).
 
 ## Server library
 
-Run the sibling cheap-note-server project and open **Server** on the home screen.
-Sign in to the same HTTPS address on each computer. Tick one local note, then choose
-**Upload as new** or **Update linked copy**. **Download copy** always creates a new
-local note. Transfers are manual. The server rejects updates from stale copies.
-See the server project's README for setup, backup and conflict handling.
+Choose **Server** on the home screen and sign in to the same HTTPS address on each
+computer. **New server note** opens a linked working copy. Use **Save to server** to
+publish edits, then press Escape to return to the library.
+
+- **Server notes** offers Open or Resume, Download, Rename and Delete.
+- **This computer** lets you pick local notes, upload new copies and update a linked version.
+- Check multiple notes to transfer them together. Downloads always create separate local copies.
+- A stale version cannot replace a newer server copy. Save local edits as a new note to preserve both.
+
+See the [Korean walkthrough and shortcuts](doc/SERVER-KO.md) and the sibling
+cheap-note-server README for Docker setup and backup.

@@ -1131,17 +1131,17 @@ impl Home {
                     .on_click(cx.listener(|app, _, _, cx| app.export_selection(cx))),
             )
             .child(
-                Button::new("home-server")
-                    .ghost()
-                    .label("Server")
-                    .on_click(cx.listener(|app, _, window, cx| app.show_cloud(window, cx))),
-            )
-            .child(
                 Button::new("home-import")
                     .ghost()
                     .icon(IconName::FolderInput)
                     .label("Import\u{2026}")
                     .on_click(cx.listener(|app, _, _, cx| app.import_selection(cx))),
+            )
+            .child(
+                Button::new("home-server")
+                    .ghost()
+                    .label("Server")
+                    .on_click(cx.listener(|app, _, window, cx| app.show_cloud(window, cx))),
             )
             .into_any_element()
     }

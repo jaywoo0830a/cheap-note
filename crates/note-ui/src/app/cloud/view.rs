@@ -402,12 +402,12 @@ impl NoteApp {
                 screen=screen.child(v_flex().gap_2().rounded_lg().bg(cx.theme().muted).p_4()
                     .child(heading(detail))
                     .child(caption("The local notes will link to the new copies. Existing server notes stay unchanged.",cx))
-                    .child(self.confirm_buttons("Upload as new",false,cx)));
+                    .child(self.confirm_buttons("Save as new",false,cx)));
             }
             _ => {}
         }
         let help = if cloud.local {
-            "Upload creates a new server note. Update server saves changes to the linked version."
+            "Save to server keeps one note. Save as new creates a separate server note."
         } else {
             "Open to edit, or download an additional local copy. Upload from This computer."
         };
@@ -472,10 +472,15 @@ impl NoteApp {
                         .primary()
                         .small()
                         .disabled(blocked)
-                        .label(if cloud.local {
-                            format!("Upload as new ({selected})")
+                        .icon(if cloud.local {
+                            IconName::CopyPlus
                         } else {
-                            format!("Download ({selected})")
+                            IconName::CloudDownload
+                        })
+                        .label(if cloud.local {
+                            format!("Save as new ({selected})")
+                        } else {
+                            format!("Download copies ({selected})")
                         })
                         .on_click(cx.listener(|app, _, _, cx| app.batch(false, cx))),
                 );
@@ -664,7 +669,9 @@ impl NoteApp {
                     Button::new(("push", i))
                         .small()
                         .primary()
-                        .label("Update server")
+                        .icon(IconName::CloudUpload)
+                        .label("Save to server")
+                        .tooltip("Save changes to the linked server note without making a copy.")
                         .disabled(busy)
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.transfer(
@@ -678,9 +685,22 @@ impl NoteApp {
         let title = entry.shown_title();
         let button = Button::new(("upload", i))
             .small()
-            .icon(IconName::CloudUpload)
+            .icon(if linked {
+                IconName::CopyPlus
+            } else {
+                IconName::CloudUpload
+            })
             .disabled(busy)
-            .label(if linked { "Upload as new" } else { "Upload" })
+            .label(if linked {
+                "Save as new"
+            } else {
+                "Save to server"
+            })
+            .tooltip(if linked {
+                "Create a separate server note and link this local copy to it."
+            } else {
+                "Create a server note from this local note."
+            })
             .on_click(cx.listener(move |app, _, _, cx| {
                 if linked {
                     app.cloud.editing = Some(Edit::NewCopy(folder.clone(), title.clone()));
@@ -828,8 +848,11 @@ impl NoteApp {
                     .child(
                         Button::new(ElementId::Name(format!("get-{id}").into()))
                             .small()
-                            .icon(IconName::Download)
-                            .label("Download")
+                            .icon(IconName::CloudDownload)
+                            .label("Download copy")
+                            .tooltip(
+                                "Save a new copy on this computer. Existing notes stay unchanged.",
+                            )
                             .disabled(busy)
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.transfer(Task::Download(download.clone()), cx)

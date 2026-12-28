@@ -280,12 +280,6 @@ fn the_soft_edge_wraps_the_body() {
     );
 }
 
-/// The body is faint while the pen hovers and heavier the moment it lands — so hovering is legible at the weight it is
-/// drawn at, and touching down is a change in the rod rather than in a dot nobody can see.
-///
-/// The nib mark cannot report either of those. It is filled in the ink's own colour, so the moment the pen touches down
-/// the dot stops being a marker and becomes the ink's own edge, which on a page of ink is no change at all. The rod is
-/// the part of the ghost that changes, and these two weights are the whole of the change.
 #[test]
 fn the_body_darkens_when_the_pen_lands() {
     // Read into bindings rather than compared in place: these are constants, and a comparison the compiler folds is one
@@ -366,44 +360,6 @@ fn an_ordinary_grip_draws_a_body_at_its_full_weight() {
     );
 }
 
-/// The soft layers are wider and fainter than what they sit under, and the nib mark stays the
-/// strongest thing drawn: this is what keeps the cursor a hint rather than a blot.
-///
-/// Asserted against local bindings rather than against the constants directly, because these are
-/// *constants*: `assert!(NIB_BLOOM_SPREAD > 0.0)` is a comparison the compiler folds before clippy ever
-/// sees it, and a fold that came out false would stop the crate compiling rather than fail a test. Reading
-/// them into `let`s keeps the relations as checks on values a test can actually be run over — and it is
-/// the relations that matter, not the numbers.
-#[test]
-fn the_soft_layers_are_fainter_than_what_they_sit_under() {
-    let (bloom_spread, bloom_alpha) = (NIB_BLOOM_SPREAD, NIB_BLOOM_ALPHA);
-    let (halo_grow, halo_alpha) = (BODY_HALO_GROW, BODY_HALO_ALPHA);
-    // `BODY_AIR_ALPHA` is the fainter of the body's two weights, so if the edge is fainter than *that*, it is fainter
-    // than the body whichever state the rod is painted in.
-    let (nib_alpha, air_alpha) = (NIB_ALPHA, BODY_AIR_ALPHA);
-    let (radius_min, radius_max) = (NIB_RADIUS_MIN, NIB_RADIUS_MAX);
-
-    assert!(bloom_spread > 0.0, "the bloom reaches past the mark");
-    assert!(bloom_alpha < nib_alpha, "and is the fainter copy");
-    assert!(halo_grow > 0.0, "the body's edge reaches outward");
-    assert!(halo_alpha < air_alpha, "and is fainter than the body");
-    assert!(
-        air_alpha < nib_alpha,
-        "the body never competes with the nib"
-    );
-    assert!(
-        radius_min < radius_max,
-        "the mark has a range of sizes to move in"
-    );
-
-    for alpha in [nib_alpha, bloom_alpha, air_alpha, halo_alpha] {
-        assert!(
-            (0.0..1.0).contains(&alpha),
-            "{alpha} is not an opacity a shape can be painted with"
-        );
-    }
-}
-
 /// Whatever the window's DPI, the ghost lands on the ink.
 #[test]
 fn the_dpi_scale_is_applied_once() {
@@ -438,7 +394,7 @@ fn the_mark_is_half_the_line_in_hand() {
     );
     assert_eq!(
         nib_radius_for_width(18.0),
-        NIB_RADIUS_MAX,
+        9.0,
         "and a highlighter's mark is half its own band"
     );
     assert_eq!(
@@ -451,4 +407,115 @@ fn the_mark_is_half_the_line_in_hand() {
         NIB_RADIUS_MIN,
         "and a width that arrived as nonsense is not a hole in the window"
     );
+}
+
+#[derive(Debug, PartialEq)]
+struct Circle {
+    centre: [f32; 2],
+    inner: f32,
+    outer: f32,
+    rgb: u32,
+    alpha: f32,
+}
+
+/// Compare rendered circles even when the device supplies no tilt.
+fn circles(sample: Reading, screen: &crate::platform::Screen) -> Vec<Circle> {
+    let cursor = PenCursor::from_sample(sample, screen.scale).unwrap();
+    let mut result = Vec::new();
+    let nib = cursor.position().map(|x| x * screen.scale);
+    Mark::new(cursor, screen).paint(nib, screen.scale, |shape, rgb, alpha| {
+        if let Shape::Circle {
+            centre,
+            inner,
+            outer,
+        } = shape
+        {
+            result.push(Circle {
+                centre,
+                inner,
+                outer,
+                rgb,
+                alpha,
+            });
+        }
+    });
+    result
+}
+
+#[test]
+fn tools_and_contact_are_distinct_without_tilt() {
+    use crate::{ink::Tool, platform::Screen};
+    let mut seen = Vec::new();
+    for tool in [Tool::Pen, Tool::Highlighter, Tool::Eraser, Tool::Lasso] {
+        let screen = Screen {
+            tool,
+            nib_radius: 5.0,
+            eraser_radius: 14.0,
+            ..Screen::default()
+        };
+        for phase in [Phase::Hover, Phase::Move] {
+            let guide = circles(reading(phase, None), &screen);
+            assert!(!guide.is_empty());
+            assert!(!seen.contains(&guide), "{tool:?} {phase:?}");
+            seen.push(guide);
+        }
+    }
+}
+
+#[test]
+fn a_hardware_eraser_previews_the_same_radius_as_the_toolbar() {
+    use crate::{ink::Tool, platform::Screen};
+    let screen = Screen {
+        tool: Tool::Lasso,
+        eraser_radius: 17.5,
+        ..Screen::default()
+    };
+    let sample = reading(Phase::Hover, None);
+    let expected = circles(
+        sample,
+        &Screen {
+            tool: Tool::Eraser,
+            ..screen
+        },
+    );
+    for (inverted, eraser) in [(true, false), (false, true), (true, true)] {
+        let actual = circles(
+            Reading {
+                inverted,
+                eraser,
+                ..sample
+            },
+            &screen,
+        );
+        assert_eq!(actual, expected);
+        assert!(actual
+            .iter()
+            .any(|circle| (circle.inner + circle.outer) * 0.5 == 17.5));
+    }
+}
+
+#[test]
+fn every_marker_band_scales_with_density_and_keeps_its_anchor() {
+    use crate::{ink::Tool, platform::Screen};
+    let sample = Reading {
+        pixel: Point::new(83.25, 57.75),
+        ..reading(Phase::Hover, None)
+    };
+    for unit in [0.5, 1.0, 2.0] {
+        for scale in [1.0, 1.5, 2.0] {
+            for width in [13.5, 18.0, 27.0, 36.0, 72.0] {
+                let screen = Screen {
+                    tool: Tool::Highlighter,
+                    scale,
+                    unit,
+                    nib_radius: nib_radius_for_width(width),
+                    ..Screen::default()
+                };
+                let guide = circles(sample, &screen);
+                let band = guide.iter().find(|c| c.inner == 0.0).unwrap();
+                assert_eq!(band.centre, [83.25, 57.75]);
+                assert_eq!(band.outer, width * scale * 0.5);
+            }
+        }
+    }
 }

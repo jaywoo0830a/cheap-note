@@ -48,6 +48,11 @@
 #[cfg(windows)]
 mod platform;
 
+// Run the same overlay pixel tests on non-Windows development machines.
+#[cfg(all(test, not(windows)))]
+#[path = "platform/cursor_overlay.rs"]
+mod cursor_overlay;
+
 #[cfg(windows)]
 fn main() {
     // The release profile is `panic = "abort"` and the image is a windows-subsystem one, so a panic

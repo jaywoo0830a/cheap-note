@@ -160,6 +160,11 @@ pub struct Reading {
 }
 
 impl Reading {
+    /// The physical eraser overrides the selected tool for ink and its preview.
+    pub(crate) fn uses_eraser(&self) -> bool {
+        self.eraser || self.inverted
+    }
+
     /// A reading of nothing but a position: what a test, or a platform with no sensors, can say.
     pub const fn at(phase: Phase, pixel: Point) -> Self {
         Reading {

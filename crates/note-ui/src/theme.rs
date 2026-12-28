@@ -2,6 +2,9 @@
 //! All UI text uses the bundled Google Sans Flex and platform glyph fallback.
 //! Paper, ink and highlighter colours belong to the document and stay separate.
 
+/// Primary action colour shared with the native canvas cursor.
+pub(crate) const PRIMARY_RGB: u32 = 0x21_5B_BF;
+
 mod palette;
 use palette::palette;
 use std::borrow::Cow;

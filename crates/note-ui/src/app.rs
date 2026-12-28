@@ -3443,15 +3443,12 @@ impl NoteApp {
             // The interface scale, for the ghost's body only. The nib mark is the ink's width, and
             // ink does not follow the interface (see `doc/DESIGN.md` §7.5).
             unit: self.metrics.scale.factor(),
-            // The ghost's mark is the colour in hand: the dot says what the next stroke will be
-            // written in, which is what a reader looks at it for. The *halo* is the app's answer for
-            // the paper, so a mark that would vanish on it — white ink, a highlighter's pale yellow —
-            // still has an edge to be found by (see [`Screen::halo`]).
+            tool: self.ink.mode(),
+            eraser_radius: self.settings.erase_radius * self.view.zoom(),
             colour: self.ink_colour_in_hand(),
-            halo: contrast_color(self.settings.page_color) & 0x00FF_FFFF,
-            // And how thick that stroke will be, for the same reason: the mark is a preview of the
-            // ink, so a heavy pen's dot is heavy (see [`Self::nib_width`]).
-            nib_radius: nib_radius_for_width(self.nib_width()),
+            dark_paper: relative_luminance(self.settings.page_color) <= 0.5,
+            // Page zoom scales the ink independently of the toolbar.
+            nib_radius: nib_radius_for_width(self.nib_width() * self.view.zoom()),
             // The line above which a reading belongs to a control rather than to the page: the bar's
             // own edge, as the ink and the pointer rule ask for it ([`Self::bar_edge`]), in physical
             // pixels. One line, three consumers — the ghost that is drawn below it, the ink that is
@@ -3475,20 +3472,13 @@ impl NoteApp {
         });
     }
 
-    /// How thick the line in hand is, in logical pixels: what the ghost cursor's nib mark is sized by.
-    ///
-    /// The pen's *widest* line rather than the pressure of the moment — the weight is a setting and a pressure is a
-    /// measurement, and a mark that grew and shrank as the hand pressed and eased would be a mark that never meant the
-    /// same thing twice. It is the weight that makes it interesting: switching from `Fine` to `Heavy` grows the dot,
-    /// which is the one way the pen's thickness can be seen without putting ink on the page.
-    ///
-    /// A marker lays one width and ignores the pen's, so it is asked for its own band; the eraser and the lasso lay
-    /// nothing, and are shown the pen's mark, because it is the pen whose weight the reader set — a dot the size of
-    /// what a lasso encloses would be a smear rather than a cursor.
+    /// Maximum pen width or constant marker width in page coordinates.
+    /// Keep the preview steady as pressure changes during a stroke.
     fn nib_width(&self) -> f32 {
         match self.ink.mode() {
             Tool::Highlighter => self.settings.highlighter_weight.width(),
-            Tool::Pen | Tool::Eraser | Tool::Lasso => self.settings.width_for_pressure(Some(1.0)),
+            Tool::Pen => self.settings.width_for_pressure(Some(1.0)),
+            Tool::Eraser | Tool::Lasso => 0.0,
         }
     }
 

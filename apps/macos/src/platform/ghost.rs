@@ -7,26 +7,11 @@
 
 use std::sync::Mutex;
 
-use note_ui::cursor::PenCursor;
+use note_ui::cursor::{Mark, PenCursor};
 use note_ui::input::Reading;
 use note_ui::platform::{GhostFeed, Screen};
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
-
-/// What the canvas draws for the pen.
-#[derive(Clone, Copy)]
-pub struct Mark {
-    /// Where the nib is, and how the pen leans — in logical window pixels.
-    pub cursor: PenCursor,
-    /// The ink in hand, `0xRRGGBB`: what the next stroke will be written in.
-    pub colour: u32,
-    /// The paper's contrast colour, `0xRRGGBB`: the halo, and the body's faint passes.
-    pub halo: u32,
-    /// The nib's radius, in logical pixels: how thick the next line will be.
-    pub nib_radius: f32,
-    /// The interface scale's factor: the ghost's body follows it, the nib mark does not.
-    pub unit: f32,
-}
 
 /// What the view last said about the screen, and where the pen last was.
 struct State {
@@ -88,13 +73,7 @@ impl Ghost {
             return None;
         }
 
-        Some(Mark {
-            cursor,
-            colour: screen.colour & 0x00FF_FFFF,
-            halo: screen.halo & 0x00FF_FFFF,
-            nib_radius: screen.nib_radius,
-            unit: screen.unit,
-        })
+        Some(Mark::new(cursor, &screen))
     }
 
     /// Whether this app is the one in front.
@@ -159,6 +138,12 @@ fn stationary_pen_survives_page_and_palette_transitions() {
         ghost.set_screen(screen);
         assert_eq!(ghost.canvas_cursor(), Some(!suppressed));
     }
+    let pen = ghost.mark().unwrap();
+    screen.tool = note_ui::ink::Tool::Lasso;
+    ghost.set_screen(screen);
+    let lasso = ghost.mark().unwrap();
+    assert_eq!(pen.cursor, lasso.cursor);
+    assert_ne!(pen, lasso);
     screen.controls.pills[0] = Some(ControlRect {
         left: 240.,
         top: 290.,

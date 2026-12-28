@@ -39,6 +39,7 @@ anyhow = "=1.0.104"
 pen-windows = { git = "https://github.com/jaywoo0830a/pen-windows", tag = "0.3.0", features = ["window-handle"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_System_LibraryLoader",
     # WM_SETCURSOR, SetCursor, HTCLIENT, IDC_ARROW, LoadCursorW: hiding the system pointer over
     # the client area while the pen is in range.
     "Win32_UI_WindowsAndMessaging",
@@ -92,3 +93,7 @@ sysinfo = "=0.40.3"
 # GPUI's own build script already uses for its manifest. See `build.rs`.
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "=3.0.11"
+
+[target.'cfg(not(windows))'.dev-dependencies]
+# The portable part of the Windows cursor overlay is also tested on macOS.
+note-ui = { path = "../../crates/note-ui" }

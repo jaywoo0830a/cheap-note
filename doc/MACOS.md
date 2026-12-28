@@ -211,8 +211,10 @@ the pen in hand, still apply to anything drawn from it:
   geometry's convention, so `pen.rs` negates the vertical component as it builds the app's `Reading`,
   flipped once at the seam; the geometry Windows also uses is untouched.
 
-The body is `PenCursor::body_shape()` in three passes — shadow (`BODY_SHADOW_DROP`), soft edge
-(`BODY_HALO_GROW`), then the body in the ink's colour — with the nib's bloom and mark on top.
+`cursor_vertices` consumes the shared `note_ui::cursor::Mark`. It fills the curved
+stylus contour with a triangle fan and draws hollow circles with pairs of triangles.
+The canvas keeps the inside of each ring clear over documents and ink.
+[The ghost cursor](VIEW.md#the-ghost-cursor) describes the four tools.
 
 ### 4.4 `platform/canvas.rs` + `platform/metal.rs` — `InkSurface`
 

@@ -85,14 +85,14 @@ pub struct Screen {
     /// Distinct from [`Self::scale`], which is the platform's density. The ghost's *body* follows
     /// this — it is an interface hint — while the nib mark keeps the ink's own width.
     pub unit: f32,
+    /// The selected tool. An inverted stylus can override it between frames.
+    pub tool: crate::ink::Tool,
+    /// Eraser hit radius at the current page zoom, including when using the back of the pen.
+    pub eraser_radius: f32,
     /// The colour the ghost's mark is drawn in, as `0xRRGGBB`.
     pub colour: u32,
-    /// The colour of the soft edge under it, and of the nib's bloom.
-    ///
-    /// The frame's own answer for the paper in front: the ghost's mark is the *ink's* colour, which
-    /// can be the colour of the paper it is drawn on, and this is what keeps a white pen or a
-    /// highlighter's pale yellow findable.
-    pub halo: u32,
+    /// Chooses a light or dark guide independently of the selected ink.
+    pub dark_paper: bool,
     /// How wide the ghost's nib mark is, in logical pixels: half the width of the line in hand.
     ///
     /// Published for the same reason the colour is — the view is the only thing that knows the pen's
@@ -171,7 +171,9 @@ impl Default for Screen {
             scale: 1.0,
             unit: 1.0,
             colour: 0x00_00_00,
-            halo: 0x00_00_00,
+            dark_paper: false,
+            tool: crate::ink::Tool::Pen,
+            eraser_radius: 0.0,
             nib_radius: crate::cursor::NIB_RADIUS_MIN,
             sheet_top: 0.0,
             controls: ControlRects::default(),
@@ -180,12 +182,8 @@ impl Default for Screen {
     }
 }
 
-/// The pen's mark at the nib: drawn as fast as the pen reports, and in a window of its own.
-///
-/// The one part of the view that does **not** wait for a frame. A ghost that arrived with the next
-/// painted frame would lag the nib by up to a frame, which is the difference between a cursor and a
-/// trailer; so the pen thread offers every batch straight to this, and the frame only says what the
-/// screen looks like ([`Screen`]).
+/// Latest input and screen state for the native cursor. Windows updates
+/// its overlay independently, while Metal submits the mark with the canvas.
 pub trait GhostFeed: Send + Sync {
     /// Offers the newest batch, from the pen thread.
     fn offer(&self, readings: &[Reading]);

@@ -1292,7 +1292,7 @@ impl InkDocument {
                     } else {
                         // The eraser end of a stylus always erases, whatever the bar has selected;
                         // everything else is the bar's answer (see [`Tool`]).
-                        let tool = if sample.eraser || sample.inverted {
+                        let tool = if sample.uses_eraser() {
                             Tool::Eraser
                         } else {
                             self.mode

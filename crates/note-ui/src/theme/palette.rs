@@ -19,7 +19,7 @@ pub(super) fn palette() -> ThemeConfig {
     // compile-time checks for every GPUI Kit field.
     let c = &mut theme.colors;
     macro_rules! roles {
-        ($hex:literal => $($field:ident),+ $(,)?) => {
+        ($hex:expr => $($field:ident),+ $(,)?) => {
             $(c.$field = Some($hex.into());)+
         };
     }
@@ -43,7 +43,7 @@ pub(super) fn palette() -> ThemeConfig {
     roles!("#18263C52" => overlay);
 
     // Interactive states
-    roles!("#215BBF" =>
+    roles!(format!("#{:06X}", super::PRIMARY_RGB) =>
         primary, button_primary, accent_foreground, sidebar_accent_foreground, sidebar_primary,
         ring, caret, info, list_highlight_foreground,
     );
@@ -52,7 +52,7 @@ pub(super) fn palette() -> ThemeConfig {
     roles!("#E3EEFF" => accent, sidebar_accent, list_active, button_active);
     roles!("#ECF1F8" => list_hover, secondary_hover, button_secondary_hover, button_hover);
     roles!("#D6E6FC" => secondary_active, button_secondary_active);
-    roles!("#215BBF30" => selection);
+    roles!(format!("#{:06X}30", super::PRIMARY_RGB) => selection);
     roles!("#00000000" => scrollbar, tab, list_active_border);
     roles!("#58698040" => scrollbar_thumb);
     roles!("#58698070" => scrollbar_thumb_hover);

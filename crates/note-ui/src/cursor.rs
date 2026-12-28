@@ -1,20 +1,8 @@
 //! The on-screen cursor: where the pen is, and the way it leans.
 //!
-//! ## Why the application draws the cursor
-//!
-//! A Windows cursor is a fixed bitmap. The system can choose *which* arrow to show; it cannot
-//! choose the angle, and there is no arrow that means "a pen held at 40 degrees". The pen is not a
-//! point — it is a stick held at an angle, and on a digitizer that reports tilt that angle is real
-//! data — so the only way to show it is to draw it. That is what this module describes: a ghost of
-//! the pen's body, drawn from the nib in the direction the pen leans, with a length that is the
-//! lean.
-//!
-//! ## What the platform does about it
-//!
-//! A Windows cursor is a fixed bitmap: the system can choose *which* cursor to show, never which
-//! angle, so a rotated cursor has to be drawn by the application — which is what this module is
-//! for. The system pointer itself is taken out of the way by [`crate::system_cursor`] while this
-//! ghost is drawn, so the ghost *is* the cursor rather than a marker beside one.
+//! The UI resolves the tool and geometry once for both native backends.
+//! macOS draws on the Metal canvas. Windows rasterises to a layered window.
+//! Neither backend needs to infer which tool the pen represents.
 //!
 //! ## The convention, which is the whole design
 //!
@@ -35,39 +23,13 @@
 //! no body shows at all; laid flat, the body is at its longest. So the *direction* of the ghost is
 //! the compass bearing of the lean, and its *length* is the angle.
 //!
-//! ## How it is drawn
-//!
-//! Not by a frame: the ghost is drawn in a window of its own, straight from the pen thread, by
-//! [`crate::cursor_overlay`] — a cursor is a *position*, and a frame is one frame too late for one.
-//! What this module owns is the shape, and it is the same shape either way.
-//!
-//! Two shapes, each with a soft edge: the pen's body — a slender spindle that swells away from the
-//! nib and ends in a round cap, drawn as three quadratic curves — and a mark at the nib that is as
-//! wide as the line in hand. The body is painted three times — a cast shadow, then its soft edge,
-//! then the body itself, widest and faintest first — and the mark twice, its bloom under it, so the
-//! ghost sits *in* the page rather than on top of it. That is the same trick the sheet's own shadow
-//! uses, in fewer steps, because this shape is small and is rebuilt on every reading the hand moves.
-//!
-//! The two shapes say different things, and are weighted for it. The nib mark is exact and nearly opaque, because it
-//! is where the ink will land *and how thick that ink will be* — it is drawn at the pen's own weight, so a heavier pen
-//! has a heavier dot (see [`nib_radius_for_width`]). The body is where the **state** is read: a nib on the paper is
-//! filled in the ink's own colour, so once the pen is down the mark looks exactly as it did in the air, and the rod is
-//! what says which of the two the pen is doing ([`PenCursor::body_alpha`]). It is faint while the pen hovers and heavier
-//! once it lands, so touching down is visible in the rod. Its shadow is what makes a faint rod findable on paper that is
-//! nearly the colour of the rod itself.
+mod mark;
+pub use mark::{Mark, Shape};
 
 use crate::input::{Phase, Reading, Tilt};
 
-/// How long the drawn body is, in logical pixels at 100%, when the pen is laid flat.
-///
-/// A real pen is about 140 mm, which at this sheet's scale is longer than a hand wants on screen,
-/// so the length is chosen for the eye and only the lean scales it. Shorter than a real pen, because
-/// a long rod competes with the page it is drawn on. The interface scale multiplies it; see
-/// [`PenCursor::body_shape_at`].
-/// Public because the ghost cursor is no longer drawn by the frame: the window it is drawn in has
-/// to be big enough for the body, and that is the longest this number can be (see
-/// [`crate::cursor_overlay`]).
-pub const BODY_LENGTH: f32 = 88.0;
+/// Maximum projected stylus length in logical pixels at 100% UI scale.
+pub const BODY_LENGTH: f32 = 60.0;
 
 /// The least lean that draws a body, in degrees.
 ///
@@ -85,14 +47,14 @@ const MIN_LEAN_DEGREES: f32 = 2.0;
 const FULL_LEAN_DEGREES: f32 = 8.0;
 
 /// How wide the drawn body is at the nib, in logical pixels at 100%.
-const BODY_NIB_WIDTH: f32 = 1.2;
+const BODY_NIB_WIDTH: f32 = 1.4;
 
 /// How wide the drawn body is at its far end, in logical pixels at 100%.
 ///
 /// The taper is what makes the shape read as a pen rather than as a smudge, and it is also what
 /// carries the direction: the narrow end is the nib, so the ghost cannot be read the wrong way
 /// round.
-const BODY_TAIL_WIDTH: f32 = 3.6;
+const BODY_TAIL_WIDTH: f32 = 4.6;
 
 /// Where the body's edge swells, as a fraction of its length from the nib.
 ///
@@ -102,24 +64,12 @@ const BODY_TAIL_WIDTH: f32 = 3.6;
 /// not.
 const BODY_BULGE: f32 = 0.72;
 
-/// The least and the most the nib mark is ever drawn at, in logical pixels.
-///
-/// The mark's size is the width of the line in hand — see [`nib_radius_for_width`] — so the number that matters is the
-/// app's, and these two are what keeps an answer the app had no business sending from drawing a mark nobody can find,
-/// or one that fills the window. The ceiling is half a highlighter's band, because a highlighter's mark *is* the band
-/// it is about to lay, and the floor keeps the thinnest pen's mark a dot.
+/// Keep the finest nib visible and cap the preview at extreme page zoom.
+/// Every marker width fits at 100% and 200% page zoom.
 pub const NIB_RADIUS_MIN: f32 = 1.2;
-pub const NIB_RADIUS_MAX: f32 = 9.0;
+pub const NIB_RADIUS_MAX: f32 = 36.0;
 
-/// The radius of the nib mark for a line of the given width, in logical pixels.
-///
-/// Half the width, because a width is a *diameter*: the mark is drawn as wide as the line the tool in hand lays, so a
-/// heavier pen's dot is visibly heavier and a reader can see the weight they chose without touching the page. The app
-/// asks this once per frame and publishes the answer to the window the ghost is drawn in
-/// ([`crate::cursor_overlay::Screen::nib_radius`]).
-///
-/// A width that is not finite — a setting that arrived as nonsense — is answered with the smallest mark rather than
-/// with a hole in the window.
+/// Half the projected stroke width in logical window pixels.
 pub fn nib_radius_for_width(width: f32) -> f32 {
     if !width.is_finite() {
         return NIB_RADIUS_MIN;
@@ -128,56 +78,11 @@ pub fn nib_radius_for_width(width: f32) -> f32 {
     (width * 0.5).clamp(NIB_RADIUS_MIN, NIB_RADIUS_MAX)
 }
 
-/// How far the nib mark's bloom reaches beyond the mark, in logical pixels.
-///
-/// A *spread* rather than a multiple of the mark: the mark can be as wide as a highlighter's band, and a bloom that
-/// grew with it would be a fog rather than an edge. A fixed spread keeps the edge the same thickness whatever is in
-/// hand, which is what makes it read as an edge.
-pub const NIB_BLOOM_SPREAD: f32 = 4.0;
-
-/// How opaque the nib mark's bloom is.
-///
-/// The renderer antialiases the mark's own edge, but a hard edge of a hard grey on white paper is
-/// still a sticker on the page. One wider, much fainter copy underneath reads as the mark sitting
-/// *in* the paper — the same trick the page's own shadow uses, in one step rather than three,
-/// because a cursor is small and is rebuilt on every frame the hand moves.
-pub const NIB_BLOOM_ALPHA: f32 = 0.10;
-
-/// How opaque the nib mark itself is.
-///
-/// Not quite opaque: the mark is a marker rather than ink, and a solid dot reads as a blot on the
-/// page it is pointing at.
-pub const NIB_ALPHA: f32 = 0.85;
-
-/// How far the body's soft edge reaches beyond the body itself, in logical pixels.
-pub const BODY_HALO_GROW: f32 = 1.4;
-
-/// How opaque the body's soft edge is. It is painted under the body, so the two read as one shape
-/// with a soft edge rather than as a shape with an outline.
-///
-/// Twice what it was, because the body's shadow changed what this one is for: the edge used to be the only thing
-/// standing between a faint rod and the paper, and now it is the second of two — a rim around the shadow rather than
-/// a rescue, and the two together are what an eye finds a rod by on a page of writing.
-pub const BODY_HALO_ALPHA: f32 = 0.20;
-
-/// How opaque the body is, at the lean [`FULL_LEAN_DEGREES`] and beyond, **while the nib is on the paper**.
-///
-/// The pen is drawing, so the rod is the one part of the ghost that is really *there* — and, because a pen on the paper
-/// is what the hand is doing, it is the heavier of the two weights ([`BODY_AIR_ALPHA`] is the one it is compared with).
-/// It is the nib mark that cannot report the landing — on the paper it is filled in the ink's own colour, and over a page
-/// of ink that is no change at all — so the rod is where the landing is *seen*. See [`PenCursor::body_alpha`].
-///
-/// Still under [`NIB_ALPHA`]: the rod is a body, not a second cursor, and the mark at the nib is what says where the ink
-/// will land.
-pub const BODY_ALPHA: f32 = 0.80;
-
-/// How opaque the body is, at the lean [`FULL_LEAN_DEGREES`] and beyond, **while the nib is in the air**.
-///
-/// A hovering pen has written nothing yet. The rod is still what says where it is — that is the whole of what makes a
-/// hover legible, and the nib mark cannot do it (see [`PenCursor::body_alpha`]) — so it is drawn at a weight a reader can
-/// find without hunting for it. It is the fainter of the two weights, because the pen has not landed: the step from here
-/// to [`BODY_ALPHA`] is the landing itself.
-pub const BODY_AIR_ALPHA: f32 = 0.34;
+const NIB_ALPHA: f32 = 0.95;
+const BODY_HALO_GROW: f32 = 0.85;
+const BODY_HALO_ALPHA: f32 = 0.24;
+const BODY_ALPHA: f32 = 0.68;
+const BODY_AIR_ALPHA: f32 = 0.42;
 
 /// Where the pen is and how it leans: everything needed to draw a cursor for it.
 ///
@@ -191,13 +96,8 @@ pub struct PenCursor {
     y: f32,
     /// The lean, or `None` when the device reports no tilt.
     tilt: Option<Tilt>,
-    /// Whether the nib is on the paper, which is what the body's weight is drawn from.
-    ///
-    /// The nib mark cannot carry this: on the paper it is filled in the ink's own colour, so over a page of ink it looks
-    /// exactly as it did in the air. The rod can, and does — see [`Self::body_alpha`]. A `bool` rather than the reading's
-    /// phase, because two phases are all the drawing distinguishes and the pump — not the button — is what decides where
-    /// a press lands.
     touching: bool,
+    erasing: bool,
 }
 
 impl PenCursor {
@@ -215,13 +115,14 @@ impl PenCursor {
         match sample.phase {
             Phase::Idle | Phase::Leave | Phase::Cancel => None,
             _ => {
-                let scale = if scale > 0.0 { scale } else { 1.0 };
+                let scale = crate::paint::finite_or_one(scale);
 
                 Some(PenCursor {
                     x: sample.pixel.x / scale,
                     y: sample.pixel.y / scale,
                     tilt: sample.tilt,
                     touching: sample.phase.is_touching(),
+                    erasing: sample.uses_eraser(),
                 })
             }
         }
@@ -293,13 +194,7 @@ impl PenCursor {
         self.touching
     }
 
-    /// How strongly the body is drawn before the lean's own fade: [`BODY_AIR_ALPHA`] in the air, [`BODY_ALPHA`] on the
-    /// paper.
-    ///
-    /// This is where a landing is *seen*. The nib mark is exact about where the ink will go, but it cannot report the
-    /// touching down: on the paper it is filled in the ink's own colour, which over a page of ink is the same dot in
-    /// the same place. The rod answers for it instead — the same rod, heavier the moment the nib touches down — so a pen
-    /// on the page is told apart from one hovering over it at a glance. A caller multiplies this by [`Self::body_fade`].
+    /// Touching down strengthens the stylus and clears the hover guide.
     pub fn body_alpha(self) -> f32 {
         if self.touching {
             BODY_ALPHA
@@ -319,8 +214,6 @@ impl PenCursor {
     /// no allocation: this is rebuilt whenever the pen moves.
     ///
     /// `unit` scales the body's length and its two widths, so the whole rod keeps its proportions.
-    /// The soft edge and the cast shadow are scaled by the caller, because they are passes *around*
-    /// this shape rather than part of it.
     pub fn body_shape_at(self, unit: f32) -> Option<Body> {
         let along = self.lean_direction()?;
         let length = self.body_length_at(unit);

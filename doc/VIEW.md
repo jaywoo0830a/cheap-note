@@ -231,59 +231,27 @@ a reader needs one. The view decides where the cursor is (`pen_cursor_shows`) on
 platforms answer with a `set` in both directions: the transparent cursor while the ghost is the pen's, the
 arrow while the pen is over a control (`apps/*/platform/{pointer,system_cursor}.rs`).
 
-Five facts about the ghost are decided here, and each of them is something a pen reading cannot say:
+The view publishes the tool, ink colour, paper brightness, page-scaled radii, control rectangles
+and visibility in `Screen`. A new screen updates the mark even while the pointer stays still.
+A reading supplies position, contact, tilt and the hardware eraser override.
 
-| Fact | Where it comes from |
-|---|---|
-| whether the pen has a cursor of its own at all | the **ink model**, not a batch, so the cursor survives the batches that lay nothing — most of them, while the pen is merely held over the window — and disappears only when the pen does |
-| where it is and how it leans | the pen's newest reading, in window coordinates, with no sign flip: lean right and the ghost extends right of the nib |
-| where it is *not* drawn | **only below the bar and off the desk's pills**: over the bar it would sit behind an opaque background where it cannot be seen, and over a pill it would point at a control the pen is pressing rather than at paper — and **never on a screen in front of the sheet**: the home list, the marked pages and the document's contents, none of which has a sheet to point at and all of which are meant to be pressed, **nor under a control that hangs over the page** (a chooser's list, the palette at the pen) |
-| the display scale, the interface scale, the colours on this paper, and where the bar ends | published to the overlay (`publish_screen`) on the frames where they change, so a new pen colour, paper or interface scale takes hold at once rather than at the next reading |
-| how **thick** the mark is | the same publication (`Screen::nib_radius`): half the width the tool in hand lays, which only the app knows — the pen's weight and the marker's width are both settings (`Settings::pen_weight`, `Settings::highlighter_weight`) |
+| Tool | Hover | Contact |
+|---|---|---|
+| Pen | Ink dot and a blue ring with a clear gap | The ring lifts away, leaving the dot and its contrast edge |
+| Highlighter | A translucent disc with two width marks | The outline and width marks remain so the ink supplies exactly one coat |
+| Eraser | A hollow circle with a minus at the centre | The outline strengthens. The physical eraser gets the same guide |
+| Lasso | Eight blue dots around the selection point | The dots move closer to the centre |
 
-**The nib's dot is the colour in hand, and it is as wide as the line in hand.** The mark is drawn in the ink the next
-stroke will be written in — the pen's colour, or the marker's — because that is what a reader looks at the dot to know,
-and the palette in the bar changes with the tool, so the two always say the same thing. For the same reason it is drawn
-as wide as the line that stroke will be (`cursor::nib_radius_for_width`): half the width the tool in hand lays, so
-`Fine` and `Heavy` are two different dots, and a highlighter's mark is as wide as the band it is about to lay. The
-width is the pen's *widest* press and not the pressure of the moment — the weight is a setting and a pressure is a
-measurement, and a dot that grew and shrank as the hand pressed and eased would never mean the same thing twice — which
-makes this the one place the pen's weight can be *seen* without putting ink on the page. The soft edge under the mark
-and the nib's bloom are drawn in the paper's **contrast colour** instead, which is what keeps a mark findable when it is
-close to the colour of the paper: white ink on white paper reads as a white dot with a dark rim rather than as nothing
-at all. The three facts reach the overlay as a set (`cursor_overlay::Screen::colour`, `Screen::halo` and
-`Screen::nib_radius`), and the eraser and the lasso — which write nothing — keep the contrast colour and the pen's own
-width, because it is the pen whose weight the reader set.
+`cursor::Mark` produces the same device-pixel geometry for Metal and the Windows overlay.
+The tip stays at the fractional input position. Page zoom scales the pen's maximum width,
+the marker band and the eraser's hit radius. The visible radii have limits in logical pixels
+(1.2–9 for the pen, 3–36 for the marker and 5–36 for the eraser). These limits only affect
+the preview. The eraser still removes the whole stroke.
 
-**The body casts a shadow.** A leaning pen draws a rod, and a rod of a faint colour needs more than an edge when the
-paper is nearly the colour of the rod: the body is painted *three* times, as the sheet's own shadow is — the same rod
-**dropped** a few pixels down and to the right in the contrast colour, then the soft edge around it, then the body
-itself, widest and faintest first. The drop is what makes the rod read as lying *above* the page rather than being
-painted on it, and it is the layer an eye finds first on a page of writing; the halo alone thickens the body's own
-edge, which is no help at all when that edge and the paper are the same colour.
-
-**The body is where the state is read, and it is read by its weight.** A nib in the air is drawn `BODY_AIR_ALPHA` (0.34)
-and one on the paper `BODY_ALPHA` (0.80) — so the rod is *faint while hovering* and **heavier once the nib touches
-down**. That is the whole of the landing's feedback, and it has to be in the rod because the nib mark cannot give it: on
-the paper the mark stops being a marker and becomes the ink's own edge, the same dot in the same place as a page of
-writing is already in, so the mark looks identical in both states. The rod is what changes. A hovering pen is drawn
-faintly — legible, but clearly not yet writing — and the step to the darker weight *is* the moment of touching down. The
-air's weight is not the faintest the rod has ever been: it is still a rod a reader can find, which is what makes hovering
-something the eye can follow. All three passes (shadow, soft edge, body) are multiplied by the weight together, so the
-rod darkens as one shape rather than gaining a rim.
-
-**A pen is almost never more than a few degrees off vertical**, so the lean's ramp is short: the body is at its full
-weight by `FULL_LEAN_DEGREES` (8°), and draws nothing below `MIN_LEAN_DEGREES` (2°, about what a digitizer's own jitter
-looks like). The ramp used to resolve at 16° and start at 4°, which drew an ordinary grip at roughly half weight — a
-rod that was there and still could not be seen. The ramp still exists, because a body must arrive rather than appear,
-but it is now short enough that the lean a hand actually holds is at the top of it.
-
-**The body follows the interface scale; the nib mark does not.** The body, its soft edge and its cast shadow are a
-hint drawn for the reader, so `Screen::unit` multiplies their length, widths and offsets with the same step as the bar
-and the palette. The nib mark is a preview of the *ink*, and ink does not follow the interface (DESIGN.md §7.5): its
-radius stays half the width the tool in hand lays, whatever the interface scale is. Scaling it would make the dot say
-a thickness the next stroke would not have, which is the one thing a nib preview must never do. The system pointer is
-the platform's own bitmap and cannot be scaled; it is hidden while the ghost is the cursor.
+UI scale changes the guides and the tapered body. The body follows the reported lean,
+leaving a gap around the tip, and fades out if the projected length is too short.
+Without tilt the four guides work on their own. The Windows overlay clips around the
+two bottom controls individually so the writable space between them keeps its cursor.
 
 The system pointer is driven **from the ghost** and not from the pen's range, because the two states
 have to be impossible to separate: a hidden pointer with nothing drawn in its place is a window with no

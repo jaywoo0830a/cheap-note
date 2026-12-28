@@ -36,16 +36,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use note_format::ink::Bounds;
-use note_ui::cursor::{
-    BODY_HALO_ALPHA, BODY_HALO_GROW, NIB_ALPHA, NIB_BLOOM_ALPHA, NIB_BLOOM_SPREAD, NIB_RADIUS_MAX,
-    NIB_RADIUS_MIN,
-};
+use note_ui::cursor::{Mark, Shape};
 use note_ui::ink::{InkChange, StrokeId};
 use note_ui::ink_layer::canvas::{Ink, Rect};
 use note_ui::ink_layer::{ink_colour, Canvas};
 use note_ui::paint::finite_or_one;
 
-use crate::platform::ghost::Mark;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
@@ -1572,6 +1568,7 @@ fn pieces(
 /// and not yet finished. That is the standard trapezoidal sweep and it is exact — the set of edges crossing a
 /// band is the same set, found without re-reading the whole polygon. Same triangles, in every case tried:
 /// self-crossing, shared heights, zero-width spikes, repeated points.
+#[cfg(test)]
 fn tessellate(vertices: &mut Vec<Vertex>, polygon: &[(f32, f32)], colour: gpui_kit::Hsla) {
     Sweep::default().run(vertices, polygon, Vertex::rgb(colour));
 }
@@ -1757,133 +1754,76 @@ fn trapezoid(
     ]);
 }
 
-/// How far the body's shadow is dropped, in logical pixels at 100% — the Windows overlay's own offset, so
-/// that the two builds' cursors are one drawing. The interface scale multiplies it with the body.
-const BODY_SHADOW_DROP: [f32; 2] = [3.0, 3.6];
-
-/// How opaque the body's shadow is at full lean: the widest and faintest of the three passes.
-const BODY_SHADOW_ALPHA: f32 = 0.26;
-
-/// The pen, where the nib is: the body when it leans, and the nib's own disc.
-///
-/// The same drawing the Windows overlay makes, from the same geometry (`note_ui::cursor`) and the same
-/// constants — so a pen looks the same on both platforms. It is drawn here, in the canvas's pass, rather
-/// than in a window of its own: a cursor is above the ink and below the interface, and only this pass is.
+/// The pointer joins the canvas above the ink. All cursor contours are
+/// convex so a triangle fan suffices, without a separate path allocation.
 fn cursor_vertices(vertices: &mut Vec<Vertex>, mark: &Mark, scale: f32) {
     let scale = finite_or_one(scale);
-    let unit = finite_or_one(mark.unit);
-    let position = mark.cursor.position();
-    let nib = (position[0] * scale, position[1] * scale);
-    let fade = mark.cursor.body_fade();
-    // The state's weight under the lean's own: faint in the air, heavier on the paper. This is the whole of what
-    // says the pen has landed, because the nib's dot cannot — it is the ink's own colour in both states.
-    let weight = mark.cursor.body_alpha();
-
-    if let Some(body) = mark.cursor.body_shape_at(unit) {
-        // Shadow, soft edge, body: the order and the colours the Windows overlay uses. The body
-        // already carries the interface scale; the passes around it carry it here.
-        let drop = [BODY_SHADOW_DROP[0] * unit, BODY_SHADOW_DROP[1] * unit];
-        polygon(
-            vertices,
-            &shifted(body.outline(0.0), drop),
-            scale,
-            mark.halo,
-            BODY_SHADOW_ALPHA * weight * fade,
-        );
-        polygon(
-            vertices,
-            &body.outline(BODY_HALO_GROW * unit),
-            scale,
-            mark.halo,
-            BODY_HALO_ALPHA * weight * fade,
-        );
-        polygon(
-            vertices,
-            &body.outline(0.0),
-            scale,
-            mark.colour,
-            weight * fade,
-        );
-    }
-
-    let radius = if mark.nib_radius.is_finite() {
-        mark.nib_radius.clamp(NIB_RADIUS_MIN, NIB_RADIUS_MAX)
-    } else {
-        NIB_RADIUS_MIN
-    } * scale;
-
-    // Over a bloom, so that a nib of the paper's own colour can still be found.
-    disc(
-        vertices,
-        nib,
-        radius + NIB_BLOOM_SPREAD * unit * scale,
-        shaded(mark.halo, NIB_BLOOM_ALPHA),
-    );
-    disc(vertices, nib, radius, shaded(mark.colour, NIB_ALPHA));
+    let nib = mark.cursor.position().map(|v| v * scale);
+    mark.paint(nib, scale, |shape, rgb, alpha| {
+        let colour = [
+            (rgb >> 16) as u8,
+            (rgb >> 8) as u8,
+            rgb as u8,
+            (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+        ];
+        match shape {
+            Shape::Polygon(points) => {
+                let vertex = |[x, y]: [f32; 2]| Vertex { x, y, colour };
+                let first = vertex(points[0]);
+                for pair in points[1..].windows(2) {
+                    vertices.extend([first, vertex(pair[0]), vertex(pair[1])]);
+                }
+            }
+            Shape::Circle {
+                centre,
+                inner,
+                outer,
+            } => {
+                cursor_circle(vertices, centre, inner, outer, colour);
+            }
+        }
+    });
 }
 
-/// One of the body's passes: its outline, filled with the nonzero rule like any other polygon.
-fn polygon(
+/// Use concentric triangles for rings to leave the paper inside untouched.
+fn cursor_circle(
     vertices: &mut Vec<Vertex>,
-    outline: &[[f32; 2]; 7],
-    scale: f32,
-    colour: u32,
-    alpha: f32,
+    [x, y]: [f32; 2],
+    inner: f32,
+    outer: f32,
+    colour: [u8; 4],
 ) {
-    if alpha <= 0.0 {
-        return;
-    }
-
-    let points: Vec<(f32, f32)> = outline
-        .iter()
-        .map(|corner| (corner[0] * scale, corner[1] * scale))
-        .collect();
-
-    tessellate(vertices, &points, shaded(colour, alpha));
-}
-
-/// The body's outline, moved by a drop in logical pixels.
-fn shifted(outline: [[f32; 2]; 7], by: [f32; 2]) -> [[f32; 2]; 7] {
-    let mut moved = outline;
-
-    for corner in &mut moved {
-        corner[0] += by[0];
-        corner[1] += by[1];
-    }
-
-    moved
-}
-
-/// A colour and an opacity, as the app's own colour type.
-fn shaded(colour: u32, alpha: f32) -> gpui_kit::Hsla {
-    let alpha = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
-
-    gpui_kit::rgba(((colour & 0x00FF_FFFF) << 8) | alpha).into()
-}
-
-/// A disc as a fan of triangles: a joint of the ribbon, or a stroke of a single point.
-fn disc(vertices: &mut Vec<Vertex>, centre: (f32, f32), radius: f32, colour: gpui_kit::Hsla) {
-    const STEPS: usize = 8;
-
-    if radius <= 0.0 {
-        return;
-    }
-
-    let vertex = |angle: f32| {
-        Vertex::new(
-            centre.0 + radius * angle.cos(),
-            centre.1 + radius * angle.sin(),
-            colour,
-        )
+    const STEPS: usize = 64;
+    static CIRCLE: std::sync::LazyLock<[[f32; 2]; STEPS]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|i| {
+            let (sin, cos) = (i as f32 * std::f32::consts::TAU / STEPS as f32).sin_cos();
+            [cos, sin]
+        })
+    });
+    let stride = if outer < 5.0 {
+        4
+    } else if outer < 20.0 {
+        2
+    } else {
+        1
     };
-
-    for step in 0..STEPS {
-        let from = step as f32 / STEPS as f32 * std::f32::consts::TAU;
-        let to = (step + 1) as f32 / STEPS as f32 * std::f32::consts::TAU;
-
-        vertices.push(Vertex::new(centre.0, centre.1, colour));
-        vertices.push(vertex(from));
-        vertices.push(vertex(to));
+    let vertex = |radius: f32, [dx, dy]: [f32; 2]| Vertex {
+        x: x + radius * dx,
+        y: y + radius * dy,
+        colour,
+    };
+    let mut a = vertex(inner, CIRCLE[0]);
+    let mut b = vertex(outer, CIRCLE[0]);
+    for i in (stride..=STEPS).step_by(stride) {
+        let direction = CIRCLE[i % STEPS];
+        let next = vertex(outer, direction);
+        vertices.extend([a, b, next]);
+        if inner > 0.0 {
+            let inside = vertex(inner, direction);
+            vertices.extend([a, next, inside]);
+            a = inside;
+        }
+        b = next;
     }
 }
 
@@ -5081,7 +5021,14 @@ mod fill_tests {
 
         // What the frame draws last: a black square where the pen is. Drawn through the frame's own
         // sequence, minus the `Surface` — the pipeline, the released stencil, the draw.
-        let pen = quad_vertices((50.0, 50.0), (60.0, 60.0), 0x000000);
+        let mut pen = Vec::new();
+        let sample = note_ui::input::Reading::at(
+            note_ui::input::Phase::Hover,
+            note_ui::input::Point::new(55.5, 55.5),
+        );
+        let cursor = note_ui::cursor::PenCursor::from_sample(sample, 1.0).unwrap();
+        let mark = Mark::new(cursor, &note_ui::platform::Screen::default());
+        cursor_vertices(&mut pen, &mark, 1.0);
 
         let (_, corner) = band_then(
             &device,

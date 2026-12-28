@@ -40,7 +40,7 @@ mod window;
 #[cfg(windows)]
 pub use window::CursorFeed;
 
-use note_ui::cursor::{Mark, PenCursor, Shape};
+use note_ui::cursor::{Mark, PenCursor, Shape, StylusVertex};
 use note_ui::input::Reading;
 use note_ui::platform::{ControlRects, Screen};
 
@@ -125,6 +125,9 @@ pub struct Surface {
     coverage: Vec<f32>,
     /// Where a scanline crossed the shape being filled, reused between scanlines.
     crossings: Vec<f32>,
+    /// Four independent samples prevent seams between translucent triangles.
+    samples: Vec<[u32; 4]>,
+    touched: Vec<usize>,
 }
 
 impl Surface {
@@ -137,6 +140,8 @@ impl Surface {
             height,
             coverage: vec![0.0; width * height],
             crossings: Vec::with_capacity(8),
+            samples: vec![[0; 4]; width * height],
+            touched: Vec::with_capacity(width * 12),
             pixels,
         }
     }
@@ -191,19 +196,78 @@ impl Surface {
     }
 
     pub fn draw(&mut self, shape: &CursorShape, nib: [f32; 2], band: Band) {
-        shape.mark.paint(nib, shape.scale, |primitive, rgb, alpha| {
-            let colour = rgb_of(rgb);
-            match primitive {
-                Shape::Polygon(points) => self.fill_polygon(points, band, alpha, colour),
-                Shape::Circle {
-                    centre,
-                    inner,
-                    outer,
-                } => {
-                    self.fill_circle(centre, inner, outer, band, alpha, colour);
+        shape
+            .mark
+            .paint_stylus(nib, shape.scale, |triangle| self.triangle(triangle, band));
+        for i in self.touched.drain(..) {
+            let samples = std::mem::take(&mut self.samples[i]);
+            let channel = |shift: u32| {
+                let sum: u32 = samples.iter().map(|s| (s >> shift) & 255).sum();
+                ((sum + 2) / 4) << shift
+            };
+            self.pixels[i] = channel(24) | channel(16) | channel(8) | channel(0);
+        }
+        shape
+            .mark
+            .paint_guide(nib, shape.scale, |primitive, rgb, alpha| {
+                let colour = rgb_of(rgb);
+                match primitive {
+                    Shape::Polygon(points) => self.fill_polygon(points, band, alpha, colour),
+                    Shape::Circle {
+                        centre,
+                        inner,
+                        outer,
+                    } => {
+                        self.fill_circle(centre, inner, outer, band, alpha, colour);
+                    }
                 }
+            });
+    }
+
+    /// Interpolate RGBA at the same four subpixel positions for every
+    /// triangle. Half-open spans assign each shared edge to one face only.
+    fn triangle(&mut self, mut triangle: [StylusVertex; 3], band: Band) {
+        triangle.sort_unstable_by(|a, b| a.position[1].total_cmp(&b.position[1]));
+        let [a, b, c] = triangle;
+        let sample = |v: f32| (v * 2.0 - 0.5).ceil().max(0.0) as usize;
+        let centre = |i: usize| (i as f32 + 0.5) * 0.5;
+        let first = sample(a.position[1].max(band.top));
+        let last = sample(c.position[1].min(band.bottom)).min(self.height * 2);
+        for row in first..last {
+            let y = centre(row);
+            let intersect = |p: StylusVertex, q: StylusVertex| {
+                let t = (y - p.position[1]) / (q.position[1] - p.position[1]);
+                let x = p.position[0] + (q.position[0] - p.position[0]) * t;
+                let rgba = std::array::from_fn::<_, 4, _>(|i| {
+                    p.colour[i] as f32 * (1.0 - t) + q.colour[i] as f32 * t
+                });
+                (x, rgba)
+            };
+            let mut left = intersect(a, c);
+            let mut right = if y < b.position[1] {
+                intersect(a, b)
+            } else {
+                intersect(b, c)
+            };
+            if left.0 > right.0 {
+                std::mem::swap(&mut left, &mut right);
             }
-        });
+            let (start, end) = (sample(left.0), sample(right.0).min(self.width * 2));
+            for col in start..end {
+                let t = (centre(col) - left.0) / (right.0 - left.0);
+                let rgba =
+                    std::array::from_fn::<_, 4, _>(|i| left.1[i] * (1.0 - t) + right.1[i] * t);
+                let rgb = [rgba[0], rgba[1], rgba[2]].map(|v| v.round() as u8);
+                let index = row / 2 * self.width + col / 2;
+                let slot = (row % 2) * 2 + col % 2;
+                let samples = &mut self.samples[index];
+                let value = over(samples[slot], rgb, 1.0, rgba[3] / 255.0);
+                if value != 0 && *samples == [0; 4] {
+                    self.touched.push(index);
+                }
+                samples[slot] = value;
+            }
+        }
     }
 
     /// Fills a closed convex outline, antialiased, in one colour.
@@ -503,7 +567,8 @@ mod tests {
 
     fn render(screen: Screen, phase: Phase) -> Surface {
         let mut surface = Surface::new(121, 121);
-        let sample = reading(phase, (60.5, 60.5), None);
+        // An upright pen isolates the tip from the projected barrel.
+        let sample = reading(phase, (60.5, 60.5), Some((0.0, 0.0)));
         let (_, shape) = cursor_for(sample, &screen).unwrap();
         surface.paint(&shape, [60.5; 2], [60.5; 2]);
         surface

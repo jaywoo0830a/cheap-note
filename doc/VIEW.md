@@ -233,25 +233,32 @@ arrow while the pen is over a control (`apps/*/platform/{pointer,system_cursor}.
 
 The view publishes the tool, ink colour, paper brightness, page-scaled radii, control rectangles
 and visibility in `Screen`. A new screen updates the mark even while the pointer stays still.
-A reading supplies position, contact, tilt and the hardware eraser override.
+A reading supplies position, contact, pressure, tilt and the hardware eraser override.
 
 | Tool | Hover | Contact |
 |---|---|---|
-| Pen | Ink dot and a blue ring with a clear gap | The ring lifts away, leaving the dot and its contrast edge |
+| Pen | Raised stylus with a soft shadow. A nearly upright pen has a blue ring | The lead retracts with pressure and its shadow meets the paper |
 | Highlighter | A translucent disc with two width marks | The outline and width marks remain so the ink supplies exactly one coat |
 | Eraser | A hollow circle with a minus at the centre | The outline strengthens. The physical eraser gets the same guide |
 | Lasso | Eight blue dots around the selection point | The dots move closer to the centre |
 
 `cursor::Mark` produces the same device-pixel geometry for Metal and the Windows overlay.
-The tip stays at the fractional input position. Page zoom scales the pen's maximum width,
-the marker band and the eraser's hit radius. The visible radii have limits in logical pixels
-(1.2–9 for the pen, 3–36 for the marker and 5–36 for the eraser). These limits only affect
-the preview. The eraser still removes the whole stroke.
+The tip stays at the fractional input position. The grip and metal nose are a set of
+projected circular sections, lit from the upper left of the sheet. Their heights above
+the paper determine the direction, spread and opacity of the cast shadow. Both native
+paths use the same vertex positions and colours. The Windows overlay clips around each
+bottom control independently.
 
-UI scale changes the guides and the tapered body. The body follows the reported lean,
-leaving a gap around the tip, and fades out if the projected length is too short.
-Without tilt the four guides work on their own. The Windows overlay clips around the
-two bottom controls individually so the writable space between them keeps its cursor.
+The pen feed has no height axis. Hover uses a fixed clearance of nine UI pixels.
+Contact brings the tip to the paper. Normalized pressure controls up to 1.55 UI pixels
+of travel along the shaft. A contact with no pressure axis uses 40% travel.
+Only the pen tool supplies a default drawing angle for a missing tilt sensor.
+An explicit vertical reading always keeps the tip alone.
+
+Page zoom affects the ink preview, marker band and eraser radius within visibility
+limits. A visible pen body reduces the ink dot to a small point at the end of the lead.
+UI scale adjusts the stylus and guides. None of these choices changes the stroke
+samples, ink widths or hit tests.
 
 The system pointer is driven **from the ghost** and not from the pen's range, because the two states
 have to be impossible to separate: a hidden pointer with nothing drawn in its place is a window with no

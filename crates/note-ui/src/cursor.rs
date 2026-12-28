@@ -24,7 +24,9 @@
 //! the compass bearing of the lean, and its *length* is the angle.
 //!
 mod mark;
+mod stylus;
 pub use mark::{Mark, Shape};
+pub use stylus::{Body, StylusVertex};
 
 use crate::input::{Phase, Reading, Tilt};
 
@@ -46,24 +48,6 @@ const MIN_LEAN_DEGREES: f32 = 2.0;
 /// [`PenCursor::body_fade`].
 const FULL_LEAN_DEGREES: f32 = 8.0;
 
-/// How wide the drawn body is at the nib, in logical pixels at 100%.
-const BODY_NIB_WIDTH: f32 = 1.4;
-
-/// How wide the drawn body is at its far end, in logical pixels at 100%.
-///
-/// The taper is what makes the shape read as a pen rather than as a smudge, and it is also what
-/// carries the direction: the narrow end is the nib, so the ghost cannot be read the wrong way
-/// round.
-const BODY_TAIL_WIDTH: f32 = 4.6;
-
-/// Where the body's edge swells, as a fraction of its length from the nib.
-///
-/// The flanks are curves through a control point here, rather than straight edges between the nib
-/// and the far end. That is the whole difference between a body that rounds outward toward its far
-/// end and a wedge: a wedge has an apex pointing at the nib, and an apex is the one shape a pen is
-/// not.
-const BODY_BULGE: f32 = 0.72;
-
 /// Keep the finest nib visible and cap the preview at extreme page zoom.
 /// Every marker width fits at 100% and 200% page zoom.
 pub const NIB_RADIUS_MIN: f32 = 1.2;
@@ -79,10 +63,8 @@ pub fn nib_radius_for_width(width: f32) -> f32 {
 }
 
 const NIB_ALPHA: f32 = 0.95;
-const BODY_HALO_GROW: f32 = 0.85;
-const BODY_HALO_ALPHA: f32 = 0.24;
-const BODY_ALPHA: f32 = 0.68;
-const BODY_AIR_ALPHA: f32 = 0.42;
+const BODY_ALPHA: f32 = 0.93;
+const BODY_AIR_ALPHA: f32 = 0.84;
 
 /// Where the pen is and how it leans: everything needed to draw a cursor for it.
 ///
@@ -98,6 +80,8 @@ pub struct PenCursor {
     tilt: Option<Tilt>,
     touching: bool,
     erasing: bool,
+    /// Normalized contact force for the spring travel of the lead.
+    force: f32,
 }
 
 impl PenCursor {
@@ -120,7 +104,22 @@ impl PenCursor {
                 Some(PenCursor {
                     x: sample.pixel.x / scale,
                     y: sample.pixel.y / scale,
-                    tilt: sample.tilt,
+                    tilt: sample
+                        .tilt
+                        .filter(|t| t.x.is_finite() && t.y.is_finite())
+                        .map(|t| {
+                            // tan(90°) in f32 crosses the pole and reverses the azimuth.
+                            Tilt::new(t.x.clamp(-89.95, 89.95), t.y.clamp(-89.95, 89.95))
+                        }),
+                    force: if sample.phase.is_touching() {
+                        sample
+                            .applied_pressure()
+                            .filter(|p| p.is_finite())
+                            .unwrap_or(0.4)
+                            .clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    },
                     touching: sample.phase.is_touching(),
                     erasing: sample.uses_eraser(),
                 })
@@ -208,29 +207,9 @@ impl PenCursor {
         self.body_shape_at(1.0)
     }
 
-    /// The pen's body as a shape to draw after the interface scale has been applied.
-    ///
-    /// `Body` is `Copy` and its outline is a fixed array rather than a path, so building it costs
-    /// no allocation: this is rebuilt whenever the pen moves.
-    ///
-    /// `unit` scales the body's length and its two widths, so the whole rod keeps its proportions.
+    /// Pose measured by the device. A mouse has no measured pose.
     pub fn body_shape_at(self, unit: f32) -> Option<Body> {
-        let along = self.lean_direction()?;
-        let length = self.body_length_at(unit);
-        if length <= 0.0 {
-            return None;
-        }
-
-        let unit = sane_unit(unit);
-
-        Some(Body {
-            nib: [self.x, self.y],
-            along,
-            across: [-along[1], along[0]],
-            length,
-            nib_half: BODY_NIB_WIDTH * unit / 2.0,
-            tail_half: BODY_TAIL_WIDTH * unit / 2.0,
-        })
+        Body::measured(self, sane_unit(unit))
     }
 }
 
@@ -242,92 +221,6 @@ impl PenCursor {
 /// a second opinion put it.
 fn sane_unit(unit: f32) -> f32 {
     crate::paint::finite_or_one(unit)
-}
-
-/// The pen's body: a slender spindle from the nib, swelling to a round far end.
-///
-/// Seven points rather than four, because the flanks are curves and the end is a cap. A quad cannot
-/// be rotated and pointing somewhere is the entire point of the shape, but a quad *drawn as*
-/// straight edges leaves two corners at the far end and a narrower one at the nib — a wedge. Three
-/// quadratic curves swell the flanks and round the far end, and the shape then reads as a body seen
-/// at an angle rather than as an arrowhead painted over the page.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Body {
-    /// The centre of the nib end.
-    nib: [f32; 2],
-    /// A unit vector from the nib end toward the far end.
-    along: [f32; 2],
-    /// A unit vector across the body, so that `+1` is one flank and `-1` the other.
-    across: [f32; 2],
-    /// The distance from the nib end to the far end's centre, in logical pixels.
-    length: f32,
-    /// Half the body's width at the nib end.
-    nib_half: f32,
-    /// Half the body's width at the far end.
-    tail_half: f32,
-}
-
-impl Body {
-    /// The seven points the outline is drawn through, each edge pushed out by `grow` pixels.
-    ///
-    /// The order is the order they are drawn in, and it is the whole contract: nib-left, flank
-    /// control, far-left, cap control, far-right, flank control, nib-right. Every control point is
-    /// the single one of a quadratic, so a caller draws three curves and closes the shape.
-    ///
-    /// `grow` is what makes the soft edge: the same outline, a pixel wider all round, painted first
-    /// and fainter — one step of the trick the page's shadow uses. It grows the shape *outward*, so
-    /// the far end reaches `grow` further while the nib end stays where the pen is: the halo sits
-    /// behind the nib mark, and a soft edge that pushed the tip of the body out by twice as much as
-    /// its flanks would be a shape being stretched rather than enlarged.
-    pub fn outline(self, grow: f32) -> [[f32; 2]; 7] {
-        let grow = grow.max(0.0);
-        let (along, across) = (self.along, self.across);
-        let nib_half = self.nib_half + grow;
-        let tail_half = self.tail_half + grow;
-        let far = self.far();
-
-        // A point beside `base`: `side` is which flank, and the width is measured from the body's
-        // own axis at that place.
-        let beside = |base: [f32; 2], half: f32, side: f32| {
-            [
-                base[0] + across[0] * half * side,
-                base[1] + across[1] * half * side,
-            ]
-        };
-
-        // Where the flank swells: most of the way along, already at the far end's width. The curve
-        // through it leaves the nib almost straight and bulges near the far end, which is what a
-        // body seen looking down its own length does.
-        let swell = [
-            self.nib[0] + along[0] * self.length * BODY_BULGE,
-            self.nib[1] + along[1] * self.length * BODY_BULGE,
-        ];
-
-        // A quadratic reaches half of the distance to its control point, so a control twice the
-        // cap's radius puts the drawn end exactly one radius beyond the far end.
-        let cap = [
-            far[0] + along[0] * tail_half * 2.0,
-            far[1] + along[1] * tail_half * 2.0,
-        ];
-
-        [
-            beside(self.nib, nib_half, 1.0),
-            beside(swell, tail_half, 1.0),
-            beside(far, tail_half, 1.0),
-            cap,
-            beside(far, tail_half, -1.0),
-            beside(swell, tail_half, -1.0),
-            beside(self.nib, nib_half, -1.0),
-        ]
-    }
-
-    /// The centre of the round far end.
-    pub fn far(self) -> [f32; 2] {
-        [
-            self.nib[0] + self.along[0] * self.length,
-            self.nib[1] + self.along[1] * self.length,
-        ]
-    }
 }
 
 #[cfg(test)]

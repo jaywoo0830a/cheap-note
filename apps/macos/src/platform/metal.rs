@@ -1759,7 +1759,16 @@ fn trapezoid(
 fn cursor_vertices(vertices: &mut Vec<Vertex>, mark: &Mark, scale: f32) {
     let scale = finite_or_one(scale);
     let nib = mark.cursor.position().map(|v| v * scale);
-    mark.paint(nib, scale, |shape, rgb, alpha| {
+    // Interpolate the stylus normals' lighting in the existing solid pass.
+    // The input guide is drawn last, at the exact sample position.
+    mark.paint_stylus(nib, scale, |triangle| {
+        vertices.extend(triangle.map(|v| Vertex {
+            x: v.position[0],
+            y: v.position[1],
+            colour: v.colour,
+        }));
+    });
+    mark.paint_guide(nib, scale, |shape, rgb, alpha| {
         let colour = [
             (rgb >> 16) as u8,
             (rgb >> 8) as u8,

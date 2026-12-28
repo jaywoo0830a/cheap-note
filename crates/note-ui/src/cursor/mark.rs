@@ -1,8 +1,6 @@
-//! Cursor geometry in device pixels, shared by Metal and the Windows overlay.
-//! Each primitive is borrowed only for the call that draws it. There is no path
-//! allocation, animation clock or interpolation of the input position.
+//! One projected stylus and one solid tip, shared by both native renderers.
 
-use super::{PenCursor, NIB_ALPHA, NIB_RADIUS_MAX, NIB_RADIUS_MIN};
+use super::{PenCursor, StylusVertex, NIB_ALPHA, NIB_RADIUS_MAX, NIB_RADIUS_MIN};
 use crate::canvas::relative_luminance;
 use crate::ink::{Tool, HIGHLIGHTER_ALPHA};
 use crate::paint::finite_or_one;
@@ -10,26 +8,6 @@ use crate::platform::Screen;
 use crate::theme::PRIMARY_RGB;
 
 type Point = [f32; 2];
-
-/// The colour and opacity of each primitive travel separately, in drawing order.
-pub enum Shape<'a> {
-    /// A convex, closed polygon with no repeated end point.
-    Polygon(&'a [Point]),
-    /// A disc when the inner radius is zero, otherwise a hollow ring.
-    Circle {
-        centre: Point,
-        inner: f32,
-        outer: f32,
-    },
-}
-
-fn disc(centre: Point, outer: f32) -> Shape<'static> {
-    Shape::Circle {
-        centre,
-        inner: 0.0,
-        outer,
-    }
-}
 
 /// A snapshot of the active tool and pen. A tool change repaints even if the
 /// pointer stays still or both tools use the same ink.
@@ -50,18 +28,14 @@ impl Mark {
         } else {
             screen.tool
         };
-        let unit = finite_or_one(screen.unit);
-        // Keep the tip visible at low zoom and avoid a very large solid
-        // blot while writing at maximum zoom. Guides follow the UI scale.
         let radius = match tool {
             Tool::Pen => screen.nib_radius.clamp(NIB_RADIUS_MIN, 9.0),
             Tool::Highlighter => screen.nib_radius.clamp(3.0, NIB_RADIUS_MAX),
-            Tool::Eraser => screen.eraser_radius.clamp(5.0, NIB_RADIUS_MAX),
-            Tool::Lasso => 6.5 * unit.max(0.8),
+            Tool::Eraser | Tool::Lasso => 0.0,
         };
         Self {
             cursor,
-            unit,
+            unit: finite_or_one(screen.unit),
             tool,
             colour: screen.colour & 0xFF_FFFF,
             dark_paper: screen.dark_paper,
@@ -75,115 +49,108 @@ impl Mark {
 
     /// The overlay can be reused across tools, page zoom and tilt changes.
     pub fn reach(unit: f32) -> f32 {
-        let unit = finite_or_one(unit);
-        let body = super::stylus::MAX_REACH * unit;
-        let tip = NIB_RADIUS_MAX + 6.0 * unit.max(1.0);
-        body.max(tip) + 3.0
+        (super::stylus::MAX_REACH * finite_or_one(unit)).max(NIB_RADIUS_MAX) + 3.0
     }
 
-    /// Draw the contact point and tool guide on top of the stylus.
-    /// `nib` is the original subpixel input position in the target surface.
-    /// Scale the geometry once, keeping this anchor fixed across every layer.
-    pub fn paint_guide(&self, nib: Point, scale: f32, mut draw: impl FnMut(Shape<'_>, u32, f32)) {
+    /// Both layers share the original subpixel input position in device pixels.
+    pub fn paint(&self, nib: Point, scale: f32, mut emit: impl FnMut([StylusVertex; 3])) {
         let scale = finite_or_one(scale);
-        let unit = self.unit * scale;
-        let line = unit.max(0.85 * scale);
-        let r = self.radius * scale;
-        let down = self.cursor.is_touching();
-        let dark = self.dark_paper;
-        let blue = if dark { 0x91_C1_FF } else { PRIMARY_RGB };
-        let edge = if dark { 0xEF_F6_FF } else { 0x18_26_3C };
-        let back = if dark { 0x10_1C_30 } else { 0xFF_FF_FF };
-        let ring = |radius: f32, width: f32| Shape::Circle {
-            centre: nib,
-            inner: (radius - width * 0.5).max(0.0),
-            outer: radius + width * 0.5,
-        };
+        self.paint_stylus(nib, scale, &mut emit);
+        self.paint_tip(nib, scale, emit);
+    }
 
-        match self.tool {
+    /// Keep one filled mark at the sample even with a vertical pen or no tilt sensor.
+    pub(super) fn paint_tip(
+        &self,
+        nib: Point,
+        scale: f32,
+        mut emit: impl FnMut([StylusVertex; 3]),
+    ) {
+        let unit = self.unit.max(0.85) * scale;
+        let down = self.cursor.is_touching();
+        let neutral = if self.dark_paper {
+            0xEF_F6_FF
+        } else {
+            0x18_26_3C
+        };
+        // If the ink blends into the paper, change only the tip's own colour.
+        let ink = || {
+            let light = relative_luminance(self.colour);
+            if (self.dark_paper && light < 0.25) || (!self.dark_paper && light > 0.93) {
+                neutral
+            } else {
+                self.colour
+            }
+        };
+        let (tip, rgb, alpha) = match self.tool {
             Tool::Pen => {
-                // A measured upright pen needs the guide on its own. When
-                // the barrel is visible keep the contact point unobstructed.
+                let r = self.radius * scale;
                 let visible = self.cursor.tilt().map_or(1., |_| self.cursor.body_fade());
-                if !down && visible < 1.0 {
-                    draw(
-                        ring(r + 3.5 * line, 2.3 * line),
-                        back,
-                        0.82 * (1. - visible),
-                    );
-                    draw(
-                        ring(r + 3.5 * line, 1.1 * line),
-                        blue,
-                        0.78 * (1. - visible),
-                    );
-                }
-                // Keep the centre of the ink exactly on the sample. The
-                // small contact patch leaves the exposed lead visible.
-                let patch = (0.28 * r + line * (0.22 + 0.48 * self.cursor.force))
-                    .clamp(0.72 * line, 1.65 * line);
-                let r = r + (patch - r) * visible;
-                let (rim, contrast) = if (relative_luminance(self.colour) > 0.5) == dark {
-                    (back, 0.22)
-                } else {
-                    (edge, 0.78)
-                };
-                draw(disc(nib, r + 0.65 * line), rim, contrast);
-                draw(
-                    disc(nib, r),
-                    self.colour,
+                let patch = (0.28 * r + unit * (0.22 + 0.48 * self.cursor.force))
+                    .clamp(0.72 * unit, 1.65 * unit);
+                (
+                    Tip::Dot(r + (patch - r) * visible),
+                    ink(),
                     if down { NIB_ALPHA } else { 0.90 },
-                );
+                )
             }
-            Tool::Highlighter => {
-                // A single translucent coat in the air. On contact the ink
-                // already supplies the colour, so leave the text uncovered.
-                if !down {
-                    draw(disc(nib, r), self.colour, HIGHLIGHTER_ALPHA);
-                }
-                draw(ring(r, 2.2 * line), back, 0.60);
-                draw(ring(r, 0.9 * line), edge, 0.55);
-                for side in [-1.0, 1.0] {
-                    let x = nib[0] + side * r;
-                    let h = (r * 0.32).min(2.6 * line);
-                    draw(
-                        Shape::Polygon(&rectangle([x, nib[1]], line * 0.8, h)),
-                        edge,
-                        0.92,
-                    );
-                }
+            Tool::Highlighter if !down => {
+                // Preview the width with the flat face of the nib.
+                (
+                    Tip::Flat(self.radius * scale, 1.5 * unit),
+                    ink(),
+                    HIGHLIGHTER_ALPHA,
+                )
             }
-            Tool::Eraser => {
-                draw(ring(r, 3.0 * line), back, 0.9);
-                draw(ring(r, 1.3 * line), edge, if down { 1.0 } else { 0.78 });
-                // A minus locates the exact centre without filling the hit area.
-                let w = (r * 0.42).min(3.2 * line);
-                draw(
-                    Shape::Polygon(&rectangle(nib, w + line, 1.65 * line)),
-                    back,
-                    0.85,
-                );
-                draw(Shape::Polygon(&rectangle(nib, w, 0.8 * line)), edge, 1.0);
-            }
+            Tool::Highlighter => (Tip::Flat(1.8 * unit, unit), ink(), NIB_ALPHA),
+            Tool::Eraser => (Tip::Flat(3.2 * unit, 0.8 * unit), neutral, 1.0),
             Tool::Lasso => {
-                let radius = if down { r * 0.75 } else { r };
-                for i in 0..8 {
-                    let (y, x) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-                    let p = [nib[0] + x * radius, nib[1] + y * radius];
-                    draw(disc(p, 1.65 * line), back, 0.9);
-                    draw(disc(p, line), blue, 1.0);
+                let blue = if self.dark_paper {
+                    0x91_C1_FF
+                } else {
+                    PRIMARY_RGB
+                };
+                (Tip::Dot(1.5 * unit), blue, 1.0)
+            }
+        };
+        let [_, r, g, b] = rgb.to_be_bytes();
+        let colour = [r, g, b, (255.0 * alpha).round() as u8];
+        let vertex = |x, y| StylusVertex {
+            position: [nib[0] + x, nib[1] + y],
+            colour,
+        };
+        match tip {
+            Tip::Flat(w, h) => {
+                let a = vertex(-w, -h);
+                let b = vertex(w, h);
+                emit([a, vertex(w, -h), b]);
+                emit([a, b, vertex(-w, h)]);
+            }
+            Tip::Dot(radius) => {
+                const STEPS: usize = 24;
+                static CIRCLE: std::sync::LazyLock<[Point; STEPS]> =
+                    std::sync::LazyLock::new(|| {
+                        std::array::from_fn(|i| {
+                            let (sin, cos) =
+                                (i as f32 * std::f32::consts::TAU / STEPS as f32).sin_cos();
+                            [cos, sin]
+                        })
+                    });
+                let centre = vertex(0., 0.);
+                let [x, y] = CIRCLE[STEPS - 1];
+                let mut prev = vertex(x * radius, y * radius);
+                for &[x, y] in CIRCLE.iter() {
+                    let next = vertex(x * radius, y * radius);
+                    emit([centre, prev, next]);
+                    prev = next;
                 }
-                draw(disc(nib, 2.25 * line), back, 0.9);
-                draw(disc(nib, 1.5 * line), blue, 1.0);
             }
         }
     }
 }
 
-fn rectangle([x, y]: Point, w: f32, h: f32) -> [Point; 4] {
-    [
-        [x - w, y - h],
-        [x + w, y - h],
-        [x + w, y + h],
-        [x - w, y + h],
-    ]
+/// Radius or half-extents in device pixels.
+enum Tip {
+    Dot(f32),
+    Flat(f32, f32),
 }

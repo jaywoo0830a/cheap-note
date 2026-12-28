@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use note_format::ink::Bounds;
-use note_ui::cursor::{Mark, Shape};
+use note_ui::cursor::Mark;
 use note_ui::ink::{InkChange, StrokeId};
 use note_ui::ink_layer::canvas::{Ink, Rect};
 use note_ui::ink_layer::{ink_colour, Canvas};
@@ -1754,86 +1754,17 @@ fn trapezoid(
     ]);
 }
 
-/// The pointer joins the canvas above the ink. All cursor contours are
-/// convex so a triangle fan suffices, without a separate path allocation.
+/// Submit the stylus, its shadow and the tip in the same solid pass as the ink.
 fn cursor_vertices(vertices: &mut Vec<Vertex>, mark: &Mark, scale: f32) {
     let scale = finite_or_one(scale);
     let nib = mark.cursor.position().map(|v| v * scale);
-    // Interpolate the stylus normals' lighting in the existing solid pass.
-    // The input guide is drawn last, at the exact sample position.
-    mark.paint_stylus(nib, scale, |triangle| {
+    mark.paint(nib, scale, |triangle| {
         vertices.extend(triangle.map(|v| Vertex {
             x: v.position[0],
             y: v.position[1],
             colour: v.colour,
         }));
     });
-    mark.paint_guide(nib, scale, |shape, rgb, alpha| {
-        let colour = [
-            (rgb >> 16) as u8,
-            (rgb >> 8) as u8,
-            rgb as u8,
-            (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
-        ];
-        match shape {
-            Shape::Polygon(points) => {
-                let vertex = |[x, y]: [f32; 2]| Vertex { x, y, colour };
-                let first = vertex(points[0]);
-                for pair in points[1..].windows(2) {
-                    vertices.extend([first, vertex(pair[0]), vertex(pair[1])]);
-                }
-            }
-            Shape::Circle {
-                centre,
-                inner,
-                outer,
-            } => {
-                cursor_circle(vertices, centre, inner, outer, colour);
-            }
-        }
-    });
-}
-
-/// Use concentric triangles for rings to leave the paper inside untouched.
-fn cursor_circle(
-    vertices: &mut Vec<Vertex>,
-    [x, y]: [f32; 2],
-    inner: f32,
-    outer: f32,
-    colour: [u8; 4],
-) {
-    const STEPS: usize = 64;
-    static CIRCLE: std::sync::LazyLock<[[f32; 2]; STEPS]> = std::sync::LazyLock::new(|| {
-        std::array::from_fn(|i| {
-            let (sin, cos) = (i as f32 * std::f32::consts::TAU / STEPS as f32).sin_cos();
-            [cos, sin]
-        })
-    });
-    let stride = if outer < 5.0 {
-        4
-    } else if outer < 20.0 {
-        2
-    } else {
-        1
-    };
-    let vertex = |radius: f32, [dx, dy]: [f32; 2]| Vertex {
-        x: x + radius * dx,
-        y: y + radius * dy,
-        colour,
-    };
-    let mut a = vertex(inner, CIRCLE[0]);
-    let mut b = vertex(outer, CIRCLE[0]);
-    for i in (stride..=STEPS).step_by(stride) {
-        let direction = CIRCLE[i % STEPS];
-        let next = vertex(outer, direction);
-        vertices.extend([a, b, next]);
-        if inner > 0.0 {
-            let inside = vertex(inner, direction);
-            vertices.extend([a, next, inside]);
-            a = inside;
-        }
-        b = next;
-    }
 }
 
 /// Samples per pixel: the ink is a polygon, and a polygon's edge is a staircase without them.

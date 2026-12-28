@@ -5,7 +5,6 @@
 use super::{Mark, PenCursor, BODY_LENGTH, MIN_LEAN_DEGREES};
 use crate::ink::Tool;
 use crate::input::Tilt;
-use crate::paint::finite_or_one;
 use crate::theme::PRIMARY_RGB;
 
 type Point = [f32; 2];
@@ -83,16 +82,21 @@ impl Body {
 impl Mark {
     /// The input location is never filtered. Only a device without a tilt
     /// axis uses a presentation angle. A measured upright pen stays upright.
-    pub fn paint_stylus(&self, nib: Point, scale: f32, mut emit: impl FnMut([StylusVertex; 3])) {
+    pub(super) fn paint_stylus(
+        &self,
+        nib: Point,
+        scale: f32,
+        mut emit: impl FnMut([StylusVertex; 3]),
+    ) {
         let mut pose = self.cursor;
         if pose.tilt.is_none() {
-            // Selection and erasing with a mouse keep their hollow guides.
+            // Only the pen tool uses a synthetic angle for a mouse.
             if self.tool != Tool::Pen {
                 return;
             }
             pose.tilt = Some(Tilt::new(35.0, -30.0));
         }
-        let Some(body) = pose.body_shape_at(self.unit * finite_or_one(scale)) else {
+        let Some(body) = pose.body_shape_at(self.unit * scale) else {
             return;
         };
         let rgb = match self.tool {

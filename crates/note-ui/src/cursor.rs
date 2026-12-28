@@ -25,7 +25,7 @@
 //!
 mod mark;
 mod stylus;
-pub use mark::{Mark, Shape};
+pub use mark::Mark;
 pub use stylus::{Body, StylusVertex};
 
 use crate::input::{Phase, Reading, Tilt};
@@ -193,7 +193,7 @@ impl PenCursor {
         self.touching
     }
 
-    /// Touching down strengthens the stylus and clears the hover guide.
+    /// Touching down strengthens the stylus.
     pub fn body_alpha(self) -> f32 {
         if self.touching {
             BODY_ALPHA

@@ -231,16 +231,16 @@ a reader needs one. The view decides where the cursor is (`pen_cursor_shows`) on
 platforms answer with a `set` in both directions: the transparent cursor while the ghost is the pen's, the
 arrow while the pen is over a control (`apps/*/platform/{pointer,system_cursor}.rs`).
 
-The view publishes the tool, ink colour, paper brightness, page-scaled radii, control rectangles
+The view publishes the tool, ink colour, paper brightness, page-scaled nib radius, control rectangles
 and visibility in `Screen`. A new screen updates the mark even while the pointer stays still.
 A reading supplies position, contact, pressure, tilt and the hardware eraser override.
 
 | Tool | Hover | Contact |
 |---|---|---|
-| Pen | Raised stylus with a soft shadow. A nearly upright pen has a blue ring | The lead retracts with pressure and its shadow meets the paper |
-| Highlighter | A translucent disc with two width marks | The outline and width marks remain so the ink supplies exactly one coat |
-| Eraser | A hollow circle with a minus at the centre | The outline strengthens. The physical eraser gets the same guide |
-| Lasso | Eight blue dots around the selection point | The dots move closer to the centre |
+| Pen | A single ink point with a lifted stylus when tilted | The lead retracts with pressure and its shadow meets the paper |
+| Highlighter | A flat translucent tip showing the selected width | A small flat tip at the sample |
+| Eraser | A short minus sign | The same mark for the toolbar and physical erasers |
+| Lasso | A single blue point | The same point follows the selection |
 
 `cursor::Mark` produces the same device-pixel geometry for Metal and the Windows overlay.
 The tip stays at the fractional input position. The grip and metal nose are a set of
@@ -255,10 +255,10 @@ of travel along the shaft. A contact with no pressure axis uses 40% travel.
 Only the pen tool supplies a default drawing angle for a missing tilt sensor.
 An explicit vertical reading always keeps the tip alone.
 
-Page zoom affects the ink preview, marker band and eraser radius within visibility
-limits. A visible pen body reduces the ink dot to a small point at the end of the lead.
-UI scale adjusts the stylus and guides. None of these choices changes the stroke
-samples, ink widths or hit tests.
+Page zoom affects the ink dot and highlighter width within visibility limits.
+When the pen body is visible the dot shrinks to the end of the lead. Each tool
+draws one filled mark at the sample. A tip with very low contrast against the
+paper takes a neutral colour. The ink, eraser hit radius and selection stay unchanged.
 
 The system pointer is driven **from the ghost** and not from the pen's range, because the two states
 have to be impossible to separate: a hidden pointer with nothing drawn in its place is a window with no

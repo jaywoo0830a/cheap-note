@@ -40,15 +40,9 @@ mod window;
 #[cfg(windows)]
 pub use window::CursorFeed;
 
-use note_ui::cursor::{Mark, PenCursor, Shape, StylusVertex};
+use note_ui::cursor::{Mark, PenCursor, StylusVertex};
 use note_ui::input::Reading;
 use note_ui::platform::{ControlRects, Screen};
-
-/// How many scanlines are sampled per pixel row when a shape is filled.
-///
-/// Four is the usual bargain for a shape this size: the error is a sixteenth of a pixel of
-/// coverage at worst, and the cost is four crossings per row rather than an analytic area per edge.
-const SUB_ROWS: usize = 4;
 
 /// One reading with the control bounds in physical client pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -121,10 +115,6 @@ pub struct Surface {
     height: usize,
     /// The pixels, row by row from the top, each premultiplied `0xAARRGGBB`.
     pixels: Vec<u32>,
-    /// The coverage of the shape being filled, one entry per pixel, reused between shapes.
-    coverage: Vec<f32>,
-    /// Where a scanline crossed the shape being filled, reused between scanlines.
-    crossings: Vec<f32>,
     /// Four independent samples prevent seams between translucent triangles.
     samples: Vec<[u32; 4]>,
     touched: Vec<usize>,
@@ -138,8 +128,6 @@ impl Surface {
         Surface {
             width,
             height,
-            coverage: vec![0.0; width * height],
-            crossings: Vec::with_capacity(8),
             samples: vec![[0; 4]; width * height],
             touched: Vec::with_capacity(width * 12),
             pixels,
@@ -198,7 +186,7 @@ impl Surface {
     pub fn draw(&mut self, shape: &CursorShape, nib: [f32; 2], band: Band) {
         shape
             .mark
-            .paint_stylus(nib, shape.scale, |triangle| self.triangle(triangle, band));
+            .paint(nib, shape.scale, |triangle| self.triangle(triangle, band));
         for i in self.touched.drain(..) {
             let samples = std::mem::take(&mut self.samples[i]);
             let channel = |shift: u32| {
@@ -207,21 +195,6 @@ impl Surface {
             };
             self.pixels[i] = channel(24) | channel(16) | channel(8) | channel(0);
         }
-        shape
-            .mark
-            .paint_guide(nib, shape.scale, |primitive, rgb, alpha| {
-                let colour = rgb_of(rgb);
-                match primitive {
-                    Shape::Polygon(points) => self.fill_polygon(points, band, alpha, colour),
-                    Shape::Circle {
-                        centre,
-                        inner,
-                        outer,
-                    } => {
-                        self.fill_circle(centre, inner, outer, band, alpha, colour);
-                    }
-                }
-            });
     }
 
     /// Interpolate RGBA at the same four subpixel positions for every
@@ -261,170 +234,12 @@ impl Surface {
                 let index = row / 2 * self.width + col / 2;
                 let slot = (row % 2) * 2 + col % 2;
                 let samples = &mut self.samples[index];
-                let value = over(samples[slot], rgb, 1.0, rgba[3] / 255.0);
+                let value = over(samples[slot], rgb, rgba[3] / 255.0);
                 if value != 0 && *samples == [0; 4] {
                     self.touched.push(index);
                 }
                 samples[slot] = value;
             }
-        }
-    }
-
-    /// Fills a closed convex outline, antialiased, in one colour.
-    ///
-    /// The rules are the ones an outline wants and no more: a scanline crosses a convex shape twice,
-    /// so the crossings are sorted and paired, and the cover of a pixel is how much of its width
-    /// lies between a pair. Each row is sampled [`SUB_ROWS`] times down its height, which is what
-    /// softens the flanks and the cap. The coverage is accumulated per row and composited once, so
-    /// the sub-rows of one pixel add up instead of painting the pixel twice.
-    fn fill_polygon(&mut self, points: &[[f32; 2]], band: Band, alpha: f32, colour: [u8; 3]) {
-        if points.len() < 3 || alpha <= 0.0 {
-            return;
-        }
-
-        let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
-        for point in points {
-            min_y = min_y.min(point[1]);
-            max_y = max_y.max(point[1]);
-        }
-
-        // The rows the band can touch, in whole rows: the lowest row is the one the top line passes
-        // through (a fractional line is rounded *down* to it, so that row is partly painted), and the
-        // highest is the one the bottom line passes through.
-        let Some((top, bottom)) = row_bounds(
-            min_y.floor().max(band.top),
-            max_y.ceil().min(band.bottom),
-            self.height,
-        ) else {
-            return;
-        };
-
-        for row in top..=bottom {
-            let mut touched: Option<(usize, usize)> = None;
-
-            for sub in 0..SUB_ROWS {
-                let y = row as f32 + (sub as f32 + 0.5) / SUB_ROWS as f32;
-
-                // A line cuts a row's coverage rather than dropping the row — the same rule the disc
-                // follows — so the body ends *under* the controls at either edge instead of at a seam.
-                // `row_bounds` has already kept the rows the band can touch; this is the sub-rows inside
-                // one of them.
-                if y < band.top || y > band.bottom {
-                    continue;
-                }
-
-                self.crossings.clear();
-                for index in 0..points.len() {
-                    let from = points[index];
-                    let to = points[(index + 1) % points.len()];
-
-                    // The half-open rule: an edge counts on the row it starts, not the one it ends
-                    // on, so a vertex is crossed once rather than twice or not at all.
-                    if (from[1] <= y) != (to[1] <= y) {
-                        let along = (y - from[1]) / (to[1] - from[1]);
-                        self.crossings.push(from[0] + (to[0] - from[0]) * along);
-                    }
-                }
-
-                self.crossings
-                    // `total_cmp` rather than a comparison that answers `None` for a NaN: a crossing
-                    // that came out of arithmetic that produced one is still an ordering, and the
-                    // filler is better off with a deterministic one than with a panic.
-                    .sort_by(f32::total_cmp);
-
-                // The pairs are copied out before the spans are added, because adding a span needs
-                // the surface mutably and the crossings are part of it.
-                let count = self.crossings.len();
-                for index in (0..count - count % 2).step_by(2) {
-                    let (first, second) = (self.crossings[index], self.crossings[index + 1]);
-                    let span = self.cover(row, first.min(second), first.max(second));
-                    touched = Some(match touched {
-                        Some((from, to)) => (from.min(span.0), to.max(span.1)),
-                        None => span,
-                    });
-                }
-            }
-
-            if let Some((from, to)) = touched {
-                self.composite(row, from, to, alpha, colour);
-            }
-        }
-    }
-
-    /// Adds one span of a scanline to the coverage of a row, and answers the pixels it touched.
-    fn cover(&mut self, row: usize, from: f32, to: f32) -> (usize, usize) {
-        let first = from.floor().max(0.0) as usize;
-        let last = to.ceil().min(self.width as f32).max(0.0) as usize;
-        let share = 1.0 / SUB_ROWS as f32;
-
-        for column in first..last.min(self.width) {
-            let left = column as f32;
-            let overlap = (to.min(left + 1.0) - from.max(left)).clamp(0.0, 1.0);
-            if overlap > 0.0 {
-                self.coverage[row * self.width + column] += overlap * share;
-            }
-        }
-
-        (first, last)
-    }
-
-    /// Paints a row's coverage into its pixels, and takes the coverage back out again.
-    ///
-    /// The coverage buffer is left as it was found — every entry it used is zeroed here — so a shape
-    /// starts from nothing without the whole surface being cleared between shapes.
-    fn composite(&mut self, row: usize, from: usize, to: usize, alpha: f32, colour: [u8; 3]) {
-        for column in from..to.min(self.width) {
-            let index = row * self.width + column;
-            let coverage = self.coverage[index];
-
-            if coverage > 0.0 {
-                self.pixels[index] = over(self.pixels[index], colour, coverage, alpha);
-                self.coverage[index] = 0.0;
-            }
-        }
-    }
-
-    /// At each sub-row a circle covers a chord. Hollow rings leave a
-    /// second chord untouched. This uses the polygon coverage buffer and
-    /// avoids sampling the empty centre of a wide outline.
-    fn fill_circle(
-        &mut self,
-        [x, y]: [f32; 2],
-        inner: f32,
-        outer: f32,
-        band: Band,
-        alpha: f32,
-        colour: [u8; 3],
-    ) {
-        let Some((top, bottom)) = row_bounds(
-            (y - outer).max(band.top),
-            (y + outer).min(band.bottom),
-            self.height,
-        ) else {
-            return;
-        };
-        let first = (x - outer).floor().max(0.0) as usize;
-        let last = (x + outer).ceil().max(0.0) as usize;
-        if first >= self.width || last == 0 {
-            return;
-        }
-        for row in top..=bottom {
-            for sub in 0..SUB_ROWS {
-                let at = row as f32 + (sub as f32 + 0.5) / SUB_ROWS as f32;
-                let dy = (at - y).abs();
-                if dy >= outer || !(band.top..=band.bottom).contains(&at) {
-                    continue;
-                }
-                let half = (outer * outer - dy * dy).sqrt();
-                if dy < inner {
-                    let hole = (inner * inner - dy * dy).sqrt();
-                    self.cover(row, x - half, x - hole);
-                    self.cover(row, x + hole, x + half);
-                } else {
-                    self.cover(row, x - half, x + half);
-                }
-            }
-            self.composite(row, first, last, alpha, colour);
         }
     }
 }
@@ -436,30 +251,9 @@ pub struct Band {
     pub bottom: f32,
 }
 
-/// The rows of a surface a shape can touch, or `None` when it touches none of them.
-///
-/// Clamping here rather than per scanline is what keeps a shape that is off the surface — a cursor
-/// dragged off the edge of the window — from costing anything at all.
-fn row_bounds(top: f32, bottom: f32, height: usize) -> Option<(usize, usize)> {
-    if height == 0 || !top.is_finite() || !bottom.is_finite() {
-        return None;
-    }
-
-    let highest = height as f32 - 1.0;
-    let first = top.max(0.0).min(highest);
-    let last = bottom.max(0.0).min(highest);
-
-    (bottom > 0.0 && top <= highest && last >= first).then_some((first as usize, last as usize))
-}
-
-/// Composites a colour over a premultiplied pixel, and answers the result.
-///
-/// `coverage` is how much of the pixel the shape reaches and `alpha` how opaque the shape is at all,
-/// so the two multiply: a half-covered, half-opaque pixel is a quarter of the colour. The
-/// arithmetic is the one `UpdateLayeredWindow` wants — the destination is already premultiplied, and
-/// so is what this returns — which is why the channels are scaled by the alpha rather than by 255.
-fn over(destination: u32, colour: [u8; 3], coverage: f32, alpha: f32) -> u32 {
-    let opacity = (coverage.clamp(0.0, 1.0) * alpha.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+/// Composite one sample into a premultiplied pixel for UpdateLayeredWindow.
+fn over(destination: u32, colour: [u8; 3], opacity: f32) -> u32 {
+    let opacity = opacity.clamp(0.0, 1.0);
     if opacity <= 0.0 {
         return destination;
     }
@@ -472,15 +266,6 @@ fn over(destination: u32, colour: [u8; 3], coverage: f32, alpha: f32) -> u32 {
         | (channel(colour[0] as f32 * opacity + existing(16)) << 16)
         | (channel(colour[1] as f32 * opacity + existing(8)) << 8)
         | channel(colour[2] as f32 * opacity + existing(0))
-}
-
-/// A `0xRRGGBB` colour as its three channels.
-fn rgb_of(colour: u32) -> [u8; 3] {
-    [
-        ((colour >> 16) & 0xFF) as u8,
-        ((colour >> 8) & 0xFF) as u8,
-        (colour & 0xFF) as u8,
-    ]
 }
 
 /// A scale factor that can be multiplied by, and by 1.0 when the window gave one that cannot.
@@ -575,24 +360,32 @@ mod tests {
     }
 
     #[test]
-    fn pen_has_an_ink_centre_a_clear_gap_and_a_hover_ring() {
-        let screen = Screen {
-            colour: 0xFF0000,
-            ..screen()
-        };
-        let hover = render(screen, Phase::Hover);
-        let down = render(screen, Phase::Down);
-        let pixel = |s: &Surface, x: usize| s.pixels()[60 * 121 + 60 + x];
-        for s in [&hover, &down] {
-            assert!(pixel(s, 0) >> 16 & 255 > 220);
-            assert_eq!(pixel(s, 4), 0);
+    fn upright_pen_has_only_a_filled_ink_point_in_every_phase() {
+        for dark_paper in [false, true] {
+            let screen = Screen {
+                dark_paper,
+                colour: 0xFF4000,
+                ..screen()
+            };
+            for phase in [
+                Phase::Enter,
+                Phase::Hover,
+                Phase::Down,
+                Phase::Move,
+                Phase::Up,
+            ] {
+                let surface = render(screen, phase);
+                assert_eq!(drawn(&surface), Some((58, 58, 62, 62)));
+                let centre = surface.pixels()[60 * 121 + 60];
+                assert!((centre >> 16) & 255 > 220);
+                // Any non-ink backing stroke would introduce blue.
+                assert!(surface.pixels().iter().all(|p| p & 255 == 0));
+            }
         }
-        assert!(pixel(&hover, 6) & 255 > 0);
-        assert_eq!(pixel(&down, 6), 0);
     }
 
     #[test]
-    fn wider_ink_moves_the_rim_without_moving_the_centre() {
+    fn wider_ink_keeps_the_same_centre() {
         let bounds = |nib_radius| {
             let s = render(
                 Screen {
@@ -611,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn marker_is_one_translucent_coat_and_eraser_is_hollow() {
+    fn highlighter_has_one_flat_preview_and_a_small_contact_point() {
         let marker = Screen {
             tool: Tool::Highlighter,
             nib_radius: 18.,
@@ -620,25 +413,39 @@ mod tests {
         let hover = render(marker, Phase::Hover);
         let down = render(marker, Phase::Move);
         let centre = 60 * 121 + 60;
-        assert!((hover.pixels()[centre] >> 24).abs_diff(89) <= 1);
-        assert_eq!(down.pixels()[centre], 0);
-        assert_ne!(down.pixels()[centre + 18], 0);
-        let eraser = render(
-            Screen {
-                tool: Tool::Eraser,
-                eraser_radius: 14.,
-                ..screen()
-            },
+        assert_eq!(hover.pixels()[centre] >> 24, 89);
+        assert_eq!(hover.pixels()[centre + 17], hover.pixels()[centre]);
+        assert_eq!(drawn(&hover), Some((42, 59, 78, 61)));
+        assert_eq!(drawn(&down), Some((58, 59, 62, 61)));
+    }
+
+    #[test]
+    fn eraser_and_lasso_have_no_surrounding_marks() {
+        for phase in [
+            Phase::Enter,
             Phase::Hover,
-        );
-        assert_ne!(eraser.pixels()[centre], 0);
-        assert_eq!(eraser.pixels()[centre + 9], 0);
-        assert_ne!(eraser.pixels()[centre + 14], 0);
+            Phase::Down,
+            Phase::Move,
+            Phase::Up,
+        ] {
+            for (tool, bounds) in [
+                (Tool::Eraser, (57, 59, 63, 61)),
+                (Tool::Lasso, (59, 59, 61, 61)),
+            ] {
+                let surface = render(Screen { tool, ..screen() }, phase);
+                assert_eq!(drawn(&surface), Some(bounds));
+                assert_ne!(surface.pixels()[60 * 121 + 60], 0);
+            }
+        }
     }
 
     #[test]
     fn only_the_pill_clips_a_ghost_beside_it() {
-        let mut s = screen();
+        let mut s = Screen {
+            tool: Tool::Highlighter,
+            nib_radius: 9.0,
+            ..screen()
+        };
         s.controls.pills[0] = Some(ControlRect {
             left: 65.,
             right: 100.,
@@ -727,29 +534,14 @@ mod tests {
     /// The blend is what `UpdateLayeredWindow` asks for: premultiplied, so no channel outruns its
     /// own alpha, and half of a colour is half of the colour rather than all of it at half alpha.
     #[test]
-    fn a_half_covered_colour_is_premultiplied() {
-        assert_eq!(
-            over(0, [255, 255, 255], 0.5, 1.0),
-            0x80_80_80_80,
-            "half a white pixel"
-        );
-        assert_eq!(
-            over(0, [255, 0, 0], 1.0, 0.5),
-            0x80_80_00_00,
-            "half an opaque red pixel"
-        );
-        assert_eq!(
-            over(0, [255, 255, 255], 0.0, 1.0),
-            0,
-            "no coverage changes nothing"
-        );
-
-        let rim = over(0, [255; 3], 1.0, 0.5);
-        let tip = over(rim, [0; 3], 1.0, 0.5);
-        assert_eq!(tip, 0xC0_40_40_40, "both coats contribute to alpha");
-        assert_eq!(over(0xFFFF_FFFF, [255; 3], 0.5, 1.0), 0xFFFF_FFFF);
-
-        let pixel = over(0, [200, 100, 50], 0.25, 0.8);
+    fn translucent_samples_are_premultiplied() {
+        assert_eq!(over(0, [255, 0, 0], 0.5), 0x80_80_00_00);
+        assert_eq!(over(0, [255; 3], 0.0), 0);
+        let white = over(0, [255; 3], 0.5);
+        assert_eq!(white, 0x80_80_80_80);
+        assert_eq!(over(white, [0; 3], 0.5), 0xC0_40_40_40);
+        assert_eq!(over(0xFFFF_FFFF, [255; 3], 0.5), 0xFFFF_FFFF);
+        let pixel = over(0, [200, 100, 50], 0.2);
         let alpha = pixel >> 24;
         for shift in [16, 8, 0] {
             assert!(
@@ -759,33 +551,22 @@ mod tests {
         }
     }
 
-    /// A disc covers the pixel under its centre and leaves the ones outside its radius alone.
     #[test]
-    fn a_disc_covers_its_centre_and_nothing_beyond_its_radius() {
-        let mut surface = Surface::new(16, 16);
-        surface.fill_circle([8.0, 8.0], 0.0, 4.0, WHOLE, 1.0, [0, 0, 0]);
-
-        let opaque = |surface: &Surface, x: usize, y: usize| surface.pixels()[y * 16 + x] >> 24;
-
-        assert_eq!(opaque(&surface, 8, 8), 255, "the centre is covered");
-        assert_eq!(opaque(&surface, 2, 2), 0, "the corner never was");
-        assert_eq!(opaque(&surface, 8, 3), 0, "nor a row above the radius");
-
-        // Somewhere on the rim a pixel is only part-covered: that is the antialiasing, and it is the
-        // whole reason the coverage is computed rather than the pixel being in or out.
-        let partial = surface
+    fn a_filled_tip_has_antialiased_edges() {
+        let surface = render(
+            Screen {
+                nib_radius: 4.,
+                ..screen()
+            },
+            Phase::Hover,
+        );
+        let centre = surface.pixels()[60 * 121 + 60] >> 24;
+        assert!(centre > 220);
+        assert_eq!(drawn(&surface), Some((56, 56, 64, 64)));
+        assert!(surface
             .pixels()
             .iter()
-            .filter(|pixel| {
-                let alpha = *pixel >> 24;
-                alpha > 0 && alpha < 255
-            })
-            .count();
-
-        assert!(
-            partial > 0,
-            "the rim is part-covered: {partial} such pixels"
-        );
+            .any(|p| (1..centre).contains(&(p >> 24))));
     }
 
     /// The ghost is asked for only where there is a sheet to draw it on.
@@ -994,14 +775,13 @@ mod tests {
     /// A shape that is off the surface is not drawn at all, rather than wrapped into it.
     #[test]
     fn a_shape_off_the_surface_is_left_alone() {
-        assert_eq!(row_bounds(-40.0, -10.0, 8), None, "above the surface");
-        assert_eq!(row_bounds(20.0, 30.0, 8), None, "below it");
-        assert_eq!(row_bounds(f32::NAN, 4.0, 8), None, "and nothing finite");
-        assert_eq!(
-            row_bounds(0.0, 100.0, 8),
-            Some((0, 7)),
-            "clamped to the rows"
-        );
-        assert_eq!(row_bounds(-10.0, 3.0, 8), Some((0, 3)));
+        let mut surface = Surface::new(8, 8);
+        let ghost = shape((100., 300.), Some((30., 30.)));
+        for nib in [[-200., 4.], [4., -200.], [200., 4.], [4., 200.]] {
+            surface.draw(&ghost, nib, WHOLE);
+            assert_eq!(drawn(&surface), None);
+        }
+        surface.draw(&ghost, [0., 0.], WHOLE);
+        assert_ne!(surface.pixels()[0], 0);
     }
 }

@@ -3444,7 +3444,6 @@ impl NoteApp {
             // ink does not follow the interface (see `doc/DESIGN.md` §7.5).
             unit: self.metrics.scale.factor(),
             tool: self.ink.mode(),
-            eraser_radius: self.settings.erase_radius * self.view.zoom(),
             colour: self.ink_colour_in_hand(),
             dark_paper: relative_luminance(self.settings.page_color) <= 0.5,
             // Page zoom scales the ink independently of the toolbar.

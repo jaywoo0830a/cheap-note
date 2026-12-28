@@ -323,69 +323,63 @@ fn the_mark_is_half_the_line_in_hand() {
     );
 }
 
-#[derive(Debug, PartialEq)]
-struct Circle {
-    centre: [f32; 2],
-    inner: f32,
-    outer: f32,
-    rgb: u32,
-    alpha: f32,
-}
-
-/// Compare rendered circles even when the device supplies no tilt.
-fn circles(sample: Reading, screen: &crate::platform::Screen) -> Vec<Circle> {
+/// Isolate the contact mark from lighting and the shadow of the stylus.
+fn tip(sample: Reading, screen: &crate::platform::Screen) -> Vec<StylusVertex> {
     let cursor = PenCursor::from_sample(sample, screen.scale).unwrap();
-    let mut result = Vec::new();
+    let mut vertices = Vec::new();
     let nib = cursor.position().map(|x| x * screen.scale);
-    Mark::new(cursor, screen).paint_guide(nib, screen.scale, |shape, rgb, alpha| {
-        if let Shape::Circle {
-            centre,
-            inner,
-            outer,
-        } = shape
-        {
-            result.push(Circle {
-                centre,
-                inner,
-                outer,
-                rgb,
-                alpha,
-            });
-        }
-    });
-    result
+    Mark::new(cursor, screen).paint_tip(nib, screen.scale, |tri| vertices.extend(tri));
+    vertices
 }
 
 #[test]
-fn tools_and_contact_are_distinct_without_tilt() {
+fn every_tip_is_a_single_centred_fill_at_any_angle() {
     use crate::{ink::Tool, platform::Screen};
-    let mut seen = Vec::new();
     for tool in [Tool::Pen, Tool::Highlighter, Tool::Eraser, Tool::Lasso] {
         let screen = Screen {
             tool,
             nib_radius: 5.0,
-            eraser_radius: 14.0,
             ..Screen::default()
         };
-        for phase in [Phase::Hover, Phase::Move] {
-            let guide = circles(reading(phase, None), &screen);
-            assert!(!guide.is_empty());
-            assert!(!seen.contains(&guide), "{tool:?} {phase:?}");
-            seen.push(guide);
+        for tilt in [None, Some((0., 0.)), Some((4., 1.)), Some((35., -30.))] {
+            for phase in [
+                Phase::Enter,
+                Phase::Hover,
+                Phase::Down,
+                Phase::Move,
+                Phase::Up,
+            ] {
+                let sample = reading(phase, tilt);
+                let Point { x, y } = sample.pixel;
+                let mesh = tip(sample, &screen);
+                let colour = mesh[0].colour;
+                assert!(colour[3] > 0);
+                assert!(mesh.iter().all(|v| v.colour == colour));
+                // Each triangle of a filled dot or flat tip touches the sample.
+                for tri in mesh.as_chunks::<3>().0 {
+                    assert!(
+                        (0..3).any(|i| {
+                            let [ax, ay] = tri[i].position;
+                            let [bx, by] = tri[(i + 1) % 3].position;
+                            (ax == x && ay == y) || (ax + bx == 2. * x && ay + by == 2. * y)
+                        }),
+                        "{tool:?} {phase:?} {tilt:?}"
+                    );
+                }
+            }
         }
     }
 }
 
 #[test]
-fn a_hardware_eraser_previews_the_same_radius_as_the_toolbar() {
+fn a_hardware_eraser_has_the_same_tip_as_the_toolbar_eraser() {
     use crate::{ink::Tool, platform::Screen};
     let screen = Screen {
         tool: Tool::Lasso,
-        eraser_radius: 17.5,
         ..Screen::default()
     };
     let sample = reading(Phase::Hover, None);
-    let expected = circles(
+    let expected = tip(
         sample,
         &Screen {
             tool: Tool::Eraser,
@@ -393,7 +387,7 @@ fn a_hardware_eraser_previews_the_same_radius_as_the_toolbar() {
         },
     );
     for (inverted, eraser) in [(true, false), (false, true), (true, true)] {
-        let actual = circles(
+        let actual = tip(
             Reading {
                 inverted,
                 eraser,
@@ -401,10 +395,26 @@ fn a_hardware_eraser_previews_the_same_radius_as_the_toolbar() {
             },
             &screen,
         );
-        assert_eq!(actual, expected);
-        assert!(actual
-            .iter()
-            .any(|circle| (circle.inner + circle.outer) * 0.5 == 17.5));
+        assert_eq!(actual.len(), expected.len());
+        for (a, b) in actual.iter().zip(&expected) {
+            assert_eq!(a.position, b.position);
+            assert_eq!(a.colour, b.colour);
+        }
+    }
+}
+
+#[test]
+fn matching_ink_and_paper_keep_a_visible_tip() {
+    use crate::platform::Screen;
+    for (dark_paper, colour) in [(true, 0), (false, 0xFF_FF_FF)] {
+        let screen = Screen {
+            dark_paper,
+            colour,
+            ..Screen::default()
+        };
+        let mesh = tip(reading(Phase::Hover, Some((0., 0.))), &screen);
+        assert_eq!(mesh[0].colour[0] > 128, dark_paper);
+        assert!(mesh.iter().all(|v| v.colour == mesh[0].colour));
     }
 }
 
@@ -425,10 +435,12 @@ fn every_marker_band_scales_with_density_and_keeps_its_anchor() {
                     nib_radius: nib_radius_for_width(width),
                     ..Screen::default()
                 };
-                let guide = circles(sample, &screen);
-                let band = guide.iter().find(|c| c.inner == 0.0).unwrap();
-                assert_eq!(band.centre, [83.25, 57.75]);
-                assert_eq!(band.outer, width * scale * 0.5);
+                let band = tip(sample, &screen);
+                for v in band {
+                    assert_eq!((v.position[0] - sample.pixel.x).abs(), width * scale * 0.5);
+                    let half_height = 1.5 * unit.max(0.85) * scale;
+                    assert!(((v.position[1] - sample.pixel.y).abs() - half_height).abs() < 1e-5);
+                }
             }
         }
     }

@@ -213,7 +213,7 @@ the pen in hand, still apply to anything drawn from it:
 
 `cursor_vertices` submits the shared `note_ui::cursor::Mark` in the existing solid
 pass. Metal interpolates the stylus lighting and cast shadow across the triangles.
-The tip and tool guides are drawn last, with a clear interior for the hollow rings.
+The last triangles form a single filled tip at the input position.
 [The ghost cursor](VIEW.md#the-ghost-cursor) describes the four tools.
 
 ### 4.4 `platform/canvas.rs` + `platform/metal.rs` — `InkSurface`

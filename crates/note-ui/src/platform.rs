@@ -87,11 +87,9 @@ pub struct Screen {
     pub unit: f32,
     /// The selected tool. An inverted stylus can override it between frames.
     pub tool: crate::ink::Tool,
-    /// Eraser hit radius at the current page zoom, including when using the back of the pen.
-    pub eraser_radius: f32,
     /// The colour the ghost's mark is drawn in, as `0xRRGGBB`.
     pub colour: u32,
-    /// Chooses a light or dark guide independently of the selected ink.
+    /// Determines the contrast of the tip and the shading of the stylus.
     pub dark_paper: bool,
     /// How wide the ghost's nib mark is, in logical pixels: half the width of the line in hand.
     ///
@@ -173,7 +171,6 @@ impl Default for Screen {
             colour: 0x00_00_00,
             dark_paper: false,
             tool: crate::ink::Tool::Pen,
-            eraser_radius: 0.0,
             nib_radius: crate::cursor::NIB_RADIUS_MIN,
             sheet_top: 0.0,
             controls: ControlRects::default(),

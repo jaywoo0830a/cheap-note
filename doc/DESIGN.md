@@ -24,6 +24,17 @@ empty views and navigation icons. Use the bundled Google Sans Flex family with p
 glyph fallback and GPUI Kit's Lucide icons. When changing the palette, run the
 [contrast and consistency tests](../crates/note-ui/src/theme/tests.rs).
 
+### Application icon
+
+The [master PNG](../apps/shared/app-icon-master.png) is a square image with transparent
+corners. To replace it, use artwork at least 1024 pixels wide, then run
+`swift scripts/macos/export-icons.swift` from the repository root on macOS.
+
+Commit the master and all three exports together. The macOS installer copies
+`apps/macos/assets/AppIcon.icns`, Windows embeds `apps/windows/assets/app.ico` as
+resource 1, and the shared sidebar loads `crates/note-ui/assets/app-icon.png`.
+Ordinary builds use the exported files directly.
+
 ## 1. Three different things called “scale”
 
 The old arrangement mixed three ideas that have to stay apart.

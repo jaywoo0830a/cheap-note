@@ -17,6 +17,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 APP = "Cheap Note.app"
 SCRIPT = Path("scripts/macos/install-desktop.sh")
+ICON = Path("apps/macos/assets/AppIcon.icns")
 
 
 @unittest.skipUnless(sys.platform == "darwin", "requires macOS bundle tools")
@@ -30,7 +31,7 @@ class InstallDesktop(unittest.TestCase):
         self.dist = self.root / "dist"
         self.tools = self.root / "tools"
         self.tools.mkdir()
-        for rel in (SCRIPT, Path("apps/macos/Info.plist")):
+        for rel in (SCRIPT, Path("apps/macos/Info.plist"), ICON):
             (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, self.root / rel)
 
@@ -132,6 +133,8 @@ int main(void) {
         archive, = self.dist.glob("*.zip")
         with zipfile.ZipFile(archive) as bundle:
             self.assertIn(f"{APP}/Contents/MacOS/cheap-note", bundle.namelist())
+            self.assertEqual(bundle.read(f"{APP}/Contents/Resources/AppIcon.icns"),
+                             (ROOT / ICON).read_bytes())
         self.assertTrue((self.desktop / APP).is_dir())
         self.binary.parent.rename(self.root / "release")
         self.invoke("--no-build", "--app-only", CARGO_TARGET_DIR=str(self.root))

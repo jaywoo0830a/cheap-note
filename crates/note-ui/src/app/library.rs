@@ -2,7 +2,7 @@
 //! measured in rems, so larger interface text also gets the compact layout.
 use super::NoteApp;
 use crate::home::Filter;
-use crate::ui::{choice, icons, mark, screen_title};
+use crate::ui::{choice, icons, screen_title};
 use gpui_kit::{
     assets::IconName,
     base::{h_flex, v_flex, Selectable as _},
@@ -15,7 +15,17 @@ use gpui_kit::{
     *,
 };
 
+use std::sync::{Arc, LazyLock};
+
 const SIDE: f32 = 16.;
+
+// Keep a single small image for all library screens, even when the list redraws.
+static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        include_bytes!("../../assets/app-icon.png").to_vec(),
+    ))
+});
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Layout {
@@ -200,9 +210,7 @@ impl NoteApp {
                         .gap_3()
                         .px_2()
                         .mb_8()
-                        .child(
-                            mark(icons::NOTE, cx.theme().primary_foreground).bg(cx.theme().primary),
-                        )
+                        .child(img(Arc::clone(&APP_ICON)).size_11().flex_none())
                         .child(
                             Label::new("cheap-note")
                                 .text_size(rems(1.35))

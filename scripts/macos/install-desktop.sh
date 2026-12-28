@@ -54,6 +54,7 @@ cd "$(dirname "$0")/../.." || die "cannot locate the project"
 name='Cheap Note.app'
 dist=$PWD/dist
 plist=apps/macos/Info.plist
+icon=apps/macos/assets/AppIcon.icns
 target=${CARGO_TARGET_DIR:-target}
 case "$target" in /*) ;; *) target=$PWD/$target ;; esac
 profile=
@@ -146,7 +147,7 @@ if [ "$dry" = yes ]; then
     if [ "$build" = yes ]; then build_app; binary='<Cargo executable>'; fi
     test_app
     printf '%s\n' "Validate Info.plist and architectures with plutil, otool and lipo" \
-        "Stage $binary and libpdfium.dylib (required: $require_pdf), generate icon with sips and iconutil"
+        "Stage $binary and libpdfium.dylib (required: $require_pdf), bundle $icon"
     run codesign --force --sign - "<stage>/$name"
     run codesign --verify --deep --strict "<stage>/$name"
     run ditto -c -k --sequesterRsrc --keepParent "<stage>/$name" "<archive.zip>"
@@ -163,6 +164,7 @@ done
 if [ "$build" = yes ] || [ "$tests" != none ]; then
     command -v python3 >/dev/null || die "building and benchmarking require python3"
 fi
+[ -s "$icon" ] || die "missing $icon"
 plutil -lint "$plist" >/dev/null
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
 printf '%s\n' "$version" | grep -Eq '^[0-9]+([.][0-9]+){0,2}$' || die "invalid app version"
@@ -329,26 +331,8 @@ else
 fi
 test_app
 
-make_icon() {
-    [ -f apps/windows/assets/app.ico ] || return 1
-    icons=$work/AppIcon.iconset
-    mkdir "$icons" || return 1
-    sips -s format png apps/windows/assets/app.ico --out "$work/base.png" >/dev/null || return 1
-    [ -s "$work/base.png" ] || return 1
-    for size in 16 32 128 256 512; do
-        for scale in 1 2; do
-            pixels=$((size * scale))
-            suffix=
-            if [ "$scale" = 2 ]; then suffix=@2x; fi
-            sips -z "$pixels" "$pixels" "$work/base.png" \
-                --out "$icons/icon_${size}x${size}$suffix.png" >/dev/null || return 1
-        done
-    done
-    iconutil -c icns "$icons" -o "$work/AppIcon.icns" || return 1
-    [ -s "$work/AppIcon.icns" ]
-}
-
 verify() {
+    cmp -s "$icon" "$1/Contents/Resources/AppIcon.icns" || die "incorrect app icon in $1"
     [ -f "$1/Contents/MacOS/cheap-note" ] && [ -x "$1/Contents/MacOS/cheap-note" ] || die "missing executable in $1"
     if [ "$with_pdf" = yes ]; then
         codesign --verify --strict "$1/Contents/MacOS/libpdfium.dylib"
@@ -368,11 +352,7 @@ if [ "$with_pdf" = yes ]; then
     fi
     codesign --force --sign - "$app/Contents/MacOS/libpdfium.dylib"
 fi
-if make_icon; then
-    mv "$work/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
-else
-    warn "could not generate the app icon, using the default"
-fi
+cp "$icon" "$app/Contents/Resources/AppIcon.icns"
 codesign --force --sign - "$app"
 verify "$app"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$work/new/$zip"

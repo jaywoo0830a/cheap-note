@@ -81,72 +81,21 @@ nothing to do, and a rasterisation can never delay a stroke.
 
 ## 3. The top bar
 
-**Two rows and one surface.** The first row is what the reader is *doing* — the document, the tool in
-hand, and the commands that act on the note — and the second is what is being written *on*: the sheet's
-size, its ruling, the two colours, and the weight of the tool in hand. The second row wraps and the first
-does not. The bar floats for the reason §1 gives, and it is rounded and lifted off the desk because that is
-what makes the sheet underneath read as paper.
+The [editor](../crates/note-ui/src/app/editor.rs) keeps the library destination, note title,
+drawing tools, undo, redo and document actions visible above the canvas. The first button
+returns to the library that owns the note. The drawing tools move to a separate row in a
+narrow window. Selecting a drawing tool also brings its **Ink** settings into view.
 
-**The second row shows one tool's weight, never both.** The pen's weight and the marker's width are the
-same question — how thick is the next stroke — asked of two different tools, so the row carries only the
-one the tool in hand answers, and the eraser and the lasso carry none (they lay no ink). The label and the
-chooser swap together: `Weight` for the pen, `Marker` for the highlighter. Two controls side by side read
-as two settings of one pen, and a reader with the pen up would be choosing a marker whose effect they
-cannot see. The Ink row already follows the tool for exactly this reason — the marker's four colours
-replace the pen's twelve — and this is the same rule applied to thickness.
+| Tab | Controls |
+|---|---|
+| **Ink** | The current tool's colours, pen weight or marker width and Soft ink |
+| **Page** | Turn one page or every page, delete the current page, change sheet size, ruling and paper colour |
+| **View** | Interface scale, status readout, gesture smoothing, PDF grayscale, frame limit, V-Sync where supported and memory |
 
-Three details in it are load-bearing:
-
-* **It reports where it ended.** The one number the overlay costs the pen is the bar's bottom edge, and
-  the bar publishes it with a zero-height marker pinned to its own bottom edge: its bounds are right
-  whatever the bar's height turned out to be, and a bar that wraps into three rows reports the third
-  row's bottom rather than a guess. It paints nothing, takes no pointer, and is out of the layout — it
-  exists to be measured.
-* **Its width comes from a full-width box with a margin's worth of padding**, not from setting both
-  insets on the bar itself: an absolutely positioned element with a left *and* a right inset is laid out
-  at its content's size here rather than stretched between the two, and a bar at its content's size
-  never wraps its second row — it runs off the edge of the window.
-* **Its elements are collected into owned vectors before they are chained onto the row**, because each
-  `cx.listener` takes a mutable borrow of the context and one long builder chain would hold them all at
-  once.
-
-**Why the second row is boxes and swatches rather than buttons.** Six sizes, four rulings and six pens
-as buttons was more than a narrow window holds, and the one that was current had to be found among its
-neighbours rather than read off the control — so size, ruling and pen are *choosers*, each a single box
-showing what is in use with the alternatives in a list under it, while the twelve colours stay a row of
-swatches, which is what a palette is. The swatches are controls like the buttons beside them: their colour,
-white gap and corners follow the interface scale (`SwatchGeometry`), while the hairline edge and the
-selection ring are marks and stay one and two pixels. Each group is captioned, because without the words it would be a
-guess which of the two runs of squares is the paper and which the ink. The pen's weight sits beside the
-ink's colour because the two are one answer — the colour is *which* pen, the weight is *how heavy* it
-is — and its caption is a property (`Gray`) rather than a thing (`Pen`), since `Ink` already captions
-the colours. **The weight is spelled out in millimetres, and in nothing else**: each box in the list reads
-`0.58 mm`, because a name is a label and a thickness is what a reader is actually choosing between — six
-boxes reading Needle, Fine, Light, Normal, Bold, Heavy say nothing about what they will draw. The number is measured on the
-paper (`settings::PenWeight::millimetres`), on the app's own millimetre — the scale every canvas size is drawn at — and
-it is
-the line a pen lays *without* pressure, which is the nib's own thickness: a pen that reports pressure draws thinner and
-thicker either side of it. The note stores the pen as the *multiplier* rather than as that number
-(`settings::PenWeight::scale`, which is what `pen_weight` holds), because a thickness belongs to a nib and a
-multiplier does not: the same "0.29 mm" is the fine pen on one note and the needle on a note whose plain
-nib is wider, and a row that held a measurement would mean a different pen on each. The needle is the
-thinnest of the six (`PenWeight::Needle`, `0.3` of the nib): 0.18 mm on the shipped sheet, for a line a
-pencil cannot make — a margin note squeezed between a sheet's rules.
-
-A chooser's width is set on the **row**, not on the select: a `Select` fills its parent by design (it is
-a form field, and a form field is as wide as the field it is on), so in a row it would take the whole
-bar. It is wide enough for the longest label (`Square`, `Letter`) so the box does not resize as the
-choice changes, which would move the controls beside it.
-
-`sync_choosers` keeps each box showing what the note is actually written with, and it is where the zoom
-field is filled too — the same rule, one row down: the *view* changes the zoom under the field the way a note
-opening changes the boxes. What the style *is* and
-what a box *draws* are two things, and they are kept in step the way `home` keeps its list's highlight
-on the row Enter would open: three reads a frame, a write only on frames where they disagree. This is
-not cosmetic — these boxes are the only control that changes the paper, the ruling and the pen, and a
-box showing A4 while the note is A5 is a press that asks for A4 and reports A4. It moved from cosmetic
-to necessary when the style became the *note's*: opening a note now changes all three without any box
-being pressed.
+Only the active tab's settings scroll sideways. The tab buttons stay in place and a scroll
+over the settings leaves the sheet where it is. The toolbar reports its actual bounds after
+layout so the pen and page fit follow the controls as they move. The chooser states are
+synchronised when a note opens and when its settings change.
 
 **The title chip** holds the note's *name* — the one a person gave it, or the one derived from the
 folder while it has none ("chapter-3", "Blank sheet"). The file it was written on is still in the status
@@ -157,9 +106,9 @@ its own title into a field when it is double-clicked — and while a name is bei
 
 ### The status line
 
-The readout sits below the toolbar at the top left. Its position follows the measured toolbar
-height. Hiding the toolbar moves the readout to the top margin. The text wraps at 60% of the
-window width, which keeps long measurements visible without changing the toolbar layout.
+**View → Status** enables the short message under the note title. The full readout is
+scrollable within the **View** tab. Hiding the toolbar leaves a single line at the top left.
+The log and measurement session keep the same fields at every window size.
 
 A change of page, tool or measurement session refreshes the text immediately. While a note is
 open, the app also samples counters once a second (`STATUS_REFRESH_INTERVAL`). This keeps live
@@ -171,24 +120,16 @@ explains the readings, [trace fields](STATUS.md#9-reading-cheap_note_trace) and
 
 ### Turning the bar off
 
-The bar can be switched off entirely, and the line with it, because all of it floats over the canvas
-rather than taking part in the layout. **A bar that can be hidden must never be hidden permanently**: the
-switch that brings it back lives *inside* the bar, so a handle is drawn over the desk whenever the bar is
-away — the same pill the page sits in, with one button in it, at the top right of the window.
-
-Zoom does *not* hide with the bar, and it is the one control that must not: the way back lives in the
-bar, so a sheet zoomed into a corner of itself with the bar away would have no way out. It is *reading*
-rather than writing — it changes nothing about the note — which is what the page pill and the counters
-have in common with it, and why all three stay.
+Use the button at the right end of the bar to hide it. A handle at the top right brings it
+back. The page and zoom controls stay available. **View → Status** controls the readout
+independently.
 
 ## 4. The desk's own row
 
-Floating pills rather than one bar, because they are read at different distances: the page number is
-reached for constantly and sits in the middle of the desk where the hand already is, the zoom is reached
-for when the page's own shape is in the way and sits at the edge that hand falls to, and the counters are
-glanced at and stay out of the way at the other edge. The page is centred by *this* row and the rest are
-taken out of the flow, so a counter growing by a digit cannot shove the page off centre — a page number
-that moved whenever a number changed would be worse than no page number.
+The [footer](../crates/note-ui/src/app/editor/footer.rs) centres page navigation and keeps
+zoom at the right in wide windows. With less room, the two groups move to opposite ends,
+then stack vertically. Each group reports its own bounds so the space between them remains
+available for writing.
 
 **Making a page is a page turn, so both inserts live in the page pill.** The pill reads
 `+before · ◀ n / total ▶ · +after`: the page number is the middle, the two turning arrows sit either side of it, and each
@@ -224,17 +165,9 @@ pinches while writing. It also blocks Fit Width and Fit Height. The status line 
 `(locked)` and explains why a fit request had no effect. You can still use the zoom steps
 or type a percentage. The note remembers the lock setting.
 
-The page's *own* commands — delete this page, turn it, and mark it — lead the bar's second row and stand
-bare on it, rather than in a pill: in the bar, every group does. They lead because a page *is* the sheet,
-and what is left of the group is what changes a page the note already has rather than how many of them
-there are. Deleting is here rather than at the pen because it is one of the two things this app cannot
-undo, and it goes through the same question box as the bar's other destructive command. The bookmark sits
-with them because it is a fact about *this page* rather than about the view:
-the page pill and the zoom pill are how the sheet is read, and a mark is something the page keeps. Its
-button says which way round the page is — filled for a marked page — and the list of what is marked is
-the button beside it, because the two are the same subject. The document's own contents stand in their
-own group: a different subject again — the marks belong to the reader, the contents to the document they
-annotate — and it is disabled for a document that has none, which is most of them.
+The **Page** tab holds rotation and deletion. Bookmark, Bookmarks and Contents stay
+beside the note actions. Contents is available when a PDF has an outline. Both lists use
+the same navigation as the library and show the current page.
 
 ## 5. The pen's rules
 
@@ -526,19 +459,12 @@ A **deleted** page takes its ink with it: there is nowhere to show it afterwards
 mean keeping an identity for "the page that used to be here" that no later page could be confused with.
 On a note about a document the page leaves the *note*, not the file.
 
-### The commands that cannot be taken back
+### Confirming a destructive action
 
-Clearing a page's ink and deleting the page are the two things a note has **no undo for** — the first drops the
-history with the strokes, and the second drops the page that history belongs to — so neither acts on the click that
-reaches for it. Both put up a box instead: what goes, and two answers, `Clear the page` / `Delete the page` and
-`Keep it`. The question names the page in front and says what is lost, because a reader who is asked "are you sure"
-learns nothing and clicks yes, while a reader who is asked about *this* page can tell whether that is the page they
-meant.
-
-There is no way out of the box that is not one of the two answers: a click outside it and Escape both *refuse*, the
-word on the refusing button is "Keep it" rather than "Cancel" — it says what happens to the page — and while a box is
-up the pen draws no ghost and lays no ink and the keyboard belongs to the question
-(`NoteApp::ask`/`answer`, and `confirmed` is the one place an answer becomes an action).
+**Clear ink** removes the current page's strokes. Undo can restore them. **Delete page**
+removes the page and its history permanently. Clearing an empty page and deleting the only
+page are disabled. Either action requires confirmation. Escape or a click outside the box
+cancels it. The dialog suspends pen input until the user answers.
 
 ### The page's rotation
 
@@ -1228,7 +1154,7 @@ snapshot by the bar and the three full screens. The other rows are the view's ow
 `PALETTE_*` lengths follow the same step as one factor (`PaletteGeometry`), while the rest —
 fractions, intervals and the shadow — do not follow the interface scale at all.
 
-The **Scale** chooser on the bar's second row changes every window-furniture, spacing and radius
+The **View → Scale** chooser changes every window-furniture, spacing and radius
 token above together. It is the one machine preference rather than a note setting, so its index lives
 in `prefs.json` beside the notes (see [DESIGN.md](DESIGN.md) §7.2) and applies before any note is open.
 
@@ -1241,12 +1167,11 @@ spelled in pixels: the bar's control names, the status pill and the title chip.
 | Token | Value at 100% | What it decides |
 |---|---|---|
 | `PAGE_MARGIN` | 24 logical px | the margin between the sheet and the window's edges — the strip the floating bar covers |
-| `SCREEN_MARGIN` | 56 logical px | the air the home, bookmarks and contents screens keep from the window's edges: their card reads as a page rather than as a panel |
 | `BAR_MARGIN` | 12 logical px | how far the floating bar and the page pill sit from the window's edges: the desk showing in that gap is what makes the sheet read as paper on a desk |
 | `BAR_HEIGHT` | 148 logical px | the estimate `bar_edge` falls back to only on the frame before the bar has been measured; the *measured* edge is the one line ink, the ghost cursor and the system pointer all use |
 | `FOOT_BAND` | 72 logical px | the estimate `foot_edge` falls back to only until a frame has measured the pills at the desk's foot; it is where the ghost's *paint band* stops, not a refusal, so a few pixels either way cost no ink |
 | `FOOT_SLACK` | 12 logical px | how far past a pill's own edge a reading still counts as a press on it: a nib that lands just beside a button is a press that missed, not a line |
-| `STATUS_PILL_WIDTH` | 0.6 | the fraction of the window the status pill may use; it wraps, and the fraction is what decides into how many lines |
+| `STATUS_PILL_WIDTH` | 0.6 | maximum width of the one-line message when the toolbar is hidden |
 | `STATUS_DROP` | 12 logical px at 100% | how far below the bar's measured bottom edge the status pill hangs — its own design token, resolved from the same snapshot |
 | `STATUS_REFRESH_INTERVAL` | 1 s | how often the status line's counters are rebuilt while a note is in front: a readout's pace, not a frame's |
 | `MEASURE_KEY` | `Ctrl+M` | the session's one key, for starting and for stopping: named once, and the line that reports on a session says it out loud |

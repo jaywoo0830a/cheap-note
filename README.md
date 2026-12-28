@@ -50,14 +50,26 @@ Both apps implement the [platform interfaces](crates/note-ui/src/platform.rs) an
 [Pdfium staging and process sampling](apps/shared). For module ownership and thread
 boundaries, see [Architecture](doc/ARCHITECTURE.md).
 
-## Server library
+## Editing a note
 
-Choose **Server** on the home screen and sign in to the same HTTPS address on each
-computer. **New server note** opens a linked working copy. Use **Save to server** to
-publish edits, then press Escape to return to the library.
+Use **Ink** for drawing settings, **Page** for paper and rotation, and **View** for
+interface scale and display options. The page and zoom controls stay visible when you
+hide the toolbar. Use **Bookmarks** or a PDF's **Contents** to jump between pages.
+The first toolbar button returns to your local or server library.
 
-- **Server notes** offers Open or Resume, Download, Rename and Delete.
-- **This computer** lets you pick local notes, upload new copies and update a linked version.
+## Home and server library
+
+**Home** shows recent notes on this computer. Filter by **Notebooks** or **PDFs**,
+or search by name, document or path. Double-click a row or press Enter to open it.
+Use the row menu to rename a note or remove it from the list. Check notes to
+**Export ZIP** or review them in **Upload**. **Import ZIP** replaces matching local notes.
+
+Choose **Server notes** and sign in to the same HTTPS address on each computer.
+**New server note** opens a linked working copy. Use **Save to server** to publish edits,
+then press Escape to return to the library.
+
+- **Server notes** offers Open or Resume, Download copy, and a menu for Rename and Delete.
+- **Upload** lists notes on this computer. Save a local note, update a linked version or save a new copy.
 - Check multiple notes to transfer them together. Downloads always create separate local copies.
 - A stale version cannot replace a newer server copy. Save local edits as a new note to preserve both.
 

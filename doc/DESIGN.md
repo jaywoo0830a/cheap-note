@@ -13,6 +13,17 @@ and `TypeRamp` together. [Preferences](../crates/note-ui/src/prefs.rs) stores th
 For the effect of a gesture on the sheet, see [page zoom](VIEW.md#9-gestures).
 For display density, see [platform services](MACOS.md#4-the-platform-services-one-each).
 
+## Shared appearance
+
+[Theme roles](../crates/note-ui/src/theme/palette.rs) define the colours of controls,
+surfaces, text and feedback. Read those roles through `cx.theme()`. The drawing palette and
+paper colours belong to the document. Keep them independent of the interface theme.
+
+[Shared controls](../crates/note-ui/src/ui.rs) supply text styles, selection states,
+empty views and navigation icons. Use the bundled Google Sans Flex family with platform
+glyph fallback and GPUI Kit's Lucide icons. When changing the palette, run the
+[contrast and consistency tests](../crates/note-ui/src/theme/tests.rs).
+
 ## 1. Three different things called “scale”
 
 The old arrangement mixed three ideas that have to stay apart.
@@ -232,11 +243,15 @@ The view consumes this module; the following rules keep the contract intact as i
 
 ### 7.1 One source, one snapshot
 
-All layout lengths should come from `LayoutMetrics::at(step)`, not from local `px()` calls. The
-snapshot is computed once when the scale changes and passed to the render path; `window_px` in
-`app.rs` is the one place it is opened into GPUI's logical pixels. A per-call conversion would
-recreate the disagreement this module is meant to remove. The home, bookmarks and contents screens
-read the same snapshot for their margins, card radii and spacing.
+Use `LayoutMetrics::at(step)` for measured geometry such as the toolbar margin and the
+pen palette. Use GPUI Kit rems for controls, spacing and type. All screens share the same
+base size. The [editor](../crates/note-ui/src/app/editor.rs) measures its available width
+in rems so the layout adapts to the user's preferred interface scale.
+
+Home, Server, Bookmarks and Contents share one navigation layout.
+The [library layout](../crates/note-ui/src/app/library.rs) measures the viewport in those same
+rems. At 62 rem wide and 34 rem high it can reserve a 16 rem sidebar. In smaller windows
+the same destinations move above the list.
 
 ### 7.2 The preference stores an index
 

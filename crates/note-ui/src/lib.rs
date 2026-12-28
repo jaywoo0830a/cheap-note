@@ -104,6 +104,7 @@ pub mod report;
 mod status_log;
 mod theme;
 mod timing;
+mod ui;
 mod view;
 
 use std::path::PathBuf;

@@ -444,7 +444,7 @@ The apps share [Pdfium staging](../apps/shared/pdfium.rs) and [process sampling]
 | **The drawing** | |
 | `ink_layer` | the canvas's own renderer *interface*: the description the app hands over (`Canvas`), in logical pixels |
 | `paint` | what a canvas may call back into — the seam the layer and a frame's own painting share, and the one place a point is converted between physical pixels, logical ones and the paper |
-| `app` | every screen, the two pumps, and the canvas description — see [VIEW.md](VIEW.md) |
+| `app` | screen state, the two pumps and the canvas description — see [VIEW.md](VIEW.md) |
 | **The document** | |
 | `pdf` | the Pdfium document, page rendering, and the page cache |
 | `pdfium` | Pdfium's own C API, including the sliced render the wrapper does not expose, and a page's text |
@@ -454,6 +454,10 @@ The apps share [Pdfium staging](../apps/shared/pdfium.rs) and [process sampling]
 | `note`, `store`, `settings` | imported from `note_format` along with `pages` and `history`. See [STORE.md](STORE.md). |
 | `recent` | the index of recently opened notes |
 | **The screens** | |
+| `app::editor` | toolbar, Ink, Page and View settings, confirmation dialog and floating footer |
+| `app::library` | navigation and layout for the library and document lists |
+| `app::cloud` | server library, transfers and server editing |
+| `ui` | shared buttons, icons, type styles and empty states |
 | `list_screen` | focus, cancellation and layout for bookmarks and the document outline |
 | `home` | the screen the app opens on: the notes that were opened, and what a row can do |
 | **Cross-cutting** | |
@@ -578,11 +582,10 @@ See [the status line](VIEW.md#the-status-line) for scheduling and [STATUS.md](ST
     note therefore has to build one (`InkDocument::from_strokes`), and an edit repairs it if it ever arrives out of
     step (`history::Page::aligned`): inserting a flag past the end of a short mask is how the first stroke
     written on a freshly opened page used to end the process, silently and at the worst possible moment.
-19. **A command with no undo asks first, and only the answer runs it.** Clearing a page's ink and deleting the page
-    both go through one box (`NoteApp::ask`) and one place where an answer becomes an action (`confirmed`), so a
-    destructive command is reachable only through a "yes" — the button that reaches for it does not act, and neither
-    a click off the box nor Escape agrees. The pen is held off while a box is up: nothing is written under a question
-    ([VIEW.md](VIEW.md), §7, *The commands that cannot be taken back*).
+19. **Clearing ink and deleting a page require confirmation.** Only a positive answer to
+    `NoteApp::ask` runs the command through `confirmed`. The dialog blocks pen input.
+    Undo restores cleared strokes. Deleting a page discards its history.
+    See [confirming a destructive action](VIEW.md#confirming-a-destructive-action).
 20. **The page owns its writing; the reader owns the tool and the zoom.** The ink, the selection mask and the history
     belong to the page and travel with it through `ink::Notes::taken`; the tool in hand and the zoom are the reader's
     and are carried across every page turn by `ink::Notes::show`, which is the one path a document comes to the front

@@ -5087,7 +5087,7 @@ mod fill_tests {
             &device,
             &library,
             &vertices,
-            &[0..vertices.len()],
+            std::slice::from_ref(&(0..vertices.len())),
             (400, 200),
             |pass| {
                 // SAFETY: a buffer and a pipeline that outlive the closure, drawn the way a frame draws the pen.
@@ -5211,7 +5211,7 @@ mod fill_tests {
             &device,
             &library,
             &vertices,
-            &[0..vertices.len()],
+            std::slice::from_ref(&(0..vertices.len())),
             (400, 200),
         );
 

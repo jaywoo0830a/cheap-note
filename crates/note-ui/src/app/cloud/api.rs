@@ -159,7 +159,7 @@ fn send(request: RequestBuilder) -> Result<Response> {
     })?;
     match response.status().as_u16() {
         200 => Ok(response),
-        401 => return Err(Unauthorized.into()),
+        401 => Err(Unauthorized.into()),
         409 => Err(Conflict.into()),
         400 => bail!("Invalid request. Check the title and server address."),
         413 => bail!("Upload too large. Check the proxy limit and 128 MiB server limit."),
@@ -394,8 +394,8 @@ pub(super) fn execute(
         }
     };
     match send(auth(client.get(base).timeout(Duration::from_secs(20)))).and_then(|r| {
-        Ok(r.json()
-            .context("Expected a note list. Check the proxy configuration.")?)
+        r.json()
+            .context("Expected a note list. Check the proxy configuration.")
     }) {
         Ok(files) => Ok(Outcome::Library(session, files, message.into())),
         Err(error) if error.is::<Unauthorized>() => {

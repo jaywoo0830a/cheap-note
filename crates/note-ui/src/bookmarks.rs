@@ -29,18 +29,17 @@
 //! the note — which is also the one place a person already looks for a *list* in this app.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::label::Label;
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, IndexPath};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::IndexPath;
 use gpui_kit::*;
 
+use crate::app::library::Layout;
 use crate::app::NoteApp;
-use crate::design::LayoutMetrics;
 use crate::keys;
-use crate::list_screen::{ListScreen, ListText};
+use crate::list_screen::{DocumentRow, ListScreen};
 use crate::pages::Pages;
+use crate::ui::{empty, icons};
 
 /// The pages of a note that have a bookmark, in the note's reading order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -254,38 +253,16 @@ impl Marks {
         &self,
         title: &str,
         message: &str,
-        metrics: LayoutMetrics,
+        layout: Layout,
         cx: &mut Context<NoteApp>,
     ) -> AnyElement {
         let count = self.count(cx);
-
-        let caption = if count == 0 {
-            format!(
-                "nothing is marked yet \u{2014} mark a page with {}, or with the bookmark button on the bar",
-                keys::label(keys::chord::MARK)
-            )
-        } else {
-            format!(
-                "{} marked in {} \u{b7} Enter goes to the row in front, Esc comes back to the note",
-                if count == 1 {
-                    String::from("1 page")
-                } else {
-                    format!("{count} pages")
-                },
-                if title.is_empty() { "this note" } else { title }
-            )
-        };
-
+        let noun = if count == 1 { "bookmark" } else { "bookmarks" };
         self.layout(
-            "marks",
-            NoteApp::marks_key_down,
-            ListText {
-                heading: String::from("Bookmarks"),
-                caption,
-                hint: "right-click a row to take its bookmark off",
-            },
+            "Bookmarks",
+            format!("{title}  ·  {count} {noun}"),
             message,
-            metrics,
+            layout,
             cx,
         )
     }
@@ -360,59 +337,21 @@ impl ListDelegate for MarksDelegate {
     fn render_item(
         &mut self,
         ix: IndexPath,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
+        let app = self.app.clone();
         let page = *self.marked.marked.get(ix.row)?;
-        let theme = cx.theme();
-        let (muted, accent) = (theme.muted_foreground, theme.accent);
-        let highlighted = self.selected == Some(ix);
-        let here = page == self.marked.here;
-
-        let number = format!("Page {} of {}", page + 1, self.marked.total.max(1));
-        let shows = self.marked.shows(page);
-
-        let row = h_flex()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap_4()
-            // A right-click is what can be done with *this* row: go to it, or take its mark off. The menu
-            // is the library's, so the keyboard reaches it too — arrows move, Enter chooses, Escape
-            // closes — and it acts on the row it was opened on rather than on the highlight.
-            .context_menu({
-                let app = self.app.clone();
-                move |menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>| {
-                    row_menu(menu, app.clone(), page)
-                }
-            })
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        Icon::new(IconName::BookmarkCheck).text_color(if highlighted {
-                            theme.accent_foreground
-                        } else {
-                            accent
-                        }),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(Label::new(number))
-                            .child(Label::new(shows).text_sm().text_color(muted)),
-                    ),
-            )
-            // Said only for the page the reader is on: it is the one row of the list that is not about
-            // somewhere else.
-            .child(
-                Label::new(if here { "you are here" } else { "" })
-                    .text_sm()
-                    .text_color(muted),
-            );
-
-        Some(ListItem::new(ix).selected(highlighted).child(row))
+        let row = DocumentRow {
+            title: format!("Page {} of {}", page + 1, self.marked.total.max(1)),
+            detail: self.marked.shows(page),
+            icon: IconName::BookmarkCheck,
+            depth: 0,
+            current: page == self.marked.here,
+            available: true,
+        };
+        let menu = move |m| row_menu(m, app.clone(), page);
+        Some(row.item(ix, self.selected == Some(ix), Layout::new(window), menu, cx))
     }
 
     /// The list moved its highlight.
@@ -446,14 +385,19 @@ impl ListDelegate for MarksDelegate {
     /// There is nothing marked: say what the list is for.
     fn render_empty(
         &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<ListState<Self>>,
+        window: &mut Window,
+        cx: &mut Context<ListState<Self>>,
     ) -> impl IntoElement {
-        let description = format!(
-            "Mark the page you are on \u{2014} {}, or the bookmark button on the bar \u{2014} and it waits here, a place to come back to.",
-            keys::label(keys::chord::MARK)
-        );
-        crate::list_screen::empty_list("No page is marked", description)
+        empty(
+            Layout::new(window).dense,
+            icons::BOOKMARKS,
+            "No bookmarks yet",
+            format!(
+                "Press {} or use the bookmark button to mark the current page.",
+                keys::label(keys::chord::MARK)
+            ),
+            cx,
+        )
     }
 }
 
@@ -484,7 +428,7 @@ fn row_menu(menu: PopupMenu, app: WeakEntity<NoteApp>, page: usize) -> PopupMenu
     )
     .separator()
     .item(
-        PopupMenuItem::new("Take the bookmark off")
+        PopupMenuItem::new("Remove bookmark")
             .icon(IconName::BookmarkMinus)
             .on_click(unmark),
     )

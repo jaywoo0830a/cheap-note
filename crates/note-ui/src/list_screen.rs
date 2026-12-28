@@ -1,35 +1,25 @@
 //! Focus and layout shared by the bookmark and document outline screens.
-use gpui_kit::base::v_flex;
-use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::list::{List, ListDelegate, ListEvent, ListState};
-use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::*;
-
-use crate::app::{window_px, NoteApp};
-use crate::design::LayoutMetrics;
-
-/// Keep the same heading and description hierarchy across searchable lists.
-pub(crate) fn empty_list(title: impl IntoElement, description: impl IntoElement) -> Empty {
-    Empty::new().header(
-        EmptyHeader::new()
-            .title(EmptyTitle::new().child(title))
-            .description(EmptyDescription::new().child(description)),
-    )
-}
+use crate::app::{library::Layout, NoteApp};
+use crate::ui::{caption, heading, mark};
+use gpui_kit::{
+    assets::IconName,
+    base::{h_flex, v_flex},
+    component::{
+        button::{Button, ButtonVariants as _},
+        list::{List, ListDelegate, ListEvent, ListItem, ListState},
+        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu},
+        tooltip::Tooltip,
+        ActiveTheme as _, IndexPath,
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Visibility {
     Hidden,
     AwaitingFocus,
     Visible,
-}
-
-pub(crate) struct ListText {
-    pub heading: String,
-    pub caption: String,
-    pub hint: &'static str,
 }
 
 pub struct ListScreen<D: ListDelegate> {
@@ -87,73 +77,126 @@ impl<D: ListDelegate> ListScreen<D> {
 
     pub(crate) fn layout(
         &self,
-        id: &'static str,
-        key_down: fn(&mut NoteApp, &KeyDownEvent, &mut Window, &mut Context<NoteApp>),
-        text: ListText,
+        title: &'static str,
+        subtitle: String,
         message: &str,
-        metrics: LayoutMetrics,
+        layout: Layout,
         cx: &mut Context<NoteApp>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (desk, ink, card, hairline, radius) = (
-            theme.background,
-            theme.foreground,
-            theme.title_bar,
-            theme.border,
-            px(window_px(metrics.radius_large)),
-        );
-
-        let muted = theme.muted_foreground;
-        let header = v_flex()
-            .gap(px(window_px(metrics.space_1)))
-            .px(px(window_px(metrics.screen_margin)))
-            .pt(px(40.0))
-            .pb(px(18.0))
-            .child(
-                Label::new(text.heading)
-                    .text_lg()
-                    .font_weight(FontWeight::BOLD),
-            )
-            .child(Label::new(text.caption).text_sm().text_color(muted));
-
-        let mut footer = StatusBar::new()
-            .w_full()
-            .px(px(window_px(metrics.screen_margin)))
-            .py(px(window_px(metrics.space_2)))
-            .bg(theme.transparent)
-            .border_t_1()
-            .border_color(hairline)
-            .left(Label::new(text.hint).text_sm().text_color(muted));
-        if !message.is_empty() {
-            footer = footer.right(Label::new(message.to_string()).text_sm().text_color(muted));
-        }
-
+        let hint = if !message.is_empty() {
+            message
+        } else if layout.width < 36. {
+            "Enter to open  ·  Esc to return"
+        } else {
+            "Enter to open a page  ·  Esc to return to the note"
+        };
         v_flex()
-            .id(id)
+            .id(title)
             .size_full()
-            .bg(desk)
-            .text_color(ink)
-            .on_key_down(cx.listener(key_down))
-            .child(header)
-            // The rows are a card on the desk, as they are on the home screen: one surface with a
-            // hairline round it, so a list of places reads as a page rather than as another menu.
+            .on_key_down(cx.listener(NoteApp::document_list_key_down))
+            .child(layout.header(title))
+            .child(
+                caption(subtitle, cx)
+                    .w_full()
+                    .truncate()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border),
+            )
             .child(
                 div()
                     .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .px(px(window_px(metrics.screen_margin)))
-                    .child(
-                        v_flex()
-                            .size_full()
-                            .rounded(radius)
-                            .bg(card)
-                            .border_1()
-                            .border_color(hairline)
-                            .shadow_md()
-                            .child(List::new(&self.list).size_full()),
-                    ),
+                    .overflow_hidden()
+                    .child(List::new(&self.list).size_full()),
             )
-            .child(footer)
+            .child(
+                caption(hint.to_string(), cx)
+                    .truncate()
+                    .w_full()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border),
+            )
             .into_any_element()
+    }
+}
+
+/// A document location shares one menu between right-click and the visible
+/// action button. The highlighted row and the open page can be different.
+pub(crate) struct DocumentRow {
+    pub title: String,
+    pub detail: String,
+    pub icon: IconName,
+    pub depth: usize,
+    pub current: bool,
+    pub available: bool,
+}
+
+impl DocumentRow {
+    pub fn item(
+        self,
+        ix: IndexPath,
+        selected: bool,
+        layout: Layout,
+        menu: impl Fn(PopupMenu) -> PopupMenu + Clone + 'static,
+        cx: &App,
+    ) -> ListItem {
+        let theme = cx.theme();
+        let color = if !self.available {
+            theme.muted_foreground
+        } else if selected || self.current {
+            theme.primary
+        } else {
+            theme.foreground
+        };
+        let narrow = layout.width < 34.;
+        let depth = self.depth.min(if narrow { 3 } else { 6 });
+        let popup = menu.clone();
+        let full = format!("{} · {}", self.title, self.detail);
+        let more = Button::new(("page-menu", ix.row))
+            .ghost()
+            .icon(IconName::Ellipsis)
+            .accessibility_label(format!("Actions for {}", self.title))
+            .tooltip("Page actions")
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |m, _, _| menu(m));
+        let row = h_flex()
+            .id(("location", ix.row))
+            .w_full()
+            .h(rems(4.25))
+            .items_center()
+            .gap_3()
+            .pl(rems(depth as f32 * if narrow { 0.5 } else { 1.25 }))
+            .context_menu(move |m, _, _| popup(m))
+            .when(!narrow, |row| {
+                row.child(mark(
+                    self.icon,
+                    if self.available { theme.primary } else { color },
+                ))
+            })
+            .child(
+                v_flex()
+                    .id("location-info")
+                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(heading(self.title).text_color(color).truncate().w_full())
+                    .child(caption(self.detail, cx).truncate().w_full()),
+            )
+            .when(self.current, |row| {
+                row.child(
+                    caption(if narrow { "Here" } else { "Current page" }, cx)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.primary)
+                        .bg(theme.accent)
+                        .rounded_md()
+                        .px_2()
+                        .py_1(),
+                )
+            })
+            .when(self.available, |row| row.child(more));
+        ListItem::new(ix).selected(selected).child(row)
     }
 }

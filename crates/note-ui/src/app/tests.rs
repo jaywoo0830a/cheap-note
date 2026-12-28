@@ -2,11 +2,11 @@
 // scope and shadow the attribute this module needs.
 use super::{
     bar_line, confirmed, file_label, file_stem, held_by_cap, nib_owner, page_after_insert,
-    page_of_write, page_owes_a_rewrite, palette_at, palette_centre, palette_colours, palette_face,
-    palette_id, palette_in_hand, palette_pick_answers, palette_point, parse_zoom, pdf_render_due,
+    page_of_write, page_owes_a_rewrite, palette_at, palette_centre, palette_colours, palette_id,
+    palette_in_hand, palette_pick_answers, palette_point, parse_zoom, pdf_render_due,
     pen_cursor_shows, pinch_zoom_factor, quantise_width, scale_label, screen_in_front, scroll_of,
-    sheet_is_front, sheet_matches, spun, touches_paper, vitals_clause, window_px, write_due,
-    zoom_text, BoxRect, Confirmation, ControlPlace, Controls, Edge, EdgeSwipe, NibOwner,
+    sheet_is_front, sheet_matches, spun, tool_face, touches_paper, vitals_clause, window_px,
+    write_due, zoom_text, BoxRect, Confirmation, ControlPlace, Controls, Edge, EdgeSwipe, NibOwner,
     PaletteGeometry, PalettePart, PenGesture, SaveTrigger, Screens, SwatchGeometry, Swipe, Turn,
     WeightControl, BATCH_STROKES, EDGE_SWIPE_BAND, EDGE_SWIPE_TRAVEL, PALETTE_DISC,
     PALETTE_DISC_BOX, PALETTE_DISC_PAD, PALETTE_DISC_RING, PALETTE_HUB, PALETTE_HUB_RING,
@@ -43,11 +43,10 @@ fn a_destructive_command_needs_an_answer() {
             "the box asks rather than announces: {}",
             words.heading
         );
-        assert!(
-            words.detail.contains("cannot be taken back"),
-            "and says what it costs, because the note cannot undo it: {}",
-            words.detail
-        );
+        match what {
+            Confirmation::ClearInk => assert!(words.detail.contains("Undo to restore")),
+            Confirmation::DeletePage => assert!(words.detail.contains("cannot undo")),
+        }
         assert!(
             !words.agree.eq_ignore_ascii_case("ok") && !words.refuse.eq_ignore_ascii_case("cancel"),
             "the buttons name what they do rather than OK and Cancel: {} / {}",
@@ -1144,27 +1143,14 @@ fn the_ring_offers_every_tool_the_bar_carries() {
         );
     }
 
+    let mut ids = std::collections::HashSet::new();
     for tool in PALETTE_TOOLS {
-        let (id, _, label) = palette_face(tool).expect("a face for every tool on the ring");
-
-        assert!(
-            label.len() > 1,
-            "a button a person cannot read is not offered"
-        );
-        assert!(
-            id.starts_with("palette-"),
-            "the ring's ids are its own, so they cannot collide with the bar's: {id}"
-        );
+        let face = tool_face(tool);
+        assert!(!face.label.is_empty());
+        assert!(ids.insert(face.toolbar_id));
+        assert!(ids.insert(face.palette_id));
     }
-
-    // The lasso is a sweep, and the ring explains it in words: the bar's tooltip is the only other
-    // place it is taught, and a reader who hid the bar has not got that.
-    let (_, _, label) = palette_face(Tool::Lasso).expect("the lasso has a face on the ring");
-
-    assert!(
-        label.contains("sweep"),
-        "the lasso's label says what it does, not only what it is called: {label}"
-    );
+    assert!(tool_face(Tool::Lasso).label.contains("sweep"));
 }
 
 /// Picking a tool that lays no ink answers the palette; picking one that writes in a colour does not.

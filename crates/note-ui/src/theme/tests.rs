@@ -2,43 +2,68 @@ use super::{palette, FONT, FONT_FAMILY};
 use crate::design::TypeRamp;
 use gpui_kit::component::theme::ThemeMode;
 
-/// The tokens the view and the type scale are read from, pinned to their values.
-///
-/// The point of the assertions is not the exact hex — a palette is a taste — but that each
-/// *name* reached the field it was meant to. A token spelled wrongly is not an error to the
-/// parser: it is a name that matches no field, leaves that field unset, and the component that
-/// reads it keeps a default nobody chose.
 #[test]
-fn the_palette_names_every_token_the_view_reads() {
-    let config = palette();
-    let colors = &config.colors;
+fn standard_controls_and_custom_views_share_the_brand() {
+    let theme = palette();
+    assert_eq!(theme.name.as_ref(), "cheap-note");
+    assert!(matches!(theme.mode, ThemeMode::Light));
+    assert_eq!(theme.font_family.as_deref(), Some(FONT_FAMILY));
+    assert_eq!(theme.font_size, Some(TypeRamp::default().base));
+    assert_eq!(theme.radius, Some(8));
+    assert_eq!(theme.radius_lg, Some(16));
+    let c = theme.colors;
+    assert_eq!(c.primary.as_deref(), Some("#215BBF"));
+    assert_eq!(c.ring, c.primary);
+    assert_eq!(c.caret, c.primary);
+    assert_eq!(c.button_primary, c.primary);
+    assert_eq!(c.accent_foreground, c.primary);
+    assert_eq!(c.sidebar_accent, c.accent);
+    assert_eq!(c.list_active, c.accent);
+    assert_eq!(c.button_active, c.accent);
+    assert_eq!(c.button_primary_hover, c.primary_hover);
+    assert_eq!(c.button_danger, c.danger);
+    assert_eq!(c.title_bar_border, c.border);
+    assert_eq!(c.sidebar_border, c.border);
+    assert_eq!(c.title_bar, c.list);
+    assert_eq!(c.list, c.popover);
+    assert_eq!(c.foreground, c.button_foreground);
+    assert_eq!(c.button_foreground, c.popover_foreground);
+}
 
-    assert_eq!(config.name.as_ref(), "GoodNotes");
-    assert!(matches!(config.mode, ThemeMode::Light));
-    assert_eq!(config.font_family.as_deref(), Some(FONT_FAMILY));
-    assert_eq!(config.font_size, Some(TypeRamp::default().base));
-    assert_eq!(config.radius, Some(10));
-    assert_eq!(config.radius_lg, Some(16));
-    assert_eq!(config.shadow, Some(true));
-
-    // The desk, and the text on it.
-    assert_eq!(colors.background.as_deref(), Some("#F1F2F4"));
-    assert_eq!(colors.foreground.as_deref(), Some("#1C1C1E"));
-    assert_eq!(colors.border.as_deref(), Some("#E4E5E9"));
-    // The floating bar, and the hairline that parts its rows.
-    assert_eq!(colors.title_bar.as_deref(), Some("#FFFFFF"));
-    assert_eq!(colors.title_bar_border.as_deref(), Some("#E4E5E9"));
-    // Captions and secondary icons; the wash of the tool in hand and its accent.
-    assert_eq!(colors.muted_foreground.as_deref(), Some("#8A8A8E"));
-    assert_eq!(colors.accent.as_deref(), Some("#E7F0FF"));
-    assert_eq!(colors.accent_foreground.as_deref(), Some("#0A84FF"));
-    // Anything that acts, and the states the components paint for themselves.
-    assert_eq!(colors.primary.as_deref(), Some("#0A84FF"));
-    assert_eq!(colors.primary_foreground.as_deref(), Some("#FFFFFF"));
-    assert_eq!(colors.secondary_hover.as_deref(), Some("#F2F2F7"));
-    assert_eq!(colors.button.as_deref(), Some("#FFFFFF"));
-    assert_eq!(colors.button_active.as_deref(), Some("#E7F0FF"));
-    assert_eq!(colors.switch.as_deref(), Some("#E4E5E9"));
+#[test]
+fn small_type_has_contrast_on_its_actual_surfaces() {
+    let c = palette().colors;
+    // Convert sRGB channels to linear light before computing the contrast.
+    fn luminance(hex: &str) -> f32 {
+        let channel = |start| {
+            let s = u8::from_str_radix(&hex[start..start + 2], 16).unwrap() as f32 / 255.;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+    }
+    for (text, surface) in [
+        (&c.foreground, &c.title_bar),
+        (&c.muted_foreground, &c.background),
+        (&c.muted_foreground, &c.sidebar),
+        (&c.muted_foreground, &c.accent),
+        (&c.primary, &c.accent),
+        (&c.primary_foreground, &c.primary),
+        (&c.danger_foreground, &c.danger),
+        (&c.warning, &c.title_bar),
+        (&c.success, &c.title_bar),
+    ] {
+        let a = luminance(text.as_deref().unwrap());
+        let b = luminance(surface.as_deref().unwrap());
+        let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        assert!(
+            contrast >= 4.5,
+            "{text:?} on {surface:?} only reaches {contrast:.2}"
+        );
+    }
 }
 
 /// The bundled file is the font the palette names.

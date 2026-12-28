@@ -44,16 +44,14 @@
 //! field in the row, holding the name it shows now; Enter keeps the name, and Escape — or a click
 //! away, or the field losing focus — leaves it as it was, because a half-typed name is not a name.
 //!
-//! Nothing is destructive behind a menu item that does not say so: *Forget* takes a line out of this
-//! list and touches no note.
+//! The same menu is available from the ellipsis. Removing an entry from
+//! recent notes leaves the file on disk.
 //!
 //! ## The tick
 //!
-//! A checkbox on every row is the whole of a selection: it says which notes *Export* is about, and the
-//! count is in that button's own label (`Export (3)`). A tick is a statement about the file, never about
-//! the note — nothing is written into a note, and the ticks clear the moment the file is written. One
-//! ticked note is a perfectly ordinary export, so the row that is the only note in the list can be
-//! exported the same way as forty.
+//! Checked notes can be exported or reviewed for upload. The selection
+//! bar counts every checked folder across filters and search results.
+//! Successful transfers clear their own ticks.
 //!
 //! ## Names
 //!
@@ -77,17 +75,21 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::list::{List, ListDelegate, ListItem, ListState};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::{window_px, NoteApp};
-use crate::design::LayoutMetrics;
+use crate::app::library::{selection_count, Layout};
+use crate::app::NoteApp;
 use crate::error::Result;
+use crate::keys;
 use crate::note;
 use crate::recent::{self, Recent, Recents, Stamp};
 use crate::store::{Facts, NoteStore};
+use crate::ui::{action, empty, heading, icons, local_mark};
 
 /// How long after a click a confirmation still counts as that click's.
 ///
@@ -132,7 +134,7 @@ pub fn visible_indices(entries: &[Recent], query: &str) -> Vec<usize> {
 /// The file is searched only when there *is* one. A row with no file says "written in cheap-note",
 /// and searching that sentence would make every note in the list match half the alphabet — a search
 /// that keeps everything is worse than no search at all.
-fn matches(entry: &Recent, query: &str) -> bool {
+pub(crate) fn matches(entry: &Recent, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
@@ -198,7 +200,7 @@ pub fn scan(
 /// The right-click menu for one row: what can be done with the note it names.
 ///
 /// Three things, in the order a person reaches for them: open it, rename it, and take it out of this
-/// list. *Forget* is last and says what it does — the note itself is a folder with the writing in it
+/// list. *Remove from recent notes* is last — the note itself is a folder with the writing in it
 /// and is not touched, and the words are the only place that can be said.
 ///
 /// The menu acts on the row it was opened on — the `entry` is captured, not looked up by highlight —
@@ -245,8 +247,8 @@ fn row_menu(menu: PopupMenu, app: WeakEntity<NoteApp>, entry: Recent) -> PopupMe
             .on_click(rename),
     )
     .item(
-        PopupMenuItem::new("Forget this row")
-            .icon(IconName::Trash)
+        PopupMenuItem::new("Remove from recent notes")
+            .icon(IconName::ListMinus)
             .on_click(forget),
     )
 }
@@ -268,6 +270,32 @@ fn ticked_in_list_order(entries: &[Recent], ticked: &BTreeSet<PathBuf>) -> Vec<P
         .collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Filter {
+    #[default]
+    All,
+    Notebooks,
+    Pdfs,
+}
+
+impl Filter {
+    fn title(self) -> &'static str {
+        match self {
+            Self::All => "Recent notes",
+            Self::Notebooks => "Notebooks",
+            Self::Pdfs => "PDFs",
+        }
+    }
+
+    fn indices(self, entries: &[Recent], query: &str) -> Vec<usize> {
+        let mut visible = visible_indices(entries, query);
+        if self != Self::All {
+            visible.retain(|&i| entries[i].document.is_some() == (self == Self::Pdfs));
+        }
+        visible
+    }
+}
+
 /// What the list draws: one row per note the app remembers, narrowed by what has been typed.
 ///
 /// The list asks this for a count, for a row, and for what a confirmation means. It owns everything
@@ -279,6 +307,7 @@ pub struct RecentsDelegate {
     visible: Vec<usize>,
     /// What the search box currently holds, so that new entries are filtered by it too.
     query: String,
+    filter: Filter,
     /// The row the list has highlighted.
     selected: Option<IndexPath>,
     /// The last click on a row, and when it happened.
@@ -303,8 +332,7 @@ pub struct RecentsDelegate {
     /// number. The folder is the note's identity everywhere else in the app (see [`crate::recent`]), so a
     /// tick means the note rather than the place it was drawn.
     ///
-    /// Ticking is a *statement about an export* and nothing else: nothing here is written to a note, and
-    /// the set is cleared the moment the file it was about has been written.
+    /// The selection stays in memory and never changes a note.
     ticked: BTreeSet<PathBuf>,
     /// The app, for the one thing a confirmation does. Weak: this does not own the app.
     app: WeakEntity<NoteApp>,
@@ -328,6 +356,7 @@ impl RecentsDelegate {
             all: entries,
             visible,
             query: String::new(),
+            filter: Filter::All,
             selected,
             last_click: None,
             renaming: None,
@@ -374,13 +403,15 @@ impl RecentsDelegate {
     /// Used whenever the index changes under the list: a note was opened, an entry was forgotten, or
     /// a scan found notes the list had not been told about.
     pub fn set_entries(&mut self, entries: Vec<Recent>) {
+        let previous = self.selected_entry().map(|e| e.folder.clone());
         self.all = entries;
-        self.visible = visible_indices(&self.all, &self.query);
-
-        // A highlight on a row that is no longer there is not a highlight.
-        self.selected = self
-            .selected
-            .filter(|selected| selected.row < self.visible.len());
+        self.visible = self.filter.indices(&self.all, &self.query);
+        self.ticked = self.ticked_folders().into_iter().collect();
+        // Scans may reorder or drop rows while the user is choosing a note.
+        self.selected = previous
+            .as_deref()
+            .and_then(|path| self.reveal(path))
+            .or_else(|| self.visible.first().map(|_| IndexPath::new(0)));
     }
 
     /// The entry under the highlight.
@@ -484,136 +515,156 @@ impl ListDelegate for RecentsDelegate {
         cx: &mut Context<ListState<Self>>,
     ) -> Task<()> {
         self.query = query.to_string();
-        self.visible = visible_indices(&self.all, &self.query);
+        self.last_click = None;
+        self.visible = self.filter.indices(&self.all, &self.query);
 
         // A search that leaves rows showing starts at the top of them, rather than leaving the
         // highlight on a row that may not be there any more.
         self.selected = self.visible.first().map(|_| IndexPath::new(0));
         cx.notify();
 
+        // The containing screen shows the number of matches.
+        App::notify(cx, self.app.entity_id());
         Task::ready(())
     }
 
-    /// One row: the mark, the name, where it came from, the counts, and the age.
     fn render_item(
         &mut self,
         ix: IndexPath,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let entry = self.entry_at(ix.row)?;
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let highlighted = self.selected == Some(ix);
-
-        // The mark says what the note is *about*: a document, or paper. It is the one thing about a
-        // row that has no words of its own — the name, the file and the counts say the rest.
-        let mark = if entry.document.is_some() {
-            IconName::FileText
-        } else {
-            IconName::NotebookPen
-        };
-        let mark_color = if highlighted {
-            theme.accent_foreground
-        } else {
-            muted
-        };
-
-        let second_line = if entry.gone {
-            format!("not on disk \u{2014} {}", entry.origin())
-        } else {
-            entry.origin()
-        };
+        let layout = Layout::new(window);
+        let compact = layout.width < 35.;
+        let wide = layout.width >= 52.;
+        let renaming = self.renaming.as_ref() == Some(&entry.folder);
+        let ticked = self.ticked.contains(&entry.folder);
+        let title = entry.shown_title();
+        let origin = entry
+            .source
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .or_else(|| entry.document.clone())
+            .unwrap_or_else(|| "Notebook".into());
+        let age = entry.age(recent::now_ms());
         let counts = if entry.counted() {
             entry.counts()
         } else {
-            String::from("\u{2026}")
+            "Counting…".into()
         };
-        let name = entry.shown_title();
-        let age = entry.age(recent::now_ms());
-        let renaming = self.renaming.as_deref() == Some(entry.folder.as_path());
-        let ticked = self.ticked.contains(&entry.folder);
-
-        // The name in the row is either the name a person gave the note or the one the list derives
-        // from the folder — and while it is being renamed it is a field, in place, holding whichever
-        // of the two is showing.
-        let name: AnyElement = if renaming {
-            Input::new(&self.name_input).small().into_any_element()
+        let detail = if entry.gone {
+            format!("Missing on disk · {origin}")
+        } else if compact {
+            format!("{age} · {counts}")
+        } else if wide {
+            origin
         } else {
-            Label::new(name).into_any_element()
+            counts.clone()
         };
-
-        // The row's own element: what is clicked, and what a right-click acts on. It is the *child* of
-        // the list's row, which matters twice over — a click reaches this handler before the list's (so
-        // the count is still in hand when the list confirms), and a menu hangs off it rather than off
-        // the row the list owns, which keeps the item the list was given. An id per row, so the menu the
-        // library keeps open belongs to the row it was opened on and not to whichever row filled it
-        // first.
+        let name = if renaming {
+            Input::new(&self.name_input)
+                .aria_label("Note name")
+                .small()
+                .into_any_element()
+        } else {
+            heading(title.clone())
+                .w_full()
+                .truncate()
+                .into_any_element()
+        };
+        let tick = Checkbox::new(("note-tick", ix.row))
+            .checked(ticked)
+            .accessibility_label(format!("Select {title}"))
+            .disabled(entry.gone)
+            .on_change({
+                let app = self.app.clone();
+                let folder = entry.folder.clone();
+                move |checked, _, cx| {
+                    let _ = app.update(cx, |app, cx| app.set_note_ticked(&folder, *checked, cx));
+                }
+            });
+        let more = Button::new(("note-actions", ix.row))
+            .ghost()
+            .icon(IconName::Ellipsis)
+            .accessibility_label(format!("Actions for {title}"))
+            .tooltip("Note actions")
+            .dropdown_menu_with_anchor(Anchor::TopRight, {
+                let app = self.app.clone();
+                let entry = entry.clone();
+                move |menu, _, _| row_menu(menu, app.clone(), entry.clone())
+            });
         let row = h_flex()
-            .id(ElementId::Name(format!("note-row-{}", ix.row).into()))
+            .id(("note-row", ix.row))
             .w_full()
+            .h(rems(4.25))
             .items_center()
-            .justify_between()
-            .gap_4()
-            // A click *chooses* this row; a second one opens it. The count is the platform's, and the
-            // list confirms on the same event — so it is recorded here, where it is still in hand, and
-            // read there.
+            .gap(if compact { rems(0.5) } else { rems(1.) })
+            // The child sees the click count before the list confirms its selection.
             .on_click({
                 let list = cx.entity().downgrade();
-                move |event: &ClickEvent, _window: &mut Window, cx: &mut App| {
-                    list.update(cx, |state, cx| {
-                        state.delegate_mut().noted_click(event.click_count());
-                        cx.notify();
-                    })
-                    .ok();
+                move |event: &ClickEvent, _, cx| {
+                    let _ = list.update(cx, |state, _| {
+                        state.delegate_mut().noted_click(event.click_count())
+                    });
                 }
             })
-            // A right-click is what can be done with *this* row. The menu is the library's, which means
-            // the keyboard reaches it too: arrows move, Enter chooses, Escape closes.
             .context_menu({
                 let app = self.app.clone();
                 let entry = entry.clone();
-                move |menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>| {
-                    row_menu(menu, app.clone(), entry.clone())
-                }
+                move |menu, _, _| row_menu(menu, app.clone(), entry.clone())
+            })
+            .child(tick)
+            .when(layout.width >= 26., |r| {
+                r.child(local_mark(entry.document.is_some(), entry.gone, cx))
             })
             .child(
-                h_flex()
-                    .items_center()
-                    .gap_3()
-                    // The tick, which is what a selection is made of. It sits before the mark rather than
-                    // over the row, so a click on it can never be mistaken for the click that opens the
-                    // note: the row's own click is on its parent, and this element stops the event.
-                    .child({
-                        let folder = entry.folder.clone();
-                        let app = self.app.clone();
-                        Checkbox::new(ElementId::Name(format!("note-tick-{}", ix.row).into()))
-                            .checked(ticked)
-                            .disabled(entry.gone)
-                            .on_change(move |checked, _, cx| {
-                                app.update(cx, |app, cx| {
-                                    app.set_note_ticked(&folder, *checked, cx)
-                                })
-                                .ok();
-                            })
-                    })
-                    .child(Icon::new(mark).text_color(mark_color))
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(name)
-                            .child(Label::new(second_line).text_sm().text_color(muted)),
-                    ),
-            )
-            .child(
                 v_flex()
-                    .items_end()
+                    .id(("note-details", ix.row))
+                    .min_w_0()
+                    .flex_1()
                     .gap_1()
-                    .child(Label::new(counts).text_sm())
-                    .child(Label::new(age).text_sm().text_color(muted)),
-            );
-
-        Some(ListItem::new(ix).selected(highlighted).child(row))
+                    .tooltip({
+                        let full = format!("{} · {}", title, entry.origin());
+                        move |window, cx| Tooltip::new(full.clone()).build(window, cx)
+                    })
+                    .child(name)
+                    .child(Label::new(detail).w_full().truncate().text_sm().text_color(
+                        if entry.gone {
+                            cx.theme().danger
+                        } else {
+                            cx.theme().muted_foreground
+                        },
+                    )),
+            )
+            .when(wide, |r| {
+                r.child(
+                    Label::new(counts)
+                        .w(rems(12.))
+                        .truncate()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground),
+                )
+            })
+            .when(!compact, |r| {
+                r.child(
+                    Label::new(age)
+                        .w(rems(8.))
+                        .text_right()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground),
+                )
+            })
+            .child(more);
+        Some(
+            ListItem::new(ix)
+                .py_0()
+                .px_3()
+                .rounded_lg()
+                .when(ticked, |r| r.bg(cx.theme().accent))
+                .child(row),
+        )
     }
 
     /// The list moved its highlight.
@@ -662,33 +713,44 @@ impl ListDelegate for RecentsDelegate {
             .ok();
     }
 
-    /// There is nothing to show: say what the list is for, and where notes live.
-    ///
-    /// Two sentences for two different emptinesses: a first run has nothing yet, and a search that
-    /// matched nothing has everything except that word.
     fn render_empty(
         &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<ListState<Self>>,
+        window: &mut Window,
+        cx: &mut Context<ListState<Self>>,
     ) -> impl IntoElement {
-        let (title, description) = if self.query.is_empty() {
-            (
-                String::from("Nothing here yet"),
-                format!(
-                    "Write on a PDF, or on a blank sheet \u{2014} whatever you open comes back here. Notes live in {}",
-                    note::root().display()
-                ),
-            )
-        } else {
-            (
-                format!("Nothing matches \u{201c}{}\u{201d}", self.query),
-                String::from(
-                    "A word finds a note by its name, its document, its file, or its folder.",
-                ),
-            )
-        };
-
-        crate::list_screen::empty_list(title, description)
+        let layout = Layout::new(window);
+        if !self.query.is_empty() {
+            return empty(
+                layout.dense,
+                IconName::SearchX,
+                "No matching notes",
+                "Try a different title or file name, or clear the search.",
+                cx,
+            );
+        }
+        match self.filter {
+            Filter::All => empty(
+                layout.dense,
+                icons::NOTE,
+                "Start your first note",
+                "Create a blank note or open a PDF to write on it.",
+                cx,
+            ),
+            Filter::Notebooks => empty(
+                layout.dense,
+                IconName::Notebook,
+                "No notebooks yet",
+                "Create a blank note and start writing to save it here.",
+                cx,
+            ),
+            Filter::Pdfs => empty(
+                layout.dense,
+                icons::PDF,
+                "No PDFs yet",
+                "Use Open file to start writing on a PDF.",
+                cx,
+            ),
+        }
     }
 }
 
@@ -971,206 +1033,169 @@ impl Home {
         self.recents.save()
     }
 
-    /// What the status line says about the list.
-    /// The bottom line's own sentence: what the list holds, what is missing, and how many are ticked.
-    ///
-    /// The tick clause is written first among the *facts* because it is the one that changes what the
-    /// person can do next: with something ticked there is a button above the line that was not there
-    /// before, and this is the place that says why.
-    pub fn status(&self, cx: &mut Context<NoteApp>) -> String {
-        let total = self.entries().len();
-        let gone = self.entries().iter().filter(|entry| entry.gone).count();
-        let ticked = self.ticked_count(cx);
-
-        let mut parts = vec![format!("{total} note{}", if total == 1 { "" } else { "s" })];
-
-        if ticked > 0 {
-            parts.push(format!("{ticked} ticked \u{b7} Export writes them"));
-        }
-        if gone > 0 {
-            parts.push(format!("{gone} not on disk"));
-        }
-        if self.scanning {
-            parts.push(String::from("reading notes\u{2026}"));
-        }
-        parts.push(String::from(
-            "Enter or a double-click opens \u{b7} right-click for more",
-        ));
-
-        parts.join("   \u{b7}   ")
+    pub(crate) fn filter(&self, cx: &App) -> Filter {
+        self.list.read(cx).delegate().filter
     }
-}
 
-impl Home {
-    /// The screen: the list, and the two ways out of it.
-    ///
-    /// Takes the message from the status line rather than reading it: the message belongs to the app
-    /// (a note that would not open, an export that failed), and this screen is where a person is
-    /// standing when they need to read it.
-    pub fn view(
+    pub(crate) fn focus_search(&self, window: &mut Window, cx: &mut Context<NoteApp>) {
+        self.list.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    pub(crate) fn filter_by(&self, filter: Filter, window: &mut Window, cx: &mut Context<NoteApp>) {
+        self.list.update(cx, |state, cx| {
+            let delegate = state.delegate_mut();
+            if filter != delegate.filter {
+                delegate.filter = filter;
+                let query = delegate.query.clone();
+                state.set_query(&query, window, cx);
+            }
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn view(
         &self,
         message: &str,
-        metrics: LayoutMetrics,
+        layout: Layout,
         cx: &mut Context<NoteApp>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (desk, ink, card, hairline, radius) = (
-            theme.background,
-            theme.foreground,
-            theme.title_bar,
-            theme.border,
-            px(window_px(metrics.radius_large)),
-        );
-
-        v_flex()
-            .id("home")
-            .size_full()
-            .bg(desk)
-            .text_color(ink)
-            // The chords that are the app's rather than the list's. Everything else the keyboard does
-            // here — arrows, Enter, Escape, typing — belongs to the list, which has the focus, and the
-            // gestures that are not the keyboard at all belong to the rows themselves.
-            .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
-                app.home_key_down(event, window, cx)
-            }))
-            .child(self.header(metrics, cx))
-            // The list is a card on the desk, like the bar over the sheet: one white surface with a
-            // hairline round it, so what was written reads as *paper* rather than as another menu.
+        let filter = self.filter(cx);
+        let compact = layout.width < 42.;
+        let header = layout
+            .header(filter.title())
             .child(
-                div()
-                    .flex_1()
-                    .w_full()
-                    .px(px(window_px(metrics.screen_margin)))
-                    .child(
-                        v_flex()
-                            .size_full()
-                            .rounded(radius)
-                            .bg(card)
-                            .border_1()
-                            .border_color(hairline)
-                            .shadow_md()
-                            .child(List::new(&self.list).size_full()),
-                    ),
-            )
-            .child(self.actions(metrics, cx))
-            .child(self.footer(message, metrics, cx))
-            .into_any_element()
-    }
-
-    /// The top of the screen: what this is, and what the list is for.
-    fn header(&self, metrics: LayoutMetrics, cx: &mut Context<NoteApp>) -> AnyElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-
-        let caption = if self.entries().is_empty() {
-            String::from("nothing has been opened yet")
-        } else {
-            String::from(
-                "what you were writing \u{b7} type to find a note, double-click to open it",
-            )
-        };
-
-        v_flex()
-            .gap(px(window_px(metrics.space_1)))
-            .px(px(window_px(metrics.screen_margin)))
-            .pt(px(40.0))
-            .pb(px(18.0))
-            .child(
-                Label::new("cheap-note")
-                    .text_lg()
-                    .font_weight(FontWeight::BOLD),
-            )
-            .child(Label::new(caption).text_sm().text_color(muted))
-            .into_any_element()
-    }
-
-    /// The ways forward, and the two file verbs.
-    ///
-    /// *Open* and *New blank sheet* are what a person with nothing to reopen needs. *Export* carries the
-    /// ticked notes out and *Import* takes such a file back in, replacing the notes it names; the tick is
-    /// on the rows (see the module docs). Nothing about Export hides when nothing is ticked: a press with
-    /// an empty selection is answered with a sentence, the way the backup button's own empty case was.
-    fn actions(&self, metrics: LayoutMetrics, cx: &mut Context<NoteApp>) -> AnyElement {
-        let ticked = self.ticked_count(cx);
-        let export = if ticked == 0 {
-            String::from("Export")
-        } else if ticked == 1 {
-            String::from("Export (1)")
-        } else {
-            format!("Export ({ticked})")
-        };
-
-        h_flex()
-            .items_center()
-            .gap(px(window_px(metrics.space_2)))
-            .px(px(window_px(metrics.screen_margin)))
-            .pt(px(14.0))
-            .child(
-                Button::new("home-open")
-                    .primary()
-                    .icon(IconName::FolderOpen)
-                    .label("Open a PDF or a note\u{2026}")
-                    .on_click(cx.listener(|app, _, _, cx| app.prompt_for_pdf(cx))),
-            )
-            .child(
-                Button::new("home-new")
+                action("home-import", IconName::FolderInput, "Import ZIP", compact)
                     .ghost()
-                    .icon(IconName::SquarePen)
-                    .label("New blank sheet")
-                    .on_click(cx.listener(|app, _, _, cx| app.new_blank_sheet(cx))),
-            )
-            // The two file verbs, named the way every other app names them. *Export* carries the ticked
-            // notes out — one note is the ordinary transfer file — and *Import* takes such a file back in.
-            // The count is in the Export button's label, because that is the whole of what a tick does:
-            // it says which notes the press is about.
-            .child(
-                Button::new("home-export")
-                    .ghost()
-                    .icon(IconName::Archive)
-                    .label(export)
-                    .on_click(cx.listener(|app, _, _, cx| app.export_selection(cx))),
-            )
-            .child(
-                Button::new("home-import")
-                    .ghost()
-                    .icon(IconName::FolderInput)
-                    .label("Import\u{2026}")
+                    .tooltip("Import a ZIP archive and replace matching local notes")
                     .on_click(cx.listener(|app, _, _, cx| app.import_selection(cx))),
             )
             .child(
-                Button::new("home-server")
-                    .ghost()
-                    .label("Server")
-                    .on_click(cx.listener(|app, _, window, cx| app.show_cloud(window, cx))),
+                action("home-open", icons::OPEN, "Open file", compact)
+                    .tooltip(format!(
+                        "Open a PDF or note  {}",
+                        keys::label("secondary-o")
+                    ))
+                    .on_click(cx.listener(|app, _, _, cx| app.prompt_for_pdf(cx))),
             )
-            .into_any_element()
-    }
-
-    /// The bottom line: what the list holds, what is missing, and whatever the app last said.
-    fn footer(
-        &self,
-        message: &str,
-        metrics: LayoutMetrics,
-        cx: &mut Context<NoteApp>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let hairline = theme.border;
-
-        let mut bar = StatusBar::new()
+            .child(
+                action("home-new", IconName::Plus, "New note", layout.width < 26.)
+                    .primary()
+                    .tooltip(format!("New blank sheet  {}", keys::label("secondary-n")))
+                    .on_click(cx.listener(|app, _, _, cx| app.new_blank_sheet(cx))),
+            );
+        let list = self.list.read(cx).delegate();
+        let message = if list.is_renaming() {
+            "Press Enter to save the name or Esc to cancel."
+        } else {
+            message
+        };
+        let selected = list.ticked_count();
+        let footer = h_flex()
             .w_full()
-            .px(px(window_px(metrics.screen_margin)))
-            .py(px(window_px(metrics.space_2)))
-            .bg(theme.transparent)
+            .flex_none()
+            .items_center()
+            .gap_2()
             .border_t_1()
-            .border_color(hairline)
-            .left(Label::new(self.status(cx)).text_sm().text_color(muted));
-
-        if !message.is_empty() {
-            bar = bar.right(Label::new(message.to_string()).text_sm().text_color(muted));
-        }
-
-        bar.into_any_element()
+            .border_color(cx.theme().border)
+            .py_2()
+            .px_2();
+        let footer = if selected > 0 {
+            let matching = list
+                .visible
+                .iter()
+                .filter(|&&i| list.ticked.contains(&list.all[i].folder))
+                .count();
+            footer
+                .bg(cx.theme().accent)
+                .rounded_lg()
+                .mb_2()
+                .child(selection_count(selected, matching, layout, cx))
+                .child(
+                    action("clear-home", IconName::X, "Clear", layout.width < 33.)
+                        .ghost()
+                        .on_click(
+                            cx.listener(|app, _, window, cx| app.clear_home_selection(window, cx)),
+                        ),
+                )
+                .child(
+                    action(
+                        "home-export",
+                        IconName::Archive,
+                        "Export ZIP",
+                        layout.width < 26.,
+                    )
+                    .on_click(cx.listener(|app, _, _, cx| app.export_selection(cx))),
+                )
+                .child(
+                    action("home-upload", icons::UPLOAD, "Upload", layout.width < 26.)
+                        .primary()
+                        .tooltip("Review selected notes before uploading")
+                        .on_click(cx.listener(|app, _, window, cx| app.show_cloud(window, cx))),
+                )
+        } else {
+            let n = list.visible.len();
+            let status = if self.scanning {
+                "Reading notes…".into()
+            } else if !list.query.is_empty() {
+                format!("{n} match{}", if n == 1 { "" } else { "es" })
+            } else {
+                format!("{n} note{}", if n == 1 { "" } else { "s" })
+            };
+            footer
+                .child(
+                    Label::new(status)
+                        .text_color(cx.theme().muted_foreground)
+                        .text_sm(),
+                )
+                .child(div().flex_1())
+                .when(layout.width >= 36. && message.is_empty() && n > 0, |bar| {
+                    bar.child(
+                        Label::new(
+                            "Double-click or press Enter to open  ·  Check to export or upload",
+                        )
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground),
+                    )
+                })
+        };
+        v_flex()
+            .id("home")
+            .size_full()
+            .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                app.home_key_down(event, window, cx)
+            }))
+            .child(header)
+            .child(
+                v_flex()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        List::new(&self.list)
+                            .size_full()
+                            .search_placeholder("Search notes and files"),
+                    ),
+            )
+            .when(!message.is_empty(), |body| {
+                let full = message.to_string();
+                body.child(
+                    div()
+                        .id("home-notice")
+                        .w_full()
+                        .py_1()
+                        .child(
+                            Label::new(full.clone())
+                                .truncate()
+                                .text_sm()
+                                .text_color(cx.theme().foreground),
+                        )
+                        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx)),
+                )
+            })
+            .child(footer)
+            .into_any_element()
     }
 }
 

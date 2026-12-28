@@ -56,6 +56,7 @@ pub(super) struct Cloud {
     total: usize,
     opening: bool,
     focus_pending: bool,
+    reset_search: bool,
     page: usize,
     focus: Option<FocusHandle>,
 }
@@ -65,7 +66,25 @@ fn address_path() -> PathBuf {
 }
 
 impl Cloud {
+    pub(super) fn browser(&self) -> Option<bool> {
+        self.open.then_some(self.local)
+    }
+
+    pub(super) fn file_count(&self) -> Option<usize> {
+        self.session
+            .as_ref()
+            .filter(|_| !self.stale)
+            .map(|_| self.files.len())
+    }
+
     pub(super) fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<NoteApp>) {
+        if std::mem::take(&mut self.reset_search) {
+            self.fields
+                .as_ref()
+                .unwrap()
+                .search
+                .update(cx, |s, cx| s.set_value("", window, cx));
+        }
         if std::mem::take(&mut self.focus_pending) {
             if let Some(handle) = &self.focus {
                 handle.focus(window, cx);
@@ -76,6 +95,10 @@ impl Cloud {
     fn notice(&mut self, message: impl Into<String>, error: bool) {
         self.status = message.into();
         self.error = error;
+    }
+
+    fn needs_upload_review(&self) -> bool {
+        self.uploads.len() > 1 || self.uploads.iter().any(|p| self.links.contains_key(p))
     }
 
     fn linked(&self, path: &std::path::Path) -> Option<&Version> {
@@ -248,14 +271,29 @@ impl NoteApp {
     }
 
     pub(crate) fn show_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.browse_server(self.home.ticked_count(cx) > 0, window, cx);
+    }
+
+    /// A navigation click chooses the destination explicitly. Entering from
+    /// Home also seeds the upload selection, without starting any transfers.
+    pub(super) fn browse_server(
+        &mut self,
+        local: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cloud.open {
+            self.switch_browser(local, window, cx);
+            return;
+        }
         if self.cloud.fields.is_none() {
             self.create_fields(window, cx)
         }
         self.cloud.open = true;
+        self.cloud.local = local;
         if self.cloud.pending.is_none() {
             self.cloud.uploads = self.home.ticked(cx).into_iter().collect();
             self.cloud.downloads.clear();
-            self.cloud.local = !self.cloud.uploads.is_empty();
             self.cloud.page = 0;
             self.cloud
                 .fields
@@ -281,8 +319,9 @@ impl NoteApp {
         cx.notify();
     }
 
-    fn local_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn local_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cloud.open = false;
+        self.cloud.focus_pending = false;
         self.cloud.opening = false;
         self.cloud.editing = None;
         self.cloud
@@ -329,7 +368,14 @@ impl NoteApp {
     }
 
     fn switch_browser(&mut self, local: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cloud.local == local {
+            if self.cloud.editing.is_some() {
+                self.cancel_cloud_edit(cx);
+            }
+            return;
+        }
         self.cloud.local = local;
+        self.cloud.focus_pending = self.cloud.session.is_some();
         self.cloud.page = 0;
         self.cloud.editing = None;
         self.cloud
@@ -342,7 +388,11 @@ impl NoteApp {
     }
 
     fn begin_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cloud.stale || self.cloud.pending.is_some() {
+            return;
+        }
         self.switch_browser(false, window, cx);
+        self.cloud.focus_pending = false;
         self.cloud.editing = Some(Edit::Create);
         self.cloud
             .fields
@@ -361,14 +411,9 @@ impl NoteApp {
             return;
         }
         let mut tasks: VecDeque<_> = if self.cloud.local {
-            if !confirmed
-                && self
-                    .cloud
-                    .uploads
-                    .iter()
-                    .any(|p| self.cloud.links.contains_key(p))
-            {
+            if !confirmed && self.cloud.needs_upload_review() {
                 self.cloud.editing = Some(Edit::UploadCopies);
+                self.cloud.focus_pending = true;
                 cx.notify();
                 return;
             }
@@ -440,8 +485,13 @@ impl NoteApp {
         if let Some(folder) = self.cloud.editor.take() {
             self.cloud.open = true;
             self.cloud.focus_pending = true;
-            self.cloud.local = self.cloud.current(&folder).is_none();
-            self.cloud.page = 0;
+            // Resume the list the editor was opened from, including its search
+            // and page. Only a conflict needs the local recovery actions.
+            if !self.cloud.local && self.cloud.current(&folder).is_none() {
+                self.cloud.local = true;
+                self.cloud.page = 0;
+                self.cloud.reset_search = true;
+            }
             self.cloud.editing = None;
             if self.cloud.pending.is_none() && !self.cloud.error {
                 self.cloud.notice(
@@ -510,6 +560,8 @@ impl NoteApp {
                     self.transfer(Task::Rename(v, title), cx)
                 } else {
                     self.cloud.opening = true;
+                    self.cloud.reset_search = true;
+                    self.cloud.page = 0;
                     self.transfer(Task::Create(title), cx)
                 }
             }
@@ -574,7 +626,7 @@ impl NoteApp {
                     .await;
                 if !this
                     .update(cx, |app, cx| {
-                        if app.cloud.open {
+                        if app.home_is_open() {
                             cx.notify()
                         }
                         app.cloud.pending.as_ref().is_some_and(|p| p.same(&watch))
@@ -784,7 +836,29 @@ struct Completion {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cloud, Task};
+    use super::{Cloud, Link, Task, Version};
+
+    #[test]
+    fn multiple_notes_and_linked_copies_require_upload_review() {
+        let mut cloud = Cloud::default();
+        cloud.uploads.insert("first".into());
+        assert!(!cloud.needs_upload_review());
+        cloud.uploads.insert("second".into());
+        assert!(cloud.needs_upload_review());
+        cloud.uploads.remove(std::path::Path::new("second"));
+        cloud.links.insert(
+            "first".into(),
+            Link {
+                origin: "https://notes.example.com".into(),
+                version: Version {
+                    id: "one".into(),
+                    rev: 1,
+                },
+            },
+        );
+        assert!(cloud.needs_upload_review());
+    }
+
     #[test]
     fn stop_after_current_keeps_unfinished_selection() {
         let mut cloud = Cloud {

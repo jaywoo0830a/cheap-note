@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [Project home](../README.md)
 
-The readout below the toolbar describes the open page and the running process.
+The readout in **View** describes the open page and the running process.
 Some fields appear only when relevant. For example, a page without bookmarks has no `marked` field.
 
 - **Something feels wrong?** Start with the [symptom table](#11-what-to-look-at-when-something-feels-wrong).
@@ -14,6 +14,9 @@ Some fields appear only when relevant. For example, a page without bookmarks has
 repeatable measurements outside the window.
 
 ## 1. The shape of the line
+
+Enable **Status** in the editor's **View** tab. This tab contains the full readout. The
+note title shows a short message while you write.
 
 The clauses run in one order, always the same, separated by `·`:
 

@@ -18,26 +18,24 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Disableable as _, Selectable as _, ToolbarGroup};
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::separator::Separator;
-use gpui_kit::component::switch::Switch;
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IndexPath, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::bookmarks::{Bookmarks, MarkedPages, Marks};
 use crate::canvas::{
     contrast_color, relative_luminance, CanvasSize, CanvasStyle, FrameCap, Ruling, RulingSheet,
-    Swatch, HIGHLIGHTER_COLORS, INK_COLORS, PAPER_COLORS,
+    Swatch, HIGHLIGHTER_COLORS, INK_COLORS,
 };
 use crate::cursor::{nib_radius_for_width, PenCursor};
 use crate::design::{LayoutMetrics, LayoutPx, ScaleStep, TypeRamp};
 mod cloud;
+mod editor;
+pub(crate) mod library;
 use crate::home::Home;
 use crate::ink::{InkTransform, Notes, Stroke, Tool};
 use crate::ink_layer::{Canvas, Ink, Page, Rect};
@@ -637,7 +635,7 @@ impl Sheet {
 /// for it, are gone; what replaced them is this box and the one question asked of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Controls {
-    /// The bar's own box, `None` while the bar is hidden or before it has been measured.
+    /// Bounds of the toolbar or its reveal button, once measured.
     toolbar: Option<BoxRect>,
     /// The page pill's box.
     page_pill: Option<BoxRect>,
@@ -773,50 +771,36 @@ impl ControlBoxes {
     }
 }
 
-/// A command that cannot be taken back, waiting to be confirmed.
-///
-/// The two commands a note has no undo for: clearing a page's ink, and deleting the page itself. Both are *only*
-/// reachable through the box the app puts up (see [`confirmed`]) — a button that acted on the first click is how a
-/// page of handwriting disappears by accident, and a note is not something a reader expects to have to be careful
-/// with.
+/// Both destructive actions need confirmation. Only clearing strokes creates
+/// an undo entry. Deleting a page also removes its history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Confirmation {
-    /// Empty the page in front: every stroke on it, and its history with them.
+    /// Remove the strokes on the current page as one undoable edit.
     ClearInk,
     /// Delete the page in front, and everything on it.
     DeletePage,
 }
 
 impl Confirmation {
-    /// What the box says: the heading, the line under it, and the two words on its buttons.
-    ///
-    /// Two strings rather than one with a line break in it, because a heading and its explanation are two elements:
-    /// the heading is what a reader reads, and the line under it is there for the reader who wants to know exactly
-    /// what goes.
     fn words(self) -> Words {
         match self {
             Confirmation::ClearInk => Words {
-                heading: "Clear the ink on this page?",
-                detail:
-                    "Every stroke on it goes, and its history with them. This cannot be taken back.",
-                agree: "Clear the page",
-                refuse: "Keep it",
+                heading: "Clear ink on this page?",
+                detail: "This removes all strokes on the current page. Use Undo to restore them.",
+                agree: "Clear ink",
+                refuse: "Keep ink",
             },
             Confirmation::DeletePage => Words {
                 heading: "Delete this page?",
-                detail: "Everything on it goes, and the page itself. This cannot be taken back.",
-                agree: "Delete the page",
-                refuse: "Keep it",
+                detail: "This removes the page and all its strokes. You cannot undo this action.",
+                agree: "Delete page",
+                refuse: "Keep page",
             },
         }
     }
 }
 
-/// What a box says: the question, and the two answers it offers.
-///
-/// "Keep it" rather than "Cancel" on the refusing side: a reader asked about their own handwriting should be able to
-/// answer without working out what cancel means here, and the word that says what happens to the page is the word
-/// that gets read.
+/// Labels for a confirmation dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Words {
     heading: &'static str,
@@ -1022,27 +1006,41 @@ fn palette_in_hand(colours: &[Swatch], colour: u32) -> usize {
         .unwrap_or(0)
 }
 
-/// What an inner-ring button carries: the id its element draws with, its icon, and the words for it.
-///
-/// `None` for a tool the ring does not offer (see [`PALETTE_TOOLS`]), which is a fact about this ring
-/// rather than a mistake: what a tap can take is what has a face here.
-fn palette_face(tool: Tool) -> Option<(&'static str, IconName, &'static str)> {
+/// Both surfaces can be visible at once. Give them distinct element IDs
+/// but keep the same icon and accessible name.
+struct ToolFace {
+    toolbar_id: &'static str,
+    palette_id: &'static str,
+    icon: IconName,
+    label: &'static str,
+}
+
+fn tool_face(tool: Tool) -> ToolFace {
     match tool {
-        Tool::Pen => Some(("palette-tool-pen", IconName::Pen, "Pen")),
-        Tool::Highlighter => Some((
-            "palette-tool-highlighter",
-            IconName::Highlighter,
-            "Highlighter",
-        )),
-        Tool::Eraser => Some(("palette-tool-eraser", IconName::Eraser, "Eraser")),
-        // The words say what the tool *does*, not just its name: a lasso has no other way to be learned
-        // here, where the bar's own tooltip is the only other place it is explained (see the bar's
-        // `tool-lasso`), and a reader who has hidden the bar has not got that.
-        Tool::Lasso => Some((
-            "palette-tool-lasso",
-            IconName::Lasso,
-            "Lasso: sweep around the ink to take it",
-        )),
+        Tool::Pen => ToolFace {
+            toolbar_id: "tool-pen",
+            palette_id: "palette-tool-pen",
+            icon: IconName::Pen,
+            label: "Pen",
+        },
+        Tool::Highlighter => ToolFace {
+            toolbar_id: "tool-highlighter",
+            palette_id: "palette-tool-highlighter",
+            icon: IconName::Highlighter,
+            label: "Highlighter",
+        },
+        Tool::Eraser => ToolFace {
+            toolbar_id: "tool-eraser",
+            palette_id: "palette-tool-eraser",
+            icon: IconName::Eraser,
+            label: "Eraser",
+        },
+        Tool::Lasso => ToolFace {
+            toolbar_id: "tool-lasso",
+            palette_id: "palette-tool-lasso",
+            icon: IconName::Lasso,
+            label: "Lasso · sweep around ink to select it",
+        },
     }
 }
 
@@ -1243,6 +1241,8 @@ pub struct NoteApp {
     metrics: LayoutMetrics,
     /// The type sizes at the same step as [`Self::metrics`].
     type_ramp: TypeRamp,
+    /// The open settings group is UI state, never part of the note.
+    panel: editor::Panel,
     /// Whether a wheel's line-based scroll moves the sheet (see [`crate::platform::Platform::wheel_pans`]).
     ///
     /// A wheel reports lines and a trackpad reports pixels; the view pans in pixels, so a platform
@@ -1355,10 +1355,7 @@ pub struct NoteApp {
     naming: Option<PathBuf>,
     /// Whether a name has been asked for, and the field has not been put up yet.
     naming_asked: bool,
-    /// What a destructive command is waiting for an answer to, if anything is on screen.
-    ///
-    /// The two commands a note cannot undo ask first, and this is the question being asked: while it is here, the
-    /// pen has no cursor and lays no ink, and the keyboard belongs to the box (see [`Confirmation`]).
+    /// While a confirmation is visible, it owns the keyboard and suspends pen input.
     confirm: Option<Confirmation>,
     /// The palette at the pen, while it is up.
     ///
@@ -1630,6 +1627,7 @@ impl NoteApp {
             scale: window.scale_factor(),
             metrics,
             type_ramp,
+            panel: editor::Panel::default(),
             wheel_pans,
             view,
             desk: cx.theme().background,
@@ -2639,9 +2637,7 @@ impl NoteApp {
         self.home.hide();
         self.remember_opened(None);
 
-        self.report(String::from(
-            "a new note on a blank sheet — Save writes it out as one file",
-        ));
+        self.report(String::from("New note · Use Save to write a file"));
         Ok(())
     }
 
@@ -2690,15 +2686,12 @@ impl NoteApp {
 
     /// Selects the tool an ordinary nib uses.
     fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.panel = editor::Panel::Ink;
         self.ink.set_mode(tool);
         cx.notify();
     }
 
-    /// Deletes the ink a lasso has hold of, and says so.
-    ///
-    /// One of the two edits a note notices by *counting*: the page it leaves has fewer strokes than the note
-    /// holds, which is what makes [`Self::persist`] write the page out again rather than append to it. Not
-    /// undoable, for the reason erasing is not (see [`crate::ink`]).
+    /// Delete selected strokes as one edit.
     fn delete_selection(&mut self, cx: &mut Context<Self>) {
         let removed = self.ink.delete_selected();
         if removed == 0 {
@@ -3314,15 +3307,15 @@ impl NoteApp {
         self.finish_setting(cx);
     }
 
-    /// Changes the ink's colour.
-    fn set_ink_color(&mut self, color: u32, cx: &mut Context<Self>) {
-        self.settings.ink_color = color;
-        self.finish_setting(cx);
-    }
-
-    /// Chooses the colour the highlighter lays down.
-    fn set_highlighter_color(&mut self, color: u32, cx: &mut Context<Self>) {
-        self.settings.highlighter_color = color;
+    /// Both palettes offer pen colours while the eraser or lasso is active.
+    fn choose_ink_color(&mut self, color: u32, cx: &mut Context<Self>) {
+        self.panel = editor::Panel::Ink;
+        if self.ink.mode() == Tool::Highlighter {
+            self.settings.highlighter_color = color;
+        } else {
+            self.ink.set_mode(Tool::Pen);
+            self.settings.ink_color = color;
+        }
         self.finish_setting(cx);
     }
 
@@ -3349,11 +3342,11 @@ impl NoteApp {
     /// the strip it is about to give back to the page, and a frame's delay there is the system arrow
     /// appearing under the hand that hid it (see [`Self::bar_edge`]).
     fn set_toolbar_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
-        if !shown {
-            let mut controls = self.controls.get();
-            controls.toolbar = None;
-            self.controls.set(controls);
-        }
+        // The two surfaces use the same slot. Discard the previous bounds
+        // until the next frame measures the replacement.
+        let mut controls = self.controls.get();
+        controls.toolbar = None;
+        self.controls.set(controls);
         self.settings.show_toolbar = shown;
         self.publish_cursor();
         self.finish_setting(cx);
@@ -3622,8 +3615,7 @@ impl NoteApp {
         }
     }
 
-    /// Removes every stroke.
-    /// Asks before doing something the note cannot take back.
+    /// Ask before clearing ink or deleting a page.
     ///
     /// Nothing happens until [`Self::answer`] is called: asking is what makes a destructive command reachable only
     /// through an answer (see [`confirmed`]). The pen is told as well — with the box up it draws no ghost and lays no
@@ -3791,25 +3783,12 @@ impl NoteApp {
 
     /// Writes in the colour at `place` on the ring, and puts the palette away.
     fn palette_colour(&mut self, place: usize, cx: &mut Context<Self>) {
-        let highlighter = self.ink.mode() == Tool::Highlighter;
-
         let Some(swatch) = palette_colours(self.ink.mode()).get(place) else {
             return;
         };
-
-        let (color, name) = (swatch.color, swatch.name);
-
         self.close_palette(cx);
-
-        if highlighter {
-            self.set_highlighter_color(color, cx);
-        } else {
-            // The pen's palette is the ring's for every tool that writes no colour of its own (see
-            // [`palette_colours`]), so a colour taken from it is one the *pen* is about to write in, and
-            // the eraser or the lasso goes out of hand with it.
-            self.ink.set_mode(Tool::Pen);
-            self.set_ink_color(color, cx);
-        }
+        self.choose_ink_color(swatch.color, cx);
+        let name = swatch.name;
 
         // Said in words as well as in colour: the bar's swatch — the other place this is readable —
         // may be hidden, and the ring that was just pressed goes away with the answer.
@@ -3877,7 +3856,7 @@ impl NoteApp {
         }
     }
 
-    /// Empties the page in front: every stroke on it, and its history with them.
+    /// Clear the current page as a single edit.
     fn clear(&mut self, cx: &mut Context<Self>) {
         if !self.ink.is_blank() {
             self.ink.clear();
@@ -4224,14 +4203,7 @@ impl NoteApp {
         // on it (see [`Self::publish_cursor`]).
         self.publish_cursor();
 
-        self.message = if self.bookmarks.is_empty() {
-            format!(
-                "no page is marked yet \u{2014} {} marks the page in front",
-                keys::label(keys::chord::MARK)
-            )
-        } else {
-            format!("{} marked in this note", self.bookmarks.len())
-        };
+        self.message.clear();
         self.touch_status();
         cx.notify();
     }
@@ -4321,7 +4293,6 @@ impl NoteApp {
             return;
         };
 
-        let count = pages.rows.len();
         self.marks.hide();
         self.outline.show(pages, cx);
 
@@ -4329,11 +4300,7 @@ impl NoteApp {
         // told now rather than at the next reading (see [`Self::publish_cursor`]).
         self.publish_cursor();
 
-        self.message = if count == 1 {
-            String::from("1 entry in this document's contents")
-        } else {
-            format!("{count} entries in this document's contents")
-        };
+        self.message.clear();
         self.touch_status();
         cx.notify();
     }
@@ -4588,6 +4555,7 @@ impl NoteApp {
         // Everything the page turn keeps in memory is reset: the ink that was there belonged to the
         // note that is no longer open.
         self.ink = Notes::new();
+        self.panel = editor::Panel::Ink;
         self.loaded.clear();
         self.saved.clear();
         self.rewritten.clear();
@@ -4703,6 +4671,9 @@ impl NoteApp {
             return;
         }
 
+        // Leave editor instructions behind. Flush afterwards so any error
+        // saving the note is still visible on Home.
+        self.message.clear();
         self.close_page();
 
         if let Some(note) = &self.note {
@@ -4778,6 +4749,7 @@ impl NoteApp {
         if keys::is_primary(keystroke.modifiers, cx) {
             match keystroke.key.as_str() {
                 "l" if keystroke.modifiers.shift => self.show_cloud(window, cx),
+                "f" => self.home.focus_search(window, cx),
                 "n" => self.new_blank_sheet(cx),
                 "o" => self.prompt_for_pdf(cx),
                 "s" => self.save(cx),
@@ -4802,8 +4774,6 @@ impl NoteApp {
     /// Starts naming the row a menu was opened on.
     pub(crate) fn rename_entry(&mut self, entry: Recent, cx: &mut Context<Self>) {
         self.home.ask_rename(&entry.folder, cx);
-        self.message = String::from("type a name, Enter keeps it, Esc leaves it as it was");
-        self.touch_status();
         cx.notify();
     }
 
@@ -5035,6 +5005,7 @@ impl NoteApp {
         self.outline.hide();
         self.page_index = 0;
         self.ink = Notes::new();
+        self.panel = editor::Panel::Ink;
         self.loaded.clear();
         self.saved.clear();
         self.rewritten.clear();
@@ -5064,8 +5035,7 @@ impl NoteApp {
         // stroke under that name (see [`Self::save`]).
         self.note_title.clear();
 
-        self.message =
-            String::from("a blank sheet — the first stroke makes a note, and Save writes it out");
+        self.message = String::from("Start writing to create a note");
         self.touch_status();
         cx.notify();
     }
@@ -5199,28 +5169,8 @@ impl NoteApp {
         }
     }
 
-    /// The bookmark list's keyboard: the app's own chords, and nothing the list wants.
-    pub(crate) fn marks_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !keys::is_primary(event.keystroke.modifiers, cx) {
-            return;
-        }
-
-        match event.keystroke.key.as_str() {
-            "b" if !event.keystroke.modifiers.shift => self.toggle_bookmark(cx),
-            "n" => self.new_blank_sheet(cx),
-            "o" => self.prompt_for_pdf(cx),
-            "s" => self.save(cx),
-            _ => {}
-        }
-    }
-
-    /// The contents screen's keyboard: the app's own chords, and nothing the list wants.
-    pub(crate) fn outline_key_down(
+    /// Both document lists use the same shortcuts. Escape is handled by ListEvent::Cancel.
+    pub(crate) fn document_list_key_down(
         &mut self,
         event: &KeyDownEvent,
         _window: &mut Window,
@@ -5321,6 +5271,12 @@ impl NoteApp {
     pub(crate) fn set_note_ticked(&mut self, folder: &Path, ticked: bool, cx: &mut Context<Self>) {
         self.home.set_ticked(folder, ticked, cx);
         self.touch_status();
+        cx.notify();
+    }
+
+    pub(crate) fn clear_home_selection(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.home.clear_ticks(cx);
+        self.home.focus_search(window, cx);
         cx.notify();
     }
 
@@ -5718,6 +5674,15 @@ impl NoteApp {
         }
     }
 
+    /// The same fallback title appears in the editor, page lists and status.
+    fn display_title(&self) -> &str {
+        if self.note_title.is_empty() {
+            "Untitled note"
+        } else {
+            &self.note_title
+        }
+    }
+
     /// The one line that says what the app is doing.
     fn compose_status(&self) -> String {
         if !self.settings.show_status {
@@ -5729,8 +5694,12 @@ impl NoteApp {
         let mut parts: Vec<String> = Vec::new();
 
         parts.push(format!(
-            "{}  page {}/{}",
-            self.pdf.file_name(),
+            "{} · page {}/{}",
+            if self.pdf.is_loaded() {
+                self.pdf.file_name()
+            } else {
+                self.display_title().to_owned()
+            },
             self.page_index + 1,
             self.page_total().max(1)
         ));
@@ -5946,367 +5915,6 @@ impl NoteApp {
         cx.notify();
     }
 
-    /// The bar: floating, rounded, over the sheet.
-    fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (surface, hairline) = (theme.title_bar, theme.title_bar_border);
-
-        let margin = self.bar_margin();
-
-        // Full width from a stretched box with a margin's worth of padding, not from both insets on the bar:
-        // an element with a left *and* a right inset is laid out at its content's size here, and a bar at
-        // its content's size never wraps its second row — it runs off the edge of the window.
-        div()
-            .absolute()
-            .top(px(margin))
-            .left_0()
-            .w_full()
-            .px(px(margin))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(window_px(self.metrics.space_2)))
-                    .p(px(window_px(self.metrics.space_2)))
-                    .w_full()
-                    .rounded(px(window_px(self.metrics.radius_large)))
-                    .bg(surface)
-                    .border_1()
-                    .border_color(hairline)
-                    // The one place in the interface that casts a renderer shadow: a bar is a *layer*
-                    // over the desk. The sheet's shadow is painted with the sheet instead — it is a
-                    // path in a paint callback, and a callback cannot put a layer behind itself.
-                    .shadow_md()
-                    .child(self.command_row(cx))
-                    .child(self.sheet_row(cx))
-                    .relative()
-                    .child(self.control_probe(ControlPlace::Toolbar)),
-            )
-    }
-
-    /// The bar's first row: where the document is, what the nib does, and what acts on the note.
-    fn command_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (hairline, muted) = (theme.title_bar_border, theme.muted_foreground);
-
-        let tool = self.ink.mode();
-
-        let tools = vec![
-            tool_button(
-                "tool-pen",
-                IconName::Pen,
-                "Pen",
-                tool == Tool::Pen,
-                cx,
-                |app, cx| app.set_tool(Tool::Pen, cx),
-            )
-            .into_any_element(),
-            // The marker sits with the pen, because it is a second way of *writing*: it lays down a band rather
-            // than a line, and the band is a stroke like any other — wide, and a colour the page shows through, so
-            // what it marks stays readable. The tooltip is the whole of the difference.
-            tool_button(
-                "tool-highlighter",
-                IconName::Highlighter,
-                "Highlighter: a wide, translucent band over what you mark",
-                tool == Tool::Highlighter,
-                cx,
-                |app, cx| app.set_tool(Tool::Highlighter, cx),
-            )
-            .into_any_element(),
-            tool_button(
-                "tool-eraser",
-                IconName::Eraser,
-                "Eraser",
-                tool == Tool::Eraser,
-                cx,
-                |app, cx| app.set_tool(Tool::Eraser, cx),
-            )
-            .into_any_element(),
-            // The third tool takes ink rather than adding or removing it: sweep the writing that is wanted,
-            // then drag it somewhere or press Delete. The tooltip says the whole of it, because a lasso has no
-            // other way to be learned.
-            tool_button(
-                "tool-lasso",
-                IconName::Lasso,
-                "Lasso: sweep around the ink to take it, then drag it or press Delete",
-                tool == Tool::Lasso,
-                cx,
-                |app, cx| app.set_tool(Tool::Lasso, cx),
-            )
-            .into_any_element(),
-        ];
-
-        // Reading order is left to right, so the commands sit in the order they are reached for:
-        // take the last stroke back, put it forward again, take everything back, open something
-        // else, write it out.
-        //
-        // Offered only when the page's history says they would do something: a button that sometimes does
-        // nothing is what a broken command looks like.
-        let mut actions = vec![
-            // The way back to the list, first, because it is the way *out* of everything else: what
-            // was opened is where a person starts, and Escape is the keyboard's way to the same
-            // place.
-            icon_button(
-                "home",
-                IconName::NotebookPen,
-                "What you have been writing (Esc)",
-                true,
-                cx,
-                |app, cx| app.show_home(cx),
-            )
-            .into_any_element(),
-            icon_button(
-                "undo",
-                IconName::Undo2,
-                keys::tooltip::UNDO.as_str(),
-                self.ink.can_undo(),
-                cx,
-                |app, cx| app.undo(cx),
-            )
-            .into_any_element(),
-            icon_button(
-                "redo",
-                IconName::Redo2,
-                keys::tooltip::REDO.as_str(),
-                self.ink.can_redo(),
-                cx,
-                |app, cx| app.redo(cx),
-            )
-            .into_any_element(),
-            icon_button(
-                "clear",
-                IconName::Trash,
-                "Clear the ink (asks first)",
-                true,
-                cx,
-                |app, cx| app.ask(Confirmation::ClearInk, cx),
-            )
-            .into_any_element(),
-        ];
-
-        // The command that acts on a selection exists only while there is one — the rule the undo buttons
-        // follow, and the reason it is the *element* that comes and goes rather than a button that is disabled:
-        // a command with nothing to act on is what a broken command looks like. It is worth a button of its
-        // own because the hand holding the pen has no Delete key, and `Scissors` rather than a second `Trash`,
-        // which the bar already spells "clear the page".
-        if self.ink.has_selection() {
-            actions.push(
-                icon_button(
-                    "selection-delete",
-                    IconName::Scissors,
-                    "Delete the selected ink (Delete)",
-                    true,
-                    cx,
-                    |app, cx| app.delete_selection(cx),
-                )
-                .into_any_element(),
-            );
-        }
-
-        // And the file: what was opened. Notes are written out from the home screen's list, by ticking
-        // them and pressing *Save* there — one door for one note and for many (see
-        // [`note::export_selection`]), so the note screen has no button for it.
-        actions.push(
-            icon_button(
-                "open-note",
-                IconName::FolderOpen,
-                "Open a note or a PDF",
-                true,
-                cx,
-                |app, cx| app.prompt_for_pdf(cx),
-            )
-            .into_any_element(),
-        );
-
-        if self.cloud.editor.is_some() {
-            actions.push(self.server_save_button(cx));
-        }
-
-        // The bar's own switches: what is shown of the *interface*, and nothing about the writer. The pen's
-        // ghost is deliberately not one of them — it is the cursor, and a pen with none is not a state
-        // anybody chose (see [`Self::pen_cursor`]).
-        let switches = vec![
-            // The one switch with a chord, so the one that names it on hover: `⌘\` or `Ctrl+\`, the panel
-            // toggle both platforms already know (see [`keys::chord::BAR`]).
-            visibility_switch(
-                "show-bar",
-                "Bar",
-                self.settings.show_toolbar,
-                cx,
-                |app: &mut NoteApp, on: bool, cx: &mut Context<NoteApp>| {
-                    app.set_toolbar_shown(on, cx)
-                },
-            )
-            .tooltip(keys::tooltip::BAR.as_str()),
-            visibility_switch(
-                "show-status",
-                "Status",
-                self.settings.show_status,
-                cx,
-                |app: &mut NoteApp, on: bool, cx: &mut Context<NoteApp>| {
-                    app.set_status_shown(on, cx)
-                },
-            ),
-        ];
-
-        let gap = px(window_px(self.metrics.space_1));
-        gpui_kit::base::h_flex()
-            .gap(gap)
-            .w_full()
-            .text_color(muted)
-            .child(self.title_chip(cx))
-            .child(toolbar_divider(hairline))
-            .child(
-                ToolbarGroup::new("drawing-tools")
-                    .label("Drawing tools")
-                    .gap(gap)
-                    .children(tools),
-            )
-            .child(div().flex_1())
-            .child(
-                ToolbarGroup::new("note-actions")
-                    .label("Note actions")
-                    .gap(gap)
-                    .children(actions),
-            )
-            .child(toolbar_divider(hairline))
-            .child(
-                ToolbarGroup::new("view-options")
-                    .label("View options")
-                    .gap(gap)
-                    .children(switches),
-            )
-    }
-
-    /// The note's name, at the left of the bar, where a notebook shows its title.
-    fn title_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, foreground) = (theme.muted_foreground, theme.foreground);
-        let named = !self.note_title.is_empty();
-
-        let title: AnyElement = if self.naming.is_some() {
-            Input::new(&self.name_input)
-                .small()
-                .w(px(220.0 * self.metrics.scale.factor()))
-                .into_any_element()
-        } else if named {
-            Label::new(self.note_title.clone()).into_any_element()
-        } else {
-            Label::new("Untitled note")
-                .text_color(muted)
-                .into_any_element()
-        };
-
-        div()
-            .id("note-title")
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_1p5()
-            .pl(px(window_px(self.metrics.space_1)))
-            .pr_1()
-            // A long name is cut rather than wrapped or allowed to push the commands off the row: the
-            // bar has a fixed height, and the name is the one piece of text here whose length the user
-            // chooses.
-            .max_w(px(260.0 * self.metrics.scale.factor()))
-            .text_color(if named { foreground } else { muted })
-            .child(
-                div()
-                    .text_size(px(self.type_ramp.title))
-                    .child(IconName::BookOpen),
-            )
-            .child(
-                div()
-                    .text_size(px(self.type_ramp.base))
-                    .whitespace_nowrap()
-                    .truncate()
-                    .child(title),
-            )
-            .on_click(cx.listener(|app, event: &ClickEvent, _, cx| {
-                // Two clicks on a name are a person saying "this word, right here". A single click is
-                // nothing: the title is not a control, and a label that acts on one click is a label
-                // that acts on every stray click.
-                if event.click_count() >= 2 {
-                    app.ask_note_name(cx);
-                }
-            }))
-    }
-
-    /// The box a destructive command is confirmed in.
-    ///
-    /// Over everything and centred: it is a question about the page in front, so it stands in front of it rather than
-    /// beside it. Two answers, and no way out that is not one of them — a click off the box and Escape both *refuse*
-    /// (see [`Self::note_key_down`]) — because a question that can be got rid of without answering is a question
-    /// nobody reads.
-    fn confirm_box(&self, what: Confirmation, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (surface, hairline, muted) = (
-            theme.title_bar,
-            theme.title_bar_border,
-            theme.muted_foreground,
-        );
-        let words = what.words();
-
-        // The two answers, in the bar's own style: the one that carries the command out is the accent, and the one
-        // that refuses is the quieter of the two — a reader glancing at the box should be able to tell which is which
-        // without reading both. The verb is on the button ("Clear the page"), not "OK": the last thing read before a
-        // page goes should say what is about to happen.
-        let keep = Button::new("confirm-keep")
-            .label(words.refuse)
-            .ghost()
-            .on_click(cx.listener(|app, _, _, cx| app.answer(false, cx)));
-
-        let agree = Button::new("confirm-agree")
-            .label(words.agree)
-            .custom(
-                ButtonCustomVariant::new(cx)
-                    .color(theme.accent)
-                    .hover(theme.accent)
-                    .active(theme.accent)
-                    .foreground(theme.accent_foreground),
-            )
-            .on_click(cx.listener(|app, _, _, cx| app.answer(true, cx)));
-
-        div()
-            .id("confirm-backdrop")
-            .absolute()
-            .inset_0()
-            // The desk behind the question, dimmed: the page is still there, and it is what the question is about.
-            .bg(theme.overlay)
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(|app, _, _, cx| app.answer(false, cx)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(window_px(self.metrics.space_2)))
-                    .p(px(window_px(self.metrics.space_4)))
-                    .w(px(360.0 * self.metrics.scale.factor()))
-                    .rounded(px(window_px(self.metrics.radius_large)))
-                    .bg(surface)
-                    .border_1()
-                    .border_color(hairline)
-                    .shadow_md()
-                    // The box is not the backdrop: a click *on* it is not an answer either way, and without this the
-                    // backdrop's own handler would hear it and refuse.
-                    .occlude()
-                    .child(div().child(words.heading))
-                    .child(div().text_sm().text_color(muted).child(words.detail))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_end()
-                            .gap(px(window_px(self.metrics.space_2)))
-                            .pt_2()
-                            .child(keep)
-                            .child(agree),
-                    ),
-            )
-    }
-
     /// The palette at the pen: a ring of the tool's colours around the tool in hand, on a disc of its
     /// own (see [`Self::open_palette`]).
     ///
@@ -6341,8 +5949,7 @@ impl NoteApp {
         // where the pen was and nothing else has to know about that.
         let middle = [geometry.radius(), geometry.radius()];
 
-        // Collected before they are chained, for the reason the bar collects its own: each
-        // `cx.listener` takes the context mutably (see [`Self::top_bar`]).
+        // Build the colour and tool rings separately to avoid overlapping context borrows.
         let mut discs: Vec<AnyElement> = Vec::new();
         for (place, swatch) in colours.iter().enumerate() {
             let at = palette_point(middle, geometry.ring(), place, colours.len());
@@ -6359,10 +5966,6 @@ impl NoteApp {
 
         let mut tools: Vec<AnyElement> = Vec::new();
         for (place, tool) in PALETTE_TOOLS.iter().enumerate() {
-            let Some((id, icon, label)) = palette_face(*tool) else {
-                continue;
-            };
-
             let at = palette_point(middle, geometry.tool_ring(), place, PALETTE_TOOLS.len());
 
             tools.push(
@@ -6370,9 +5973,7 @@ impl NoteApp {
                     at,
                     geometry.tool_disc(),
                     palette_tool_chip(
-                        id,
-                        icon,
-                        label,
+                        tool_face(*tool),
                         *tool == mode,
                         geometry,
                         cx,
@@ -6384,7 +5985,7 @@ impl NoteApp {
         }
 
         // The middle is the tools' own zone rather than more white. The well is what makes the ring of
-        // colours and the three tools beside the hub read as two things instead of thirteen discs on one
+        // colours and the four tools beside the hub read as two groups on one
         // field, and it is the first child so that everything else sits *in* it.
         let well = div()
             .absolute()
@@ -6453,217 +6054,6 @@ impl NoteApp {
             )
     }
 
-    /// The bar's second row: the page's commands, the sheet's size, its ruling, its two colours, and the
-    /// weight of the tool in hand.
-    ///
-    /// **The weight control follows the tool.** A pen's weight and a marker's width are different answers
-    /// to the same question — how thick is the next stroke — so only the one in hand is shown. Both
-    /// side by side read as two settings of one pen: a reader who has the pen up is asked which marker
-    /// they want, which is the confusion this row exists to avoid (see [`Self::command_row`], which
-    /// already shows one palette per tool for the same reason).
-    fn sheet_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (hairline, muted, accent) = (
-            theme.title_bar_border,
-            theme.muted_foreground,
-            theme.primary,
-        );
-
-        // The tool in hand, read once: what the ink circle and the weight control both follow.
-        let tool = self.ink.mode();
-
-        // Paper is a square — a page has corners — and ink is a circle, which is what a pen's
-        // colour looks like on every writing app there is. Two shapes, one table of colours.
-        let swatches = SwatchGeometry::at(self.metrics.scale);
-        let mut paper: Vec<AnyElement> = Vec::new();
-        for swatch in PAPER_COLORS.iter() {
-            paper.push(
-                swatch_button(
-                    swatch,
-                    self.settings.page_color == swatch.color,
-                    accent,
-                    false,
-                    swatches,
-                    cx,
-                    |app, color, cx| app.set_paper_color(color, cx),
-                )
-                .into_any_element(),
-            );
-        }
-
-        // The palette the ink circle shows follows the *tool*: a pen's colours and a highlighter's are two
-        // different sets of answers to "what does the next stroke look like" (see `canvas::HIGHLIGHTER_COLORS`), and
-        // a reader who has just picked up the marker should not have to pick a colour out of the pen's row to get
-        // the marker they meant.
-        let mut ink: Vec<AnyElement> = Vec::new();
-        if tool == Tool::Highlighter {
-            for swatch in HIGHLIGHTER_COLORS.iter() {
-                ink.push(
-                    swatch_button(
-                        swatch,
-                        self.settings.highlighter_color == swatch.color,
-                        accent,
-                        true,
-                        swatches,
-                        cx,
-                        |app, color, cx| app.set_highlighter_color(color, cx),
-                    )
-                    .into_any_element(),
-                );
-            }
-        } else {
-            for swatch in INK_COLORS.iter() {
-                ink.push(
-                    swatch_button(
-                        swatch,
-                        self.settings.ink_color == swatch.color,
-                        accent,
-                        true,
-                        swatches,
-                        cx,
-                        |app, color, cx| app.set_ink_color(color, cx),
-                    )
-                    .into_any_element(),
-                );
-            }
-        }
-
-        // The display's clock is a switch only where the surface can honour it: a reader whose
-        // platform cannot make a frame wait is not offered a control that does nothing. The divider
-        // stays either way, so hiding the switch is not a hole in the row.
-        let vsync: Vec<AnyElement> = if self.honours_vsync() {
-            vec![
-                toolbar_divider(hairline).into_any_element(),
-                visibility_switch(
-                    "vsync",
-                    "V-Sync",
-                    self.settings.vsync,
-                    cx,
-                    |app: &mut NoteApp, on: bool, cx: &mut Context<NoteApp>| app.set_vsync(on, cx),
-                )
-                .into_any_element(),
-                toolbar_divider(hairline).into_any_element(),
-            ]
-        } else {
-            vec![toolbar_divider(hairline).into_any_element()]
-        };
-
-        div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(window_px(self.metrics.space_1)))
-            .w_full()
-            .pt_2()
-            .border_t_1()
-            .border_color(hairline)
-            .child(control_label("Page", muted, self.type_ramp.micro))
-            .child(self.page_controls(cx))
-            .child(toolbar_divider(hairline))
-            .child(control_label("Sheet", muted, self.type_ramp.micro))
-            .child(self.chooser("chooser-sheet", "Sheet size", &self.sheet_select))
-            .child(toolbar_divider(hairline))
-            .child(control_label("Style", muted, self.type_ramp.micro))
-            .child(self.chooser("chooser-rule", "Sheet style", &self.rule_select))
-            .child(toolbar_divider(hairline))
-            .child(control_label("Paper", muted, self.type_ramp.micro))
-            .children(paper)
-            .child(toolbar_divider(hairline))
-            .child(control_label("Ink", muted, self.type_ramp.micro))
-            .children(ink)
-            // The weight of whatever is in hand, and only that: a pen's weight or a marker's width, never
-            // both. The label and the chooser swap together, so the row never shows a word beside a
-            // control that is not the one it names. See [`WeightControl`].
-            .children(match WeightControl::of(tool) {
-                Some(WeightControl::Pen) => vec![
-                    toolbar_divider(hairline).into_any_element(),
-                    control_label(WeightControl::Pen.label(), muted, self.type_ramp.micro)
-                        .into_any_element(),
-                    self.chooser("chooser-pen", "Pen weight", &self.pen_select)
-                        .into_any_element(),
-                ],
-                Some(WeightControl::Marker) => vec![
-                    toolbar_divider(hairline).into_any_element(),
-                    control_label(WeightControl::Marker.label(), muted, self.type_ramp.micro)
-                        .into_any_element(),
-                    self.chooser(
-                        "chooser-highlighter",
-                        "Highlighter width",
-                        &self.highlighter_select,
-                    )
-                    .into_any_element(),
-                ],
-                None => Vec::new(),
-            })
-            .child(toolbar_divider(hairline))
-            // The canvas's own ceiling, beside the render option it is a sibling of: what it paces is the
-            // canvas's work, not the display's. See [`FrameCap`].
-            .child(control_label("Frames", muted, self.type_ramp.micro))
-            .child(self.chooser("chooser-frames", "Frame limit", &self.frame_select))
-            // The display's clock, beside the canvas's own ceiling, where the surface can honour it:
-            // the two are the whole of what paces a frame (see [`Settings::vsync`]).
-            .children(vsync)
-            // The pen's own steadiness, beside the two things that pace a frame: what it corrects is the
-            // gesture that moves the sheet — the pan and the zoom a held modifier makes of the nib — and it is
-            // the one setting here that is about the *hardware*. Named for the gesture rather than for the pen,
-            // because writing is not corrected at all: only a move of the sheet is.
-            .child(visibility_switch(
-                "pen-jitter",
-                "Steady move",
-                self.settings.pen_jitter,
-                cx,
-                |app: &mut NoteApp, on: bool, cx: &mut Context<NoteApp>| app.set_pen_jitter(on, cx),
-            ))
-            .child(toolbar_divider(hairline))
-            // A render option for the *page*, next to the colours it overrides: this row wraps, so
-            // one more control here cannot push the others off the edge.
-            .child(visibility_switch(
-                "gray-pages",
-                "Gray",
-                self.settings.grayscale_pages,
-                cx,
-                |app: &mut NoteApp, on: bool, cx: &mut Context<NoteApp>| {
-                    app.set_pdf_grayscale(on, cx)
-                },
-            ))
-            // The memory mode, beside the page's other render option because it is the same kind of
-            // thing: an answer about *this document's* pictures rather than about the pen. A chooser
-            // rather than a switch because both answers have a name and a cost — `Room` spends what the
-            // sheet is worth, `Lean` a quarter of it (see [`MemoryMode`]).
-            .child(toolbar_divider(hairline))
-            .child(control_label("Memory", muted, self.type_ramp.micro))
-            .child(self.chooser("chooser-memory", "Memory mode", &self.memory_select))
-            // How large the interface is drawn. A machine preference rather than the note's (see
-            // [`Prefs`]), offered here because this row is where every other kind of size is chosen.
-            .child(toolbar_divider(hairline))
-            .child(control_label("Scale", muted, self.type_ramp.micro))
-            .child(self.chooser("chooser-scale", "Interface scale", &self.scale_select))
-            // The pen's own half of that row: a light hand writes pale as well as thin. Beside the weights it
-            // belongs to, and after the page's options so that the pen's controls stay together at the end.
-            .child(visibility_switch(
-                "pressure-fades",
-                "Soft ink",
-                self.settings.pressure_fades,
-                cx,
-                |app: &mut NoteApp, on: bool, cx: &mut Context<NoteApp>| {
-                    app.set_pressure_fades(on, cx)
-                },
-            ))
-    }
-
-    /// Keep the trigger width fixed while the popup sizes itself to its items.
-    fn chooser(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        state: &Entity<SelectState<Vec<String>>>,
-    ) -> impl IntoElement {
-        div()
-            .w(px(112.0 * self.metrics.scale.factor()))
-            .child(Select::new(state).id(id).accessibility_label(label).small())
-    }
-
     /// Keeps the choosers showing what the note is actually written with.
     fn sync_choosers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (canvas_size, canvas_style, pen_weight) = (
@@ -6725,67 +6115,6 @@ impl NoteApp {
         }
     }
 
-    /// The desk's own row: the page in the middle, the zoom at the other edge.
-    ///
-    /// Each pill measures itself ([`Self::pill_box`]), so nothing here has to know the window's width or
-    /// where a pill will land: the layout says where they are, once per frame, and that is the line the
-    /// pen is judged by. A frame that is not drawn leaves the last measurement standing, which is the
-    /// frame it was — the pills do not move on their own.
-    fn bottom_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // Full width with a margin's worth of padding, for the reason the bar gives: the width has to
-        // come from somewhere, and it cannot come from two insets on the same element.
-        let margin = self.bar_margin();
-        let row = div()
-            .absolute()
-            .bottom(px(margin))
-            .left_0()
-            .w_full()
-            .px(px(margin))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            // The page pill is centred by *this* row, and it is the one the pen must not write on.
-            .child(self.pill_box(ControlPlace::Page, self.page_pill(cx)))
-            // Zoom stays when the bar is hidden, unlike the controls up there: the switch that brings the
-            // bar back lives *in* the bar, so a sheet zoomed into a corner with the bar away would have no
-            // way out. It is reading rather than writing, which is what the page pill is too.
-            //
-            // It is placed out of the flow, against the window's right margin, so that a wider zoom field
-            // — or a page number gaining a digit — cannot shove the page off the centre of the desk
-            // (see [VIEW.md](../../doc/VIEW.md), §4).
-            .child(
-                div()
-                    .child(self.pill_box(ControlPlace::Zoom, self.zoom_pill(cx)))
-                    .absolute()
-                    .right(px(margin))
-                    .bottom_0(),
-            );
-
-        // Neither pill is the counters: the status pill hangs from the bar at the top of the window
-        // (see [`Self::status_row`]), because what a document *is* and what it holds are one subject
-        // and belong at one edge, which leaves the bottom edge to navigation.
-
-        row
-    }
-
-    /// One pill of the desk's row, with the probe that says where it is.
-    ///
-    /// The probe is stretched over the pill it describes and reads the pill's **own box** — all four
-    /// edges, not a top and a width — which is the whole of what the pen needs: the box the pen is
-    /// refused in is that box grown by [`LayoutMetrics::foot_slack`], and nothing is worked out again from
-    /// a width or a margin. The measurement **replaces** the one for that pill (see [`Controls`]), so a
-    /// window that changes size moves the box with the pill instead of leaving the old line behind.
-    ///
-    /// A zero-height probe beside the pill is what made this measure nothing at all on the first attempt
-    /// (a box with no content and no width is laid out at zero), so the probe is the pill's own size.
-    fn pill_box(&self, place: ControlPlace, pill: impl IntoElement) -> impl IntoElement {
-        div()
-            .relative()
-            .child(pill)
-            .child(self.control_probe(place))
-    }
-
     fn control_probe(&self, place: ControlPlace) -> impl IntoElement {
         let controls = Rc::clone(&self.controls);
         canvas(
@@ -6802,358 +6131,6 @@ impl NoteApp {
         )
         .absolute()
         .inset_0()
-    }
-
-    /// Which page is on the desk, the way to the others, and the way to make a new one.
-    ///
-    /// The two insert commands live here rather than on the bar's page row (see [VIEW.md](../../doc/VIEW.md),
-    /// §4): a page made is a page the hand is already at, so the button that makes one belongs beside the
-    /// buttons that turn, on the desk rather than up on the bar.
-    ///
-    /// **Each insert sits on the side it puts the page** — `before` to the left of the previous arrow,
-    /// `after` to the right of the next one — so the pill reads left-to-right the way the note runs. The
-    /// page number stays between the arrows, so a page added (which changes the total) cannot move the
-    /// number under the hand, which is the same rule that keeps the zoom pill's field a fixed width.
-    fn page_pill(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let foreground = cx.theme().foreground;
-
-        // One page is still one page: a document with a single page, or no document at all, reads
-        // as "1 / 1" rather than as a count of nothing.
-        let total = self.page_total().max(1);
-
-        // The pill's own box, fitted to the pill rather than stretched to the row: the pill is the
-        // centred child of a full-width row, so without this its box would be the window's width and
-        // the strip the pen refuses would be the whole row (see [`Self::pill_box`]).
-        div().flex_none().child(
-            self.pill_controls("page-navigation", "Page navigation", cx)
-                // The page's *previous* sheet, on the side it goes: left of the back arrow.
-                .child(icon_button(
-                    "page-before",
-                    IconName::BetweenVerticalStart,
-                    "Add a page before this one (stays on this page)",
-                    true,
-                    cx,
-                    |app, cx| app.add_page(true, cx),
-                ))
-                .child(icon_button(
-                    "page-prev",
-                    IconName::ChevronLeft,
-                    "Previous page (Left arrow)",
-                    true,
-                    cx,
-                    |app, cx| app.previous_page(cx),
-                ))
-                .child(
-                    Label::new(format!("{} / {total}", self.page_index + 1))
-                        .text_size(px(self.type_ramp.base))
-                        .text_color(foreground)
-                        .whitespace_nowrap()
-                        .px_1(),
-                )
-                .child(icon_button(
-                    "page-next",
-                    IconName::ChevronRight,
-                    "Next page (Right arrow)",
-                    true,
-                    cx,
-                    |app, cx| app.next_page(cx),
-                ))
-                // And the *next* sheet, on the side it goes: right of the forward arrow, which is
-                // the half a hand reaches for when it is adding pages in order.
-                .child(icon_button(
-                    "page-after",
-                    IconName::BetweenVerticalEnd,
-                    "Add a page after this one",
-                    true,
-                    cx,
-                    |app, cx| app.add_page(false, cx),
-                )),
-        )
-    }
-
-    /// The way the sheet is looked at: two steps, the number they are at, and the two fits.
-    fn zoom_pill(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let hairline = cx.theme().title_bar_border;
-
-        // Collected before they are chained, for the reason the page commands give.
-        let mut controls: Vec<AnyElement> = Vec::new();
-        controls.push(
-            icon_button(
-                "zoom-out",
-                IconName::Minus,
-                "Zoom out",
-                true,
-                cx,
-                |app, cx| app.zoom_out(cx),
-            )
-            .into_any_element(),
-        );
-        controls.push(
-            div()
-                .w(px(68.0 * self.metrics.scale.factor()))
-                .child(Input::new(&self.zoom_input).small())
-                .into_any_element(),
-        );
-        controls.push(
-            icon_button("zoom-in", IconName::Plus, "Zoom in", true, cx, |app, cx| {
-                app.zoom_in(cx)
-            })
-            .into_any_element(),
-        );
-        // A hairline between stepping and fitting: one changes the number, the other works it out
-        // from the window, and a run of four arrows with no punctuation reads as four steps.
-        controls.push(toolbar_divider(hairline).into_any_element());
-        for fit in Fit::ALL {
-            // A double arrow, pointing the way the sheet is made to fit: the axis a fit is against
-            // is the direction its arrow points.
-            let icon = match fit {
-                Fit::Width => IconName::MoveHorizontal,
-                Fit::Height => IconName::MoveVertical,
-            };
-            controls.push(
-                icon_button(
-                    fit.button_id(),
-                    icon,
-                    fit.label(),
-                    true,
-                    cx,
-                    move |app, cx| app.fit_sheet(fit, cx),
-                )
-                .into_any_element(),
-            );
-        }
-
-        // The lock, after a hairline of its own: it is not a way of *moving* the zoom but a statement about the three
-        // that do it by gesture, so it reads as the last thing in the pill rather than as another step.
-        controls.push(toolbar_divider(hairline).into_any_element());
-        let locked = self.settings.zoom_locked;
-        controls.push(
-            tool_button(
-                "zoom-lock",
-                if locked {
-                    IconName::Lock
-                } else {
-                    IconName::LockOpen
-                },
-                if locked {
-                    "Zoom locked: a pinch and Fit leave it alone"
-                } else {
-                    "Lock the zoom, so a pinch or Fit cannot move it"
-                },
-                locked,
-                cx,
-                move |app, cx| app.set_zoom_locked(!locked, cx),
-            )
-            .into_any_element(),
-        );
-
-        self.pill_controls("zoom-controls", "Zoom", cx)
-            .children(controls)
-    }
-
-    /// Same spacing for both floating groups. The outer probe measures their pen exclusion area.
-    fn pill_controls(&self, id: &'static str, label: &'static str, cx: &App) -> ToolbarGroup {
-        let spacing = px(window_px(self.metrics.space_1));
-        ToolbarGroup::new(id)
-            .label(label)
-            .gap(spacing)
-            .p(spacing)
-            .rounded(px(window_px(self.metrics.radius_large)))
-            .bg(cx.theme().title_bar)
-            .border_1()
-            .border_color(cx.theme().title_bar_border)
-            .shadow_sm()
-    }
-
-    /// The page's own commands on the bar: delete this page, and turn or mark it.
-    ///
-    /// The two inserts are *not* here — they live in the page pill at the bottom of the desk, where the
-    /// page is turned (see [`Self::page_pill`] and [VIEW.md](../../doc/VIEW.md), §4). Deleting stays on the
-    /// bar with the rest of what a page *is*, because it is one of the two commands the app cannot undo and
-    /// it goes through the same question box as the bar's other destructive command.
-    fn page_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let hairline = theme.title_bar_border;
-        let marked = self.bookmarks.contains(self.page_index);
-
-        // Collected before they are chained: each `cx.listener` takes a mutable borrow of the
-        // context, and one long builder chain would hold them all at once.
-        let controls = vec![
-            icon_button(
-                "page-delete",
-                IconName::FileX,
-                "Delete this page (asks first)",
-                true,
-                cx,
-                |app, cx| app.ask(Confirmation::DeletePage, cx),
-            )
-            .into_any_element(),
-            toolbar_divider(hairline).into_any_element(),
-            // Turning the page: two buttons for the page in front and two for the whole note. The icons
-            // are the same arrows twice, a page's worth and a sheet's worth, because that is the whole of
-            // the difference between them — and the tooltips say the chords the same commands answer to.
-            icon_button(
-                "page-turn-ccw",
-                IconName::RotateCcw,
-                keys::tooltip::TURN_PAGE_CCW.as_str(),
-                true,
-                cx,
-                |app, cx| app.turn_page(-1, cx),
-            )
-            .into_any_element(),
-            icon_button(
-                "page-turn-cw",
-                IconName::RotateCw,
-                keys::tooltip::TURN_PAGE_CW.as_str(),
-                true,
-                cx,
-                |app, cx| app.turn_page(1, cx),
-            )
-            .into_any_element(),
-            toolbar_divider(hairline).into_any_element(),
-            icon_button(
-                "pages-turn-ccw",
-                IconName::RotateCcwSquare,
-                keys::tooltip::TURN_PAGES_CCW.as_str(),
-                true,
-                cx,
-                |app, cx| app.turn_every_page(-1, cx),
-            )
-            .into_any_element(),
-            icon_button(
-                "pages-turn-cw",
-                IconName::RotateCwSquare,
-                keys::tooltip::TURN_PAGES_CW.as_str(),
-                true,
-                cx,
-                |app, cx| app.turn_every_page(1, cx),
-            )
-            .into_any_element(),
-            toolbar_divider(hairline).into_any_element(),
-            tool_button(
-                "page-mark",
-                if marked {
-                    IconName::BookmarkCheck
-                } else {
-                    IconName::Bookmark
-                },
-                keys::tooltip::MARK.as_str(),
-                marked,
-                cx,
-                |app, cx| app.toggle_bookmark(cx),
-            )
-            .into_any_element(),
-            icon_button(
-                "page-marks",
-                IconName::BookMarked,
-                keys::tooltip::MARKED.as_str(),
-                true,
-                cx,
-                |app, cx| app.show_marks(cx),
-            )
-            .into_any_element(),
-            toolbar_divider(hairline).into_any_element(),
-            // The document's own contents: a different subject from the marks — one belongs to the reader,
-            // the other to the document — so it stands in its own group, and disabled for a document that
-            // has none.
-            icon_button(
-                "page-contents",
-                IconName::ListTree,
-                keys::tooltip::CONTENTS.as_str(),
-                self.pdf.has_outline(),
-                cx,
-                |app, cx| app.show_outline(cx),
-            )
-            .into_any_element(),
-        ];
-
-        ToolbarGroup::new("page-actions")
-            .label("Page actions")
-            .gap(px(2.0 * self.metrics.scale.factor()))
-            .children(controls)
-    }
-
-    /// The counters, hanging under the bar at the top-left of the window.
-    ///
-    /// The top edge is where a document's identity lives: the bar says *which* note is open, and the pill
-    /// says what that note and its page are made of. Read together they are one subject, so they sit at
-    /// one edge. The bottom edge is left to navigation — the page pill and the zoom — and that split is
-    /// what keeps the pill from being drawn over the corner a person writes in.
-    ///
-    /// Offset by the bar's *measured* bottom edge rather than an estimate, because the bar's height
-    /// depends on what it is carrying (a second row appears with the sheet's settings) and because the
-    /// bar can be switched off, in which case the pill hangs from the window's own top margin. Both
-    /// come from [`Self::bar_edge`], the one line the pen is judged by, so the pill starts where the
-    /// page starts; the drop below it is the design's own token, at this frame's scale.
-    fn status_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let margin = self.bar_margin();
-        let top = self.bar_edge().max(margin) + window_px(self.metrics.status_drop);
-
-        div()
-            .absolute()
-            .top(px(top))
-            .left(px(margin))
-            // No width of its own: the pill inside carries `STATUS_PILL_WIDTH`, and a second bound
-            // here would be two answers to one question.
-            .child(self.status_pill(cx))
-    }
-
-    /// The counters' pill: a readout of text, so it is given the air a row of buttons would get from
-    /// their own padding rather than the tighter box the page and zoom pills wear.
-    fn status_pill(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-
-        let unit = self.metrics.scale.factor();
-
-        div()
-            .px(px(10.0 * unit))
-            .py(px(6.0 * unit))
-            // The theme's general radius is 10 px at 100%; the pill scales it with the text it holds
-            // rather than leaving a small corner around doubled text.
-            .rounded(px(10.0 * unit))
-            .bg(theme.title_bar.opacity(0.92))
-            .text_size(px(self.type_ramp.caption))
-            .text_color(theme.muted_foreground)
-            .max_w(relative(STATUS_PILL_WIDTH))
-            // A layer over the desk, like the bar: the pill is read *across* a page, and a page is ink of
-            // its own, so the pill has to be seen to sit above it rather than in it. `shadow_md` is what
-            // this interface spends on that, and the hairline is what keeps the edge legible where the
-            // shadow falls on something already dark.
-            .border_1()
-            .border_color(theme.title_bar_border)
-            .shadow_md()
-            // The line is the whole pill, so the pill is a block that holds text and nothing else: no
-            // row, no trailing button, and no inner box to squeeze the text to a width of its own.
-            .child(self.status.clone())
-    }
-
-    /// The way back when the bar is hidden.
-    fn bar_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let margin = self.bar_margin();
-
-        div()
-            .absolute()
-            .top(px(margin))
-            .right(px(margin))
-            .flex()
-            .flex_row()
-            .items_center()
-            .px(px(window_px(self.metrics.space_1)))
-            .py(px(window_px(self.metrics.space_1)))
-            .rounded(px(window_px(self.metrics.radius_large)))
-            .bg(theme.title_bar)
-            .border_1()
-            .border_color(theme.title_bar_border)
-            .shadow_sm()
-            .child(icon_button(
-                "show-bar-again",
-                IconName::PanelTopOpen,
-                "Show the bar",
-                true,
-                cx,
-                |app, cx| app.set_toolbar_shown(true, cx),
-            ))
     }
 }
 
@@ -7228,68 +6205,11 @@ impl Render for NoteApp {
             window.bounds().size.height.into(),
         );
 
-        // The home screen is the whole window while it is up — no sheet, no bar, no counters: a list
-        // of what was written is not something to draw ink behind. The sheet's state is left exactly
-        // as it is, so a note that is still open is behind the list and one Esc away.
-        if self.home_is_open() {
-            // Once per frame: the list is handed what the index holds, given the keyboard when the
-            // screen has just appeared, and scrolled to the note the app came from.
-            if self.cloud.open {
-                self.cloud.restore_focus(window, cx);
-                return self.cloud_view(cx);
-            }
-            self.home.settle(window, cx);
-            let home = self.home.view(&self.message, self.metrics, cx);
-
-            return div()
-                .relative()
-                .size_full()
-                .bg(background)
-                .text_color(foreground)
-                .child(home)
-                .into_any_element();
+        // Lists replace the entire editor without discarding the open sheet.
+        if self.home_is_open() || self.marks.is_open() || self.outline.is_open() {
+            return self.library_view(window, cx);
         }
 
-        // The bookmark list is the same kind of thing as the home screen: a screen in front of the note
-        // rather than a panel on it, and the sheet's state is left exactly as it is, so Escape from the
-        // list puts the note back as it was. See [`crate::bookmarks`] for why it is a screen.
-        if self.marks.is_open() {
-            // Once per frame: the list is handed the keyboard when the screen has just appeared.
-            self.marks.settle(window, cx);
-            let marks = self
-                .marks
-                .view(&self.note_title, &self.message, self.metrics, cx);
-
-            return div()
-                .relative()
-                .size_full()
-                .bg(background)
-                .text_color(foreground)
-                .child(marks)
-                .into_any_element();
-        }
-
-        // The other list: the document's own table of contents. The same frame, the same kind of screen,
-        // and a separate one on purpose — they are two subjects that happen to be drawn alike, and a shared
-        // path would tie a change in either to both.
-        if self.outline.is_open() {
-            self.outline.settle(window, cx);
-            let outline = self
-                .outline
-                .view(&self.note_title, &self.message, self.metrics, cx);
-
-            return div()
-                .relative()
-                .size_full()
-                .bg(background)
-                .text_color(foreground)
-                .child(outline)
-                .into_any_element();
-        }
-
-        // The canvas's own renderer, called once per frame while the note screen is the one showing
-        // (see [`crate::ink_layer`]). The description below is what the layer draws, and the `desk`
-        // this element leaves to it is what makes room for it.
         let page = self.current_page();
         let sheet = self.page_layout(window_size, page.as_ref());
         // Stored for the pump, which has no window to ask: a reading has to land on the sheet the
@@ -7339,10 +6259,9 @@ impl Render for NoteApp {
         // full height of the window. When it is hidden, the handle that brings it back takes its
         // place — a bar that could be hidden with no way back would be a trap.
         //
-        // The bar is not built at all when it is hidden, rather than built and not shown: the status
-        // line is the one element whose whole cost is in being built.
+        let layout = editor::EditorLayout::new(window);
         let bar: AnyElement = if self.settings.show_toolbar {
-            self.top_bar(cx).into_any_element()
+            self.top_bar(layout, cx).into_any_element()
         } else {
             self.bar_handle(cx).into_any_element()
         };
@@ -7382,17 +6301,13 @@ impl Render for NoteApp {
                 // this element paints is nothing — which is what keeps the desk, the sheet and the ink out of
                 // the frame (see [`crate::ink_layer`]).
                 .child(bar)
-                // The counters, hanging under the bar at the top-left: what the open document is and
-                // what it holds, read at the edge where the document itself is named. Drawn after the
-                // bar so it is never buried by it.
-                .children(
-                    self.settings
-                        .show_status
-                        .then(|| self.status_row(cx).into_any_element()),
+                .when(
+                    !self.settings.show_toolbar && self.settings.show_status,
+                    |screen| screen.child(self.status_row(cx)),
                 )
                 // The desk's own row: the page in the middle, the zoom at the edge. Last, so it
                 // paints over the sheet — a page pill *under* the paper would be no pill at all.
-                .child(self.bottom_row(cx));
+                .child(self.bottom_row(layout, cx));
 
         // The palette at the pen, over the sheet: what the hand is reaching for is drawn in front of
         // what it is writing on, and under the question below, which is about the page (see
@@ -7451,99 +6366,6 @@ fn chosen_index<T: PartialEq>(all: &[T], chosen: T) -> Option<IndexPath> {
     all.iter()
         .position(|one| *one == chosen)
         .map(IndexPath::new)
-}
-
-/// An icon button that puts a tool in hand.
-fn tool_button(
-    id: &'static str,
-    icon: IconName,
-    label: &'static str,
-    active: bool,
-    cx: &mut Context<NoteApp>,
-    handler: impl Fn(&mut NoteApp, &mut Context<NoteApp>) + 'static,
-) -> Button {
-    let theme = cx.theme();
-    let (wash, accent, idle, hover, pressed, muted) = (
-        theme.accent,
-        theme.accent_foreground,
-        theme.transparent,
-        theme.secondary_hover,
-        theme.secondary_active,
-        theme.muted_foreground,
-    );
-
-    let variant = if active {
-        ButtonCustomVariant::new(cx)
-            .color(wash)
-            .hover(wash)
-            .active(wash)
-            .foreground(accent)
-    } else {
-        ButtonCustomVariant::new(cx)
-            .color(idle)
-            .hover(hover)
-            .active(pressed)
-            .foreground(muted)
-    };
-
-    Button::new(id)
-        .icon(icon)
-        .custom(variant)
-        .rounded(px(999.0))
-        .compact()
-        .selected(active)
-        .toggled(active)
-        .tooltip(label)
-        .on_click(cx.listener(move |app, _, _, cx| handler(app, cx)))
-}
-
-/// An icon button for a command: undo, redo, a file, a zoom step.
-fn icon_button(
-    id: &'static str,
-    icon: IconName,
-    label: &'static str,
-    enabled: bool,
-    cx: &mut Context<NoteApp>,
-    handler: impl Fn(&mut NoteApp, &mut Context<NoteApp>) + 'static,
-) -> Button {
-    Button::new(id)
-        .icon(icon)
-        .ghost()
-        .rounded(px(999.0))
-        .compact()
-        .disabled(!enabled)
-        .accessibility_label(label)
-        .tooltip(label)
-        .on_click(cx.listener(move |app, _, _, cx| handler(app, cx)))
-}
-
-/// A hairline between two groups of controls.
-fn toolbar_divider(color: Hsla) -> impl IntoElement {
-    Separator::vertical().color(color).h_5().mx_1()
-}
-
-/// A small muted caption in front of a group of controls.
-fn control_label(text: &'static str, color: Hsla, size: f32) -> impl IntoElement {
-    Label::new(text)
-        .id(text)
-        .text_size(px(size))
-        .text_color(color)
-        .mr_1()
-}
-
-/// A switch for one of the bar's two visibility options.
-fn visibility_switch(
-    id: &'static str,
-    label: &'static str,
-    on: bool,
-    cx: &mut Context<NoteApp>,
-    handler: impl Fn(&mut NoteApp, bool, &mut Context<NoteApp>) + 'static,
-) -> Switch {
-    Switch::new(id)
-        .checked(on)
-        .label(label)
-        .small()
-        .on_change(cx.listener(move |app, checked: &bool, _, cx| handler(app, *checked, cx)))
 }
 
 /// A box placed at one point of the palette, in logical pixels.
@@ -7609,8 +6431,10 @@ fn palette_disc(
     let theme = cx.theme();
     let (edge, none) = (colour_edge(swatch.color, theme), theme.transparent);
 
+    let name = swatch.name;
     div()
         .id(palette_id(swatch))
+        .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
         // A disc of colour says nothing to a screen reader, and nothing to anyone who cannot tell
         // "ivory" from "white" by eye: the name is what both need to hear or see.
         .aria_label(swatch.name)
@@ -7625,18 +6449,9 @@ fn palette_disc(
         .child(colour_chip(swatch.color, geometry.disc(), edge, true, 0.0))
 }
 
-/// One tool of the palette at the pen: a chip with the tool's icon in it, washed in the accent when the
-/// tool is the one in hand.
-///
-/// Built here rather than borrowed from the bar's [`tool_button`] because the two are drawn at different
-/// sizes — a chip is a circle of a fixed diameter with an icon of a fixed size inside it, and the button's
-/// icon grows with its box — and because the ring places its own controls by hand anyway (see `placed`).
-/// What the two *do* share is the state the palette and the bar agree on: the same accent wash for the
-/// tool in hand, and a tooltip naming the tool.
+/// A circular button in the palette uses the same face as the toolbar.
 fn palette_tool_chip(
-    id: &'static str,
-    icon: IconName,
-    label: &'static str,
+    face: ToolFace,
     active: bool,
     geometry: PaletteGeometry,
     cx: &mut Context<NoteApp>,
@@ -7650,16 +6465,13 @@ fn palette_tool_chip(
         // An idle chip is cut out of the palette's own surface: the white of a button on a grey well.
         theme.popover,
         theme.border,
-        // Darker than the bar's muted grey, because a chip is a smaller thing to read: the icon carries
-        // the whole of what the chip says.
-        theme.secondary_foreground,
+        theme.foreground,
     );
 
     let chip = div()
-        .id(id)
-        // An icon says nothing to a screen reader: the name is what it needs to hear ([`palette_face`]).
-        .aria_label(label)
-        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .id(face.palette_id)
+        .aria_label(face.label)
+        .tooltip(move |window, cx| Tooltip::new(face.label).build(window, cx))
         .w(px(geometry.tool_disc()))
         .h(px(geometry.tool_disc()))
         .flex()
@@ -7678,7 +6490,7 @@ fn palette_tool_chip(
     };
 
     chip.child(
-        Icon::new(icon)
+        Icon::new(face.icon)
             .with_size(px(geometry.tool_icon()))
             .text_color(if active { accent } else { idle }),
     )
@@ -7700,8 +6512,10 @@ fn swatch_button(
     // because the listener below takes the context ([`colour_edge`] says why a colour needs either).
     let (edge, none) = (colour_edge(color, theme), theme.transparent);
 
+    let name = swatch.name;
     let mut button = div()
         .id(swatch.id)
+        .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
         // A square of colour says nothing to a screen reader, and nothing to anyone who cannot tell
         // "ivory" from "white" by eye. The name is what both need to hear or see.
         .aria_label(swatch.name)

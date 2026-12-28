@@ -29,20 +29,18 @@
 //! who has used one of them has used both.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::label::Label;
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, IndexPath};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::IndexPath;
 use gpui_kit::*;
 
+use crate::app::library::Layout;
 use crate::app::NoteApp;
 use crate::bookmarks::Bookmarks;
-use crate::design::LayoutMetrics;
-use crate::keys;
-use crate::list_screen::{ListScreen, ListText};
+use crate::list_screen::{DocumentRow, ListScreen};
 use crate::pages::Pages;
 use crate::pdfium::OutlineEntry;
+use crate::ui::{empty, icons};
 
 /// One row of the contents: an entry of the document's outline, and where it lands in this note.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -199,48 +197,22 @@ impl Outline {
         &self,
         title: &str,
         message: &str,
-        metrics: LayoutMetrics,
+        layout: Layout,
         cx: &mut Context<NoteApp>,
     ) -> AnyElement {
-        let (count, document) = {
-            let delegate = self.list.read(cx).delegate();
-            (delegate.pages.count(), delegate.pages.document.clone())
-        };
-
-        // A table of contents belongs to a document, so the caption says which one — while the *note's*
-        // name is what the screen is titled with, because that is the thing a person is looking at.
-        let caption = if count == 0 {
-            String::from("this document carries no contents of its own")
+        let pages = &self.list.read(cx).delegate().pages;
+        let count = pages.count();
+        let name = if pages.document.is_empty() {
+            title
         } else {
-            format!(
-                "{} in {} \u{b7} Enter goes to the row in front, Esc comes back to the note",
-                if count == 1 {
-                    String::from("1 entry")
-                } else {
-                    format!("{count} entries")
-                },
-                if document.is_empty() {
-                    "this document"
-                } else {
-                    &document
-                }
-            )
+            &pages.document
         };
-
+        let noun = if count == 1 { "entry" } else { "entries" };
         self.layout(
-            "outline",
-            NoteApp::outline_key_down,
-            ListText {
-                heading: if title.is_empty() {
-                    String::from("Contents")
-                } else {
-                    format!("Contents \u{2014} {title}")
-                },
-                caption,
-                hint: "right-click a row to bookmark its page, or take that bookmark off",
-            },
+            "Contents",
+            format!("{name}  ·  {count} {noun}"),
             message,
-            metrics,
+            layout,
             cx,
         )
     }
@@ -318,65 +290,27 @@ impl ListDelegate for OutlineDelegate {
     fn render_item(
         &mut self,
         ix: IndexPath,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
-        let row = self.pages.rows.get(ix.row)?;
-        let theme = cx.theme();
-        let (muted, ink) = (theme.muted_foreground, theme.foreground);
-        let highlighted = self.selected == Some(ix);
-        let here = row.is_here(self.pages.here);
-        let opens = row.note_page.is_some();
-
-        // A row that opens nothing is drawn in the muted colour rather than marked in some way of its own:
-        // it is a line of the document's contents, and it is not somewhere the reader can go. Why is on
-        // the row's second line, which is the part a person actually needs.
-        let title_color = if highlighted {
-            theme.accent_foreground
-        } else if opens {
-            ink
-        } else {
-            muted
+        let app = self.app.clone();
+        let entry = self.pages.rows.get(ix.row)?;
+        let page = entry.note_page;
+        let marked = entry.marked;
+        let row = DocumentRow {
+            title: entry.title.clone(),
+            detail: entry.detail(),
+            icon: if marked {
+                IconName::BookmarkCheck
+            } else {
+                icons::PDF
+            },
+            depth: entry.depth,
+            current: entry.is_here(self.pages.here),
+            available: page.is_some(),
         };
-
-        let title = row.title.clone();
-        let detail = row.detail();
-        // The indent is capped: a document may nest its contents deeper than a list can show without
-        // pushing the titles off the card, and a title that has been indented out of the window is a row
-        // nobody can read.
-        let indent = px(14.0 * row.depth.min(6) as f32);
-        let page = row.note_page;
-        let marked = row.marked;
-
-        let row = h_flex()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap_4()
-            // The indent is the tree: a table of contents is read by what is under what, and the same
-            // titles in one flat column would be a different document's contents.
-            .pl(indent)
-            .context_menu({
-                let app = self.app.clone();
-                move |menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>| {
-                    row_menu(menu, app.clone(), page, marked)
-                }
-            })
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(Label::new(title).text_color(title_color))
-                    .child(Label::new(detail).text_sm().text_color(muted)),
-            )
-            // Said only for the page the reader is on, as on the bookmark screen: the one row of the
-            // contents that is not about somewhere else.
-            .child(
-                Label::new(if here { "you are here" } else { "" })
-                    .text_sm()
-                    .text_color(muted),
-            );
-
-        Some(ListItem::new(ix).selected(highlighted).child(row))
+        let menu = move |m| row_menu(m, app.clone(), page, marked);
+        Some(row.item(ix, self.selected == Some(ix), Layout::new(window), menu, cx))
     }
 
     /// The list moved its highlight.
@@ -415,14 +349,16 @@ impl ListDelegate for OutlineDelegate {
     /// a sentence for a state that should not happen, rather than the common case.
     fn render_empty(
         &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<ListState<Self>>,
+        window: &mut Window,
+        cx: &mut Context<ListState<Self>>,
     ) -> impl IntoElement {
-        let description = format!(
-            "This document was not made with a table of contents. Pages of the note can still be marked with {}, and listed from the bar.",
-            keys::label(keys::chord::MARK)
-        );
-        crate::list_screen::empty_list("No contents", description)
+        empty(
+            Layout::new(window).dense,
+            icons::CONTENTS,
+            "No contents",
+            "This PDF has no table of contents. Use Bookmarks to save places in the note.",
+            cx,
+        )
     }
 }
 
@@ -468,7 +404,7 @@ fn row_menu(
     if page.is_some() {
         menu = menu.separator().item(
             PopupMenuItem::new(if marked {
-                "Take the bookmark off"
+                "Remove bookmark"
             } else {
                 "Bookmark this page"
             })

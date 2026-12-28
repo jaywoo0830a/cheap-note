@@ -228,3 +228,40 @@ fn ticks_are_packed_in_the_lists_order() {
     // And nothing ticked is nothing to write.
     assert!(ticked_in_list_order(&entries, &BTreeSet::new()).is_empty());
 }
+
+#[test]
+fn filters_preserve_recency_search_and_selections_across_categories() {
+    use super::Filter;
+    let entries = vec![
+        entry("Week 3", Some("수업.pdf"), Some("D:/Math/notes.pdf")),
+        entry("Math journal", None, None),
+        entry("Week 1", Some("intro.pdf"), None),
+        entry("Reading", None, None),
+    ];
+    let picked = [entries[0].folder.clone(), entries[1].folder.clone()]
+        .into_iter()
+        .collect();
+    assert_eq!(Filter::Notebooks.indices(&entries, ""), [1, 3]);
+    assert_eq!(Filter::Pdfs.indices(&entries, ""), [0, 2]);
+    assert_eq!(Filter::Pdfs.indices(&entries, "수업"), [0]);
+    assert_eq!(Filter::All.indices(&entries, "math"), [0, 1]);
+    assert_eq!(Filter::Pdfs.indices(&entries, "math"), [0]);
+    assert_eq!(Filter::Notebooks.indices(&entries, "math"), [1]);
+    assert!(Filter::Pdfs.indices(&entries, "journal").is_empty());
+    assert_eq!(
+        ticked_in_list_order(&entries, &picked),
+        [entries[0].folder.clone(), entries[1].folder.clone()]
+    );
+}
+
+#[test]
+fn a_downloaded_document_is_a_pdf_without_a_source_path() {
+    use super::Filter;
+    let mut copy = entry("Notes", Some("Book.pdf"), None);
+    copy.gone = true;
+    let entries = [copy];
+    assert_eq!(Filter::Pdfs.indices(&entries, "book"), [0]);
+    assert!(Filter::Notebooks.indices(&entries, "").is_empty());
+    let checked = [entries[0].folder.clone()].into_iter().collect();
+    assert!(ticked_in_list_order(&entries, &checked).is_empty());
+}

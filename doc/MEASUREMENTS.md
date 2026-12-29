@@ -4,6 +4,32 @@
 
 ## Metal benchmark
 
+### Dense pages with the Metal ink cache
+
+Apple A18 Pro, release build, 1280×900 offscreen, three runs with 30 warm
+frames per page. The baseline is `12f1d5b`. Times are in milliseconds.
+The fixture, warm loop and timing boundaries are the same in both builds.
+
+| Strokes | Frame before | Frame after | GPU before | GPU after | Mean of worst frames before | Mean of worst frames after |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1024 | 8.70 | 8.17 | 5.85 | 0.96 | 11.90 | 9.41 |
+| 2048 | 9.51 | 8.24 | 7.87 | 1.14 | 21.48 | 14.00 |
+| 4096 | 10.66 | 8.16 | 9.78 | 0.78 | 29.17 | 10.13 |
+| 8192 | 18.37 | 8.19 | 17.30 | 0.73 | 31.65 | 12.58 |
+
+At 8192 strokes the first frame took 28.98 ms. A full change in detail took
+91.63 ms including outline generation and GPU completion. The draw's CPU
+work (`rebuild_work`) was 5.73 ms. The current benchmark runs the same
+parallel detail generation as the app and publishes the changed rung.
+Use [the timing definitions](CLI.md#cheap-note---bench) to distinguish
+these costs from the steady frame interval and from display latency.
+
+### Earlier measurements
+
+The table below predates the retained ink layer. Those runs advanced the
+benchmark's revision counter without publishing the new detail rung.
+Use a fresh [benchmark](CLI.md#cheap-note---bench) for current rebuild costs.
+
 MacBook Neo, release build, 1280×900 offscreen. Each row is the arithmetic mean of three
 runs of `cheap-note --bench` with 30 warm frames per page. These runs used the explicit
 [stroke list](CLI.md#cheap-note---bench) now supplied by default. The source timing values

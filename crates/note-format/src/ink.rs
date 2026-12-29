@@ -543,6 +543,22 @@ impl Stroke {
         rebuilt.pieces.unwrap_or_default()
     }
 
+    /// A canvas can still hold the previous version during a zoom. In that
+    /// case copy only the source points. Rebuilding replaces every derived
+    /// array, so cloning their previous contents would waste a full page copy.
+    pub fn rebuild_shared(stroke: &mut Arc<Self>, detail: f32) {
+        if stroke.detailed_at == Some(detail.to_bits()) && stroke.pieces.is_some() {
+            return;
+        }
+        if let Some(owned) = Arc::get_mut(stroke) {
+            owned.rebuild(detail);
+        } else {
+            let mut next = Self::unbuilt(stroke.points.clone(), stroke.color, Bounds::NOTHING);
+            next.rebuild(detail);
+            *stroke = Arc::new(next);
+        }
+    }
+
     /// Rebuilds the derived geometry of a stroke for `detail`: its bounds and its outline.
     ///
     /// What a stroke read out of a note — or out of a logged *edit* — needs before it can be drawn or erased: the
@@ -1343,6 +1359,15 @@ pub fn ribbon(model: &Model) -> Ribbon {
     }
 }
 
+/// Unit offsets shared by the CPU polygons and the instanced Metal mesh.
+/// Include the arc endpoint so it has the same rounding on both paths.
+pub static DISC_RIM: std::sync::LazyLock<[[f32; 2]; 9]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|step| {
+        let angle = step as f32 / 8.0 * std::f32::consts::TAU;
+        [angle.cos(), angle.sin()]
+    })
+});
+
 /// The pieces of a ribbon's region, from the discs it was built out of.
 ///
 /// ## The model
@@ -1390,20 +1415,12 @@ fn pieces_of(line: &[Disc], left: &[[f32; 2]], right: &[[f32; 2]]) -> Vec<Piece>
     for disc in line {
         let centre = [disc.x, disc.y];
 
-        for step in 0..FACETS {
-            let from = step as f32 / FACETS as f32 * std::f32::consts::TAU;
-            let to = (step + 1) as f32 / FACETS as f32 * std::f32::consts::TAU;
-
+        for pair in DISC_RIM.windows(2) {
+            let point = |[x, y]: [f32; 2]| [disc.x + disc.radius * x, disc.y + disc.radius * y];
             pieces.push(Piece::Fan {
                 centre,
-                from: [
-                    disc.x + disc.radius * from.cos(),
-                    disc.y + disc.radius * from.sin(),
-                ],
-                to: [
-                    disc.x + disc.radius * to.cos(),
-                    disc.y + disc.radius * to.sin(),
-                ],
+                from: point(pair[0]),
+                to: point(pair[1]),
             });
         }
     }

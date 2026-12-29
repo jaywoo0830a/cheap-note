@@ -3917,6 +3917,28 @@ fn a_written_stroke_is_one_append() {
     assert!(delta.rebuilds(), "an append is new geometry");
 }
 
+#[test]
+fn a_skipped_submission_preserves_only_the_current_edit() {
+    let mut notes = Notes::default();
+    write(&mut notes, &settings(), 80.);
+    let change = notes.published().unwrap();
+    notes.retry_delta(change);
+    let retry = notes.published().unwrap();
+    assert_eq!(retry.after(), notes.revision());
+    assert!(matches!(
+        retry.changes.as_slice(),
+        [InkChange::Append { at: 0, .. }]
+    ));
+    write(&mut notes, &settings(), 120.);
+    notes.retry_delta(retry);
+    let next = notes.published().unwrap();
+    assert!(matches!(
+        next.changes.as_slice(),
+        [InkChange::Append { at: 1, .. }]
+    ));
+    assert!(notes.published().is_none());
+}
+
 /// A delta is taken once: a second frame does not hear about the same edit again.
 #[test]
 fn a_change_is_reported_once() {

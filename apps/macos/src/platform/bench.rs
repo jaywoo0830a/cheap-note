@@ -14,7 +14,6 @@
 //! interval is reported separately and never added to elapsed time.
 //! `rebuild_work` excludes detail generation, drawable acquisition waits and GPU completion.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::platform::metal::Surface;
@@ -146,26 +145,15 @@ fn measure_page(surface: &mut Surface, strokes: usize, frames: u32) -> Result<Pa
         worst = worst.max(elapsed);
     }
 
-    // A detail rebuild: a zoom crossed into another rung, so every stroke's outline is made again and
-    // the next frame builds every triangle on the page. This is the cost a frame must be able to absorb,
-    // and it has two halves: the `freeze` below, which the app does between frames, and the frame that
-    // draws the new triangles. Only the second is a frame, so only it is timed against the budget — but
-    // both are real work a reader waits on, and `rebuild` reports what the pair costs.
-    //
-    // The strokes are re-derived here, not just the counter bumped. `Ink::revision` is what the layer
-    // watches, but what makes a rebuild expensive is the `freeze` below — the ribbon walk, the pieces —
-    // and timing a rebuild that skipped it would measure a page that never has to happen.
-    //
-    // The zoom crosses a rung rather than repeating `page`'s. A rebuild *is* a rung change: `Stroke::freeze`
-    // returns at once for a detail it was already built for, so re-freezing at 1.0 would time nothing at
-    // all and report a rebuild that costs 0.07 ms.
+    // Rebuild the outlines on the same pool as the app, then publish their
+    // actual detail. The renderer keys geometry by that rung. The revision
+    // alone is only a reporting counter.
     let regrow = Instant::now();
-    let list = Arc::make_mut(&mut canvas.ink.strokes);
-    for stroke in list.iter_mut() {
-        Arc::make_mut(stroke).close_at(REBUILD_ZOOM);
-    }
+    let detail = note_format::ink::detail_zoom(REBUILD_ZOOM);
+    note_ui::ink::rebuild_detail(&mut canvas.ink.strokes, detail);
     let freeze = regrow.elapsed();
     canvas.ink.revision = canvas.ink.revision.wrapping_add(1);
+    canvas.ink.detail = Some(detail.to_bits());
     surface.take_stages();
     let started = Instant::now();
     let (drawn, waited) = surface.draw_with_wait(&canvas, None);

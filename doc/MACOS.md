@@ -201,13 +201,30 @@ The last triangles form a single filled tip at the input position.
 
 ### 4.4 `platform/canvas.rs` + `platform/metal.rs` — `InkSurface`
 
-`canvas.rs` is the window half (a `NSView` below GPUI's, its size, and the frame's description of what to
-draw); `metal.rs` is how the pixels are made. The description the view hands over is
-`note_ui::ink_layer::Canvas`: the fills (rect + `Hsla` + radius), the page (`Arc<RenderImage>`), and the
-ink (strokes, origin/zoom/paper/turns, selection, lasso). It becomes **GPU geometry** —
-a fill is two triangles, a page is a textured quad, a stroke is a triangle fan over the outline the ink
-model already computed. Four draw calls: desk and paper, the page's texture, the finished ink, the open
-stroke.
+`canvas.rs` owns the view below GPUI. `metal.rs` draws the desk, paper and PDF,
+then the finished ink, live stroke and tablet cursor in that order. Each
+translucent stroke uses the stencil to colour each covered sample once.
+
+For dense pages, [the batch renderer](../apps/macos/src/platform/metal/batch.rs)
+sends one 48-byte record per disc. The vertex shader expands the disc and
+its adjoining quad using the same rim offsets as the CPU. Taps keep their
+swept outlines. Small pages, rotations and active selections use the original
+triangles. Either representation can use [the ink cache](../apps/macos/src/platform/metal/cache.rs).
+
+Above 262,144 equivalent vertices the renderer retains finished ink on a
+transparent, four-sample Metal texture. It composites each sample over the
+current paper before drawing the live stroke and cursor. A validated append
+loads the previous ink and draws only the new triangles. Only a committed
+command advances the cached vertex and band counts. A change to the geometry,
+selection, detail or drawable size invalidates the layer. The colour texture
+has a 128 MiB budget. Larger targets or unavailable resources use direct drawing.
+
+The texture includes a margin when space permits. Whole-pixel pans within it
+reuse the original samples. During a pinch or fractional pan, a filtered preview
+can cover the viewport at 0.8–1.25 times the cached scale. The pump requests
+a fresh rasterisation after 40 ms without view changes. Pen contact, edits
+and moves outside the covered area require exact samples immediately.
+Offscreen draws always use exact coverage.
 
 The app's `CAMetalLayer` sits under GPUI's view, so a batch of pen events can submit
 ink independently of the interface frame.
@@ -224,7 +241,7 @@ a second of scrolling cost more than a second of CPU, and the canvas stuttered f
 So: bake in the paper's units, and pass the placement to the shader as one uniform. `platform/metal.rs`
 does this in `Mapping` (paper → drawn) and `Transform` (drawn → window); the ink's cache key deliberately
 leaves `origin`, `zoom` and `scale` out. The one thing that can move while the ink stays valid is the
-*culling* rectangle, grown by `CULL_SLACK` before the cull and re-culled once the sheet has scrolled that
+*culling* rectangle, grown by `CULL_SPAN` before the cull and re-culled once the sheet has scrolled that
 far. Each of three slots keeps its last command buffer. The renderer checks completion before
 writing the slot's ink, desk and cursor buffers. A busy slot leaves the canvas dirty for a retry.
 
@@ -238,11 +255,9 @@ The macOS build embeds a compiled `canvas.metallib` when Xcode provides both `me
 the renderer compiles `canvas.metal` at runtime. To check the render path, run
 `MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_WARNING_MODE=nslog target/release/cheap-note --bench`.
 
-Finished ink uploads depend on cache invalidation. Previously, the slot invalidation used to belong to the caller, which ran it on every frame whether the ink was
-rebuilt or not. A pan rebuilds nothing — a scroll is a `Transform` — so each of the three buffers was
-refilled with the whole page's geometry every frame, once the ring had rotated through them. The
-invalidation is now part of the build (`refresh_ink` returns `true` and clears the slots itself), so a
-reused ink uploads nothing and a page that is only being panned costs one drawable and three small quads.
+The app takes an edit when submitting a frame. A drawable retry keeps that
+edit available until the surface can accept it. An edit that supersedes the
+pending change can still cause a rebuild if the renderer sees a revision gap.
 
 The same rule applies above the seam: `note-ui` collects a frame's worth of scroll readings and spends
 them once (`NoteApp::spend_scroll`), and holds the pan inside the layout's bounds (`Viewport::hold_pan`),

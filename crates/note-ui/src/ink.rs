@@ -613,6 +613,15 @@ impl Default for InkDocument {
     }
 }
 
+/// Rebuild the finished ink at one detail rung, preserving paint order.
+/// The benchmark and the live zoom path use the same worker pool.
+pub fn rebuild_detail(strokes: &mut Arc<Vec<Arc<Stroke>>>, detail: f32) {
+    Arc::make_mut(strokes)
+        .par_iter_mut()
+        .with_min_len(16)
+        .for_each(|stroke| Stroke::rebuild_shared(stroke, detail));
+}
+
 impl InkDocument {
     /// The colour a pen stroke is laid in, for a hand pressing `pressure`.
     ///
@@ -1015,6 +1024,14 @@ impl InkDocument {
         self.pending.take()
     }
 
+    /// If submission was skipped, let the next attempt reuse the append.
+    /// A later edit supersedes this one and the renderer checks for gaps.
+    pub(crate) fn retry_delta(&mut self, change: PageDelta) {
+        if self.pending.is_none() && self.revision == change.after() {
+            self.pending = Some(change);
+        }
+    }
+
     /// Forgets where the eraser last removed ink, because the ink under it has just changed.
     ///
     /// The eraser's cheap path skips a rescan when the nib has barely moved; that path is only sound while the
@@ -1120,11 +1137,8 @@ impl InkDocument {
     /// under a frame at 144 Hz rather than three and a half of them, which matters because the pump
     /// that calls this still shares the main thread with the frame loop.
     ///
-    /// The strokes are `Arc<Stroke>` because frames share them, and `Arc::make_mut` is what lets a
-    /// rebuild happen in place when this page is the only holder. Under a parallel iteration each
-    /// element is `&mut Arc<Stroke>`, so the same call works — it copies the stroke exactly where the
-    /// serial loop copied it and nowhere else, so a page whose strokes a canvas is still drawing is
-    /// copied once either way. What parallelism changes is only which core does the deriving.
+    /// An earlier frame may still share these strokes. Shared strokes keep their
+    /// old outline for that frame while the new one is built from the points.
     ///
     /// The order of `finished` is untouched: strokes are visited in place, so a page's ink stays in the
     /// order it was written, which is the order the canvas draws it in.
@@ -1137,11 +1151,7 @@ impl InkDocument {
             return false;
         }
 
-        Arc::make_mut(&mut self.finished)
-            .par_iter_mut()
-            .for_each(|stroke| {
-                Arc::make_mut(stroke).freeze(detail, Tip::Curved);
-            });
+        rebuild_detail(&mut self.finished, detail);
 
         self.detailed_at = Some(detail);
         true
@@ -1195,11 +1205,7 @@ impl InkDocument {
 
         let detail = detail_of(self.detailed_at);
 
-        Arc::make_mut(&mut self.finished)
-            .par_iter_mut()
-            .for_each(|stroke| {
-                Arc::make_mut(stroke).freeze(detail, Tip::Curved);
-            });
+        rebuild_detail(&mut self.finished, detail);
 
         true
     }

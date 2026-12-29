@@ -76,3 +76,53 @@ fragment float4 page_fragment(PageVaryings in [[stage_in]],
                               sampler sample [[sampler(0)]]) {
     return page.sample(sample, in.uv);
 }
+
+// The ink layer already contains premultiplied colour. Keep each MSAA
+// sample independent until the page, live stroke and pointer are composed.
+fragment half4 ink_fragment(PageVaryings in [[stage_in]],
+                            texture2d_ms<half, access::read> ink [[texture(0)]],
+                            uint sample [[sample_id]]) {
+    float2 size = float2(ink.get_width(), ink.get_height());
+    return ink.read(uint2(in.uv * size), sample);
+}
+
+// Resolve just the four neighbours used by a moving view. The original
+// samples stay intact for exact composition when the gesture stops.
+static inline half4 resolved_ink(texture2d_ms<half, access::read> ink, uint2 p) {
+    return (ink.read(p, 0) + ink.read(p, 1) + ink.read(p, 2) + ink.read(p, 3)) * 0.25h;
+}
+
+fragment half4 ink_preview(PageVaryings in [[stage_in]],
+                           texture2d_ms<half, access::read> ink [[texture(0)]]) {
+    float2 uv = in.uv * float2(ink.get_width(), ink.get_height()) - 0.5;
+    uint2 p = uint2(uv);
+    half2 f = half2(fract(uv));
+    half4 top = mix(resolved_ink(ink, p), resolved_ink(ink, p + uint2(1, 0)), f.x);
+    half4 bottom = mix(resolved_ink(ink, p + uint2(0, 1)), resolved_ink(ink, p + 1), f.x);
+    return mix(top, bottom, f.y);
+}
+
+struct Stamp {
+    packed_float2 centre;
+    float radius;
+    uchar4 colour;
+    packed_float2 quad[4];
+};
+
+vertex Varyings stamp_vertex(uint id [[vertex_id]], uint instance [[instance_id]],
+                             const device Stamp *stamps [[buffer(0)]],
+                             constant float2 &viewport [[buffer(1)]],
+                             constant float4 &transform [[buffer(2)]],
+                             constant float2 *rim [[buffer(3)]]) {
+    const device Stamp &stamp = stamps[instance];
+    float2 p = float2(stamp.centre);
+    if (id >= 10) {
+        p = float2(stamp.quad[id - 10]);
+    } else if (id != 0) {
+        p += stamp.radius * rim[id - 1];
+    }
+    Varyings out;
+    out.position = place(p * transform.xy + transform.zw, viewport);
+    out.colour = float4(stamp.colour) / 255.0;
+    return out;
+}

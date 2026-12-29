@@ -140,6 +140,12 @@ visible update, use the [large-note protocol](LONG-NOTES.md).
 | `rebuild_work` | Rebuild draw time less drawable wait, excluding detail generation and settle |
 | `frame` | Same elapsed time as `warm`, including GPU completion once |
 
+The rebuild uses the app's parallel outline generation and publishes the new
+detail rung to the renderer. Earlier builds changed only a reporting counter,
+so their rebuild time could omit the geometry upload and rasterisation.
+On a dense page, warm frames reuse the finished ink. The one-unit pan can
+also fit inside the retained margin.
+
 Use `warm` for [offscreen elapsed time](../apps/macos/src/platform/bench.rs). Use a windowed
 presentation trace to measure when the user sees each frame.
 

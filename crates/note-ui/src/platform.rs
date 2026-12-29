@@ -207,6 +207,11 @@ pub trait InkSurface {
     /// line, once, and the app keeps running without a canvas rather than failing to start.
     fn draw(&mut self, canvas: &Canvas) -> Result<bool, String>;
 
+    /// A gesture preview needs one full-resolution frame when movement stops.
+    fn refinement_due(&self, _now: Instant) -> bool {
+        false
+    }
+
     /// Whether frames wait for the display's own clock before they are shown.
     ///
     fn set_vsync(&mut self, on: bool);

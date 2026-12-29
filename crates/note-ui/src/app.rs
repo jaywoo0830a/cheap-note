@@ -1884,10 +1884,9 @@ impl NoteApp {
             revision: self.ink_revision,
             detail: self.ink.detailed_at().map(f32::to_bits),
             edit: self.ink.revision(),
-            // What has happened to the page since the last frame asked. Taken, so one edit is reported
-            // once; a frame that is skipped leaves a gap in the revisions and the renderer rebuilds,
-            // which is the safe answer (see `PageDelta`).
-            delta: self.ink.published(),
+            // A UI layout can describe this sheet twice, or hit the frame cap.
+            // Take the edit only when we actually offer a frame to the surface.
+            delta: None,
             visible: sheet.visible(),
             // Which way up the page is, and the paper's own shape: the layer turns the ink with the
             // page, because the ink is written *on* the page (see [`crate::ink::drawn_of_paper`]).
@@ -2039,6 +2038,7 @@ impl NoteApp {
         // Timed by hand rather than with a guard, which would hold a borrow of the counters across the
         // layer's own borrow of the app. This is what the status line's `canvas` clause counts.
         let started = Instant::now();
+        self.canvas.ink.delta = self.ink.published();
         let drawn = match self.ink_layer.as_mut() {
             Some(ink) => ink.draw(&self.canvas),
             None => Ok(true),
@@ -2056,6 +2056,9 @@ impl NoteApp {
                 self.canvas_dirty = false;
             }
             Ok(false) => {
+                if let Some(change) = self.canvas.ink.delta.take() {
+                    self.ink.retry_delta(change);
+                }
                 // No drawable was ready. Nothing was presented, so nothing is recorded as one; the
                 // display pump will try again, and the last reading is not left unpresented.
                 self.canvas_dirty = true;
@@ -2153,7 +2156,14 @@ impl NoteApp {
                 // Through `draw_canvas` and not `present_canvas`, so that the cap is checked here too: the
                 // pump is the *only* thing drawing when the page is still, and a retry that skipped the cap
                 // would be a cap that does not hold at rest.
-                if app.canvas_dirty || app.next_cursor_frame.is_some_and(|due| now >= due) {
+                if app.canvas_dirty
+                    || app.next_cursor_frame.is_some_and(|due| now >= due)
+                    || (app.canvas.sheet.is_some()
+                        && app
+                            .ink_layer
+                            .as_ref()
+                            .is_some_and(|layer| layer.refinement_due(now)))
+                {
                     app.draw_canvas();
                 }
 

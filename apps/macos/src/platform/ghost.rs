@@ -4,34 +4,66 @@
 mod tilt;
 
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tilt::Motion;
 
 use note_ui::cursor::{Mark, PenCursor};
-use note_ui::input::{Phase, Point, Reading};
+use note_ui::input::{Phase, Point, Reading, Tilt};
 use note_ui::platform::{GhostFeed, Screen};
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
+
+const TILT_FRAME_INTERVAL: Duration = Duration::from_millis(8);
+/// Suppress brief out/in cycles at the digitizer boundary. The pen inbox
+/// still receives Leave immediately and closes the stroke.
+const PROXIMITY_GRACE: Duration = Duration::from_millis(50);
 
 #[derive(Default)]
 struct State {
     sample: Option<Reading>,
     screen: Screen,
     motion: Option<Motion>,
+    leave_at: Option<Instant>,
 }
 
 impl State {
     fn set_sample(&mut self, sample: Option<Reading>, now: Instant) {
-        let previous = self.sample;
-        self.sample = sample;
-        let Some((old, new)) = previous.zip(sample).filter(|(old, new)| {
-            old.id == new.id
-                && new.phase != Phase::Enter
-                && old.tilt.is_some()
-                && new.tilt.is_some()
-                && !matches!(new.phase, Phase::Idle | Phase::Leave | Phase::Cancel)
-        }) else {
+        let Some(mut new) = sample.filter(|s| !matches!(s.phase, Phase::Idle | Phase::Cancel))
+        else {
+            self.clear();
+            return;
+        };
+
+        // Proximity has no pose. Restoring AppKit's cursor rects after a
+        // real departure also generates MouseEntered with a stationary
+        // pointer. Only an actual mouse move or click can take over then.
+        if new.phase == Phase::Enter
+            && (!Ghost::mouse(new) || self.sample.is_some_and(|last| !Ghost::mouse(last)))
+        {
+            return;
+        }
+        if new.phase == Phase::Leave {
+            self.leave(new.id, now);
+            return;
+        }
+
+        let expired = self.leave_at.take().is_some_and(|end| now >= end);
+        let previous = self.sample.filter(|old| !expired && old.id == new.id);
+        if Ghost::mouse(new) {
+            self.motion = None;
+            self.sample = Some(new);
+            return;
+        }
+
+        // A partial packet can update position and pressure without
+        // resetting the angle. A measured zero is a real upright pose.
+        new.tilt = new
+            .tilt
+            .filter(|t| t.x.is_finite() && t.y.is_finite())
+            .or_else(|| previous.and_then(|old| old.tilt));
+        self.sample = Some(new);
+        let Some(old) = previous else {
             self.motion = None;
             return;
         };
@@ -53,6 +85,29 @@ impl State {
         self.motion = from.zip(pose(new)).map(|(a, b)| Motion::new(a, b, now));
     }
 
+    fn clear(&mut self) {
+        self.sample = None;
+        self.motion = None;
+        self.leave_at = None;
+    }
+
+    fn leave(&mut self, id: u32, now: Instant) {
+        if self.sample.is_some_and(|s| s.id != id) {
+            return;
+        }
+        let Some(mut last) = self.tablet_at(now) else {
+            self.clear();
+            return;
+        };
+        // Freeze the displayed pose once. Repeated edges cannot extend
+        // the deadline or cause a jump to the unfiltered target angle.
+        if let Some(pose) = self.motion.take().and_then(|motion| motion.at(now)) {
+            last.tilt = Some(pose.into());
+        }
+        self.sample = Some(last);
+        self.leave_at.get_or_insert(now + PROXIMITY_GRACE);
+    }
+
     fn visible(&self) -> Option<Reading> {
         let sample = self.sample?;
         if self.screen.suppressed || self.screen.controls.held((sample.pixel.x, sample.pixel.y)) {
@@ -61,14 +116,17 @@ impl State {
         Some(sample)
     }
 
-    fn tablet(&self) -> Option<Reading> {
-        self.visible().filter(|s| {
-            !Ghost::mouse(*s) && !matches!(s.phase, Phase::Idle | Phase::Leave | Phase::Cancel)
-        })
+    fn tablet_at(&self, now: Instant) -> Option<Reading> {
+        if self.leave_at.is_some_and(|end| now >= end) {
+            return None;
+        }
+        self.visible().filter(|s| !Ghost::mouse(*s))
     }
 
     fn mark_at(&mut self, now: Instant) -> Option<Mark> {
-        let mut sample = self.tablet()?;
+        let mut sample = self.tablet_at(now)?;
+        // Until the first measured tilt only the nib has a known shape.
+        sample.tilt.get_or_insert(Tilt::default());
         if let Some(motion) = &self.motion {
             if let Some(pose) = motion.at(now) {
                 // Only this temporary display copy gets a filtered tilt.
@@ -94,8 +152,7 @@ impl Ghost {
         Self::default()
     }
 
-    /// Device zero is the mouse in pen-macos. Keep sensor readings on Metal
-    /// even if a driver supplies a zero device ID.
+    /// Device zero is reserved for the mouse. Sensor readings always use Metal.
     fn mouse(sample: Reading) -> bool {
         sample.id == 0
             && sample.tilt.is_none()
@@ -152,13 +209,14 @@ impl GhostFeed for Ghost {
     fn canvas_cursor(&self) -> bool {
         self.state
             .lock()
-            .is_ok_and(|state| state.tablet().is_some())
+            .is_ok_and(|state| state.tablet_at(Instant::now()).is_some())
     }
 
-    fn cursor_animating(&self) -> bool {
-        self.state
-            .lock()
-            .is_ok_and(|state| state.motion.is_some() && state.tablet().is_some())
+    fn next_cursor_frame(&self, last: Instant) -> Option<Instant> {
+        let state = self.state.lock().ok()?;
+        state
+            .leave_at
+            .or_else(|| state.motion.as_ref().map(|_| last + TILT_FRAME_INTERVAL))
     }
 }
 
@@ -248,7 +306,6 @@ fn mouse_motion_reuses_the_pose_and_hit_tests_at_the_real_position() {
 
 #[test]
 fn tablet_readings_stay_on_metal_with_their_fractional_position() {
-    use note_ui::input::Tilt;
     let ghost = Ghost::new();
     ghost.set_screen(Screen {
         scale: 2.,
@@ -286,8 +343,6 @@ fn tablet_readings_stay_on_metal_with_their_fractional_position() {
 #[cfg(test)]
 mod motion_tests {
     use super::*;
-    use note_ui::input::Tilt;
-    use std::time::Duration;
 
     fn pen(x: f32, y: f32) -> Reading {
         Reading {
@@ -306,6 +361,135 @@ mod motion_tests {
                 ..Screen::default()
             },
             ..State::default()
+        }
+    }
+
+    fn edge(phase: Phase) -> Reading {
+        Reading {
+            id: 7,
+            phase,
+            ..Reading::default()
+        }
+    }
+
+    #[test]
+    fn entry_waits_for_the_real_point_without_installing_a_mouse_pose() {
+        let ghost = Ghost::new();
+        let now = Instant::now();
+        ghost.set_screen(state().screen);
+        let offer = |sample| ghost.state.lock().unwrap().set_sample(Some(sample), now);
+        offer(edge(Phase::Enter));
+        assert_eq!(ghost.mouse_mark(), None);
+        assert!(!ghost.canvas_cursor());
+        offer(pen(6., 2.));
+        let measured = ghost.mark().unwrap();
+        assert_eq!(measured.cursor.tilt(), Some(Tilt::new(6., 2.)));
+        // A duplicate entry may come after the point, even as MouseEntered.
+        for id in [7, 0] {
+            offer(Reading {
+                id,
+                ..edge(Phase::Enter)
+            });
+            assert_eq!(ghost.mark(), Some(measured));
+            assert_eq!(ghost.mouse_mark(), None);
+        }
+        assert_eq!(ghost.next_cursor_frame(now), None);
+    }
+
+    #[test]
+    fn missing_axes_keep_the_last_tilt_and_the_new_position() {
+        let now = Instant::now();
+        let mut s = state();
+        s.set_sample(Some(edge(Phase::Hover)), now);
+        assert_eq!(s.mark_at(now).unwrap().cursor.body_shape(), None);
+        let pen = pen(7., 9.);
+        s.set_sample(Some(pen), now);
+        assert_eq!(s.mark_at(now).unwrap().cursor.tilt(), pen.tilt);
+        for tilt in [None, Some(Tilt::new(f32::NAN, 2.))] {
+            let sample = Reading {
+                tilt,
+                phase: Phase::Move,
+                pixel: Point::new(123.5, 222.5),
+                pressure: Some(0.73),
+                ..pen
+            };
+            s.set_sample(Some(sample), now);
+            let expected = Reading {
+                tilt: pen.tilt,
+                ..sample
+            };
+            assert_eq!(
+                Some(s.mark_at(now).unwrap().cursor),
+                PenCursor::from_sample(expected, 2.)
+            );
+        }
+        s.set_sample(
+            Some(Reading {
+                id: 8,
+                ..edge(Phase::Hover)
+            }),
+            now,
+        );
+        assert_eq!(s.mark_at(now).unwrap().cursor.body_shape(), None);
+    }
+
+    #[test]
+    fn brief_range_losses_hold_the_pose_without_extending_the_expiry() {
+        let ghost = Ghost::new();
+        let now = Instant::now();
+        ghost.set_screen(state().screen);
+        let offer = |sample, at| ghost.state.lock().unwrap().set_sample(Some(sample), at);
+        let draw = |at| ghost.state.lock().unwrap().mark_at(at);
+        offer(pen(14., 0.), now);
+        offer(pen(-14., 0.), now);
+        let leave = now + Duration::from_millis(12);
+        let held = draw(leave).unwrap();
+        offer(edge(Phase::Leave), leave);
+        let until = leave + PROXIMITY_GRACE;
+        let before = until - Duration::from_millis(1);
+        for phase in [Phase::Enter, Phase::Leave, Phase::Enter] {
+            offer(edge(phase), before);
+            assert_eq!(draw(before), Some(held));
+            assert_eq!(ghost.mouse_mark(), None);
+            assert_eq!(ghost.next_cursor_frame(before), Some(until));
+        }
+        assert_eq!(draw(until), None);
+        // AppKit refreshes tracking areas when the arrow returns.
+        offer(Reading::at(Phase::Enter, Point::new(10., 20.)), until);
+        assert_eq!(ghost.mouse_mark(), None);
+        assert_eq!(draw(until), None);
+        offer(pen(0., 8.), until);
+        assert_eq!(draw(until).unwrap().cursor.tilt(), Some(Tilt::new(0., 8.)));
+        assert_eq!(ghost.next_cursor_frame(until), None);
+    }
+
+    #[test]
+    fn a_new_point_or_mouse_or_window_exit_takes_effect_immediately() {
+        let now = Instant::now();
+        let mut s = state();
+        s.set_sample(Some(pen(5., 0.)), now);
+        s.set_sample(Some(edge(Phase::Leave)), now);
+        s.set_sample(Some(edge(Phase::Enter)), now);
+        let next = Reading {
+            phase: Phase::Down,
+            pixel: Point::new(40., 90.),
+            ..pen(6., 0.)
+        };
+        s.set_sample(Some(next), now);
+        let mark = s.mark_at(now).unwrap();
+        assert!(mark.cursor.is_touching());
+        assert_eq!(mark.cursor.position(), [20., 45.]);
+        assert_eq!(s.leave_at, None);
+        for change in [
+            Some(Reading::at(Phase::Hover, Point::default())),
+            Some(edge(Phase::Cancel)),
+            None,
+        ] {
+            s.set_sample(Some(next), now);
+            s.set_sample(Some(edge(Phase::Leave)), now);
+            s.set_sample(change, now);
+            assert_eq!(s.mark_at(now), None);
+            assert_eq!(s.leave_at, None);
         }
     }
 
@@ -386,7 +570,6 @@ mod motion_tests {
     #[test]
     fn an_upright_pen_retracts_without_spinning_and_new_visits_start_fresh() {
         let now = Instant::now();
-        let mut s = state();
         for reset in [
             None,
             Some(Reading::at(Phase::Hover, Point::default())),
@@ -402,8 +585,8 @@ mod motion_tests {
                 phase: Phase::Leave,
                 ..pen(30., 0.)
             }),
-            Some(pen(f32::NAN, 0.)),
         ] {
+            let mut s = state();
             s.set_sample(Some(pen(0., 35.)), now);
             assert!(s.motion.is_none());
             s.set_sample(Some(pen(0., 0.)), now);
@@ -412,6 +595,11 @@ mod motion_tests {
             assert!(c.lean_direction().unwrap()[1] > 0.999);
             assert!(c.lean_degrees() < 35.);
             s.set_sample(reset, at);
+            assert!(s.motion.is_none());
+            let later = at + PROXIMITY_GRACE;
+            let next = pen(10., 0.);
+            s.set_sample(Some(next), later);
+            assert_eq!(s.mark_at(later).unwrap().cursor.tilt(), next.tilt);
             assert!(s.motion.is_none());
         }
     }

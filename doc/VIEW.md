@@ -234,8 +234,11 @@ paths use the same vertex positions and colours.
 The pen feed has no height axis. Hover uses a fixed clearance of nine UI pixels.
 Contact brings the tip to the paper. Normalized pressure controls up to 1.55 UI pixels
 of travel along the shaft. A contact with no pressure axis uses 40% travel.
-Only the pen tool supplies a default drawing angle for a missing tilt sensor.
-An explicit vertical reading always keeps the tip alone.
+Only a mouse or trackpad uses the fixed drawing angle. A tablet starts with the
+first reported point. Until a tilt is known, the pen tool shows only the nib.
+A missing tilt during a visit keeps the last measured angle. A zero tilt is upright.
+If the pen briefly crosses the edge of its sensing range, the cursor holds its pose
+for up to 50 ms. A new point updates its position immediately.
 
 Page zoom affects the ink dot and highlighter width within visibility limits.
 When the pen body is visible the dot shrinks to the end of the lead. Each tool

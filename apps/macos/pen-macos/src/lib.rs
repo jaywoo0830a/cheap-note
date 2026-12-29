@@ -19,7 +19,7 @@
 //!
 //! * A pen is not only a `NSEventTypeTabletPoint` event — it is usually a **mouse event carrying the
 //!   `.tabletPoint` subtype**. Both are read here, and a report that arrives twice (a driver may send
-//!   both) is dropped by its timestamp so the ink is not laid down twice.
+//!   both) is dropped by its timestamp. Proximity and position can share a timestamp.
 //! * A device that cannot report an axis sends zeros, and the only place that says so is the
 //!   **proximity** event's `capabilityMask` (`NX_TABLET_CAPABILITY_TILTXMASK`, `PRESSUREMASK`, … in
 //!   `<IOKit/hidsystem/IOLLEvent.h>`). Until a proximity report arrives the mask is unknown, and this
@@ -210,7 +210,7 @@ impl Pen {
         // lets every reading after it be compared with the stamp the system put on it.
         let anchor_uptime = NSProcessInfo::processInfo().systemUptime();
 
-        let last_stamp = Cell::new(f64::NAN);
+        let stamps = EventStamps::default();
         let last_phase = Cell::new(Phase::Idle);
         let capabilities = Cell::new(0u64);
 
@@ -222,12 +222,9 @@ impl Pen {
             if event.windowNumber() == window_number {
                 let stamp = event.timestamp();
 
-                // A pen reports through two paths — mouse events with a tablet subtype, and tablet events
-                // of their own — and a driver may use both. The same report must not arrive twice.
-                if stamp != last_stamp.get() {
-                    last_stamp.set(stamp);
-
-                    if is_proximity(event) {
+                let proximity = is_proximity(event);
+                if stamps.accept(stamp, proximity) {
+                    if proximity {
                         let mask = event.capabilityMask() as u64;
                         if mask != 0 {
                             capabilities.set(mask);
@@ -299,6 +296,34 @@ impl Drop for Pen {
 const CAPABILITY_TILT_X: u64 = 0x0080;
 const CAPABILITY_TILT_Y: u64 = 0x0100;
 const CAPABILITY_PRESSURE: u64 = 0x0400;
+
+/// A proximity edge and its first point are distinct even when AppKit
+/// stamps them together. Still coalesce the two spellings of each report.
+#[derive(Default)]
+struct EventStamps {
+    proximity: Cell<Option<f64>>,
+    point: Cell<Option<f64>>,
+}
+
+impl EventStamps {
+    fn accept(&self, stamp: f64, proximity: bool) -> bool {
+        let last = if proximity {
+            &self.proximity
+        } else {
+            &self.point
+        };
+        last.replace(Some(stamp)) != Some(stamp)
+    }
+}
+
+/// Reserve zero for ordinary mouse events, including MouseEntered. Some
+/// drivers give even a real pen ID zero. Use the same key on both paths.
+fn tablet_id(device: usize) -> u32 {
+    match device as u32 {
+        0 => u32::MAX,
+        id => id,
+    }
+}
 
 /// Whether an event is a proximity report, in either of the two ways AppKit delivers one.
 fn is_proximity(event: &NSEvent) -> bool {
@@ -372,7 +397,11 @@ unsafe fn reading_of(
 
     Some(Reading {
         phase,
-        device: if tablet { event.deviceID() as u32 } else { 0 },
+        device: if tablet || proximity {
+            tablet_id(event.deviceID())
+        } else {
+            0
+        },
         x,
         y,
         pressure: pressure_of(event, capabilities, tablet),
@@ -556,6 +585,20 @@ mod tests {
             None,
             "a key is not a reading"
         );
+    }
+
+    #[test]
+    fn a_proximity_report_cannot_swallow_the_first_point() {
+        let stamps = EventStamps::default();
+        for first in [true, false] {
+            let at = if first { 3.0 } else { 4.0 };
+            assert!(stamps.accept(at, first));
+            assert!(stamps.accept(at, !first));
+            assert!(!stamps.accept(at, first));
+            assert!(!stamps.accept(at, !first));
+        }
+        assert_ne!(tablet_id(0), 0);
+        assert_eq!(tablet_id(17), 17);
     }
 
     /// Proximity is the only place the pen says it has arrived or left, in both its spellings.

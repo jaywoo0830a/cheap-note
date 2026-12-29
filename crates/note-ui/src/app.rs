@@ -330,10 +330,6 @@ const SELECTION_TINT: f32 = 0.45;
 /// How often the housekeeping pump wakes.
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(1);
 
-/// Pace the tail of a tilt change without holding back fresh pen input.
-/// The user-selected frame cap still applies to each submission.
-const TILT_FRAME_INTERVAL: Duration = Duration::from_millis(8);
-
 /// How often the counters on the status line are rebuilt while a note is in front.
 ///
 /// The rest of the line changes when the reader changes something; the meters move on their own,
@@ -1177,7 +1173,7 @@ pub struct NoteApp {
     canvas_dirty: bool,
     /// Mark in the last successful canvas submission, including across page changes.
     submitted_cursor: bool,
-    /// One more frame while a stationary pen finishes tilting.
+    /// Redraw deadline for the last submitted tablet cursor.
     next_cursor_frame: Option<Instant>,
     /// When the status line was last rebuilt on the clock, so its counters move while the reader
     /// is only watching (see [`STATUS_REFRESH_INTERVAL`]).
@@ -2020,13 +2016,10 @@ impl NoteApp {
 
         self.describe_ink();
         if self.present_canvas() {
-            if mark
-                && self
-                    .cursor
-                    .as_ref()
-                    .is_some_and(|feed| feed.cursor_animating())
-            {
-                self.next_cursor_frame = self.last_present.map(|last| last + TILT_FRAME_INTERVAL);
+            if mark {
+                self.next_cursor_frame = self
+                    .last_present
+                    .and_then(|last| self.cursor.as_ref()?.next_cursor_frame(last));
             }
             if cursor_handoff(self.submitted_cursor, mark) {
                 self.submitted_cursor = mark;

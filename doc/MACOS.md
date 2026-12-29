@@ -152,10 +152,11 @@ and offers each reading to a tap on the main thread; the mapping is:
 | `inverted` / `eraser` | `pointingDeviceType == .eraser` |
 | `at_us` | `NSEvent.timestamp` (seconds since boot) × 1e6 |
 | `delay_ms` | `0` — macOS does not stamp the digitizer, and the pump's own `waited` still measures the app's half |
-| `id` | a constant per device, or the event's own device id where one is available |
+| `id` | `deviceID` for both tablet proximity and point events. Zero is reserved for the mouse, so a tablet reporting zero uses `u32::MAX`. |
 
 * **Tablet events arrive on the main thread.** The local monitor delivers each reading to
-  the cursor feed and publishes it unchanged to the ink queue.
+  the cursor feed and publishes it unchanged to the ink queue. Proximity and position reports
+  are deduplicated independently so the first point survives a shared timestamp.
 * **A *local* event monitor** (`NSEvent.addLocalMonitorForEvents(matching:handler:)`) sees this
   application's events only and needs no permission. A *global* monitor would need Accessibility — the
   trap `rdev` was rejected for.
@@ -181,6 +182,12 @@ The shared `Screen` supplies the active tool and appearance even when the pointe
 A mouse uses device ID zero and has no pressure, tilt or eraser sensor. Tablet samples
 retain their fractional position in Metal. `pen.rs` negates the AppKit tilt's vertical
 component to match the shared convention of positive y towards the bottom of the window.
+
+A tablet proximity event carries no tilt. The cursor waits for a point and retains the last
+valid tilt if an axis goes missing. A brief range loss holds the displayed pose for up to 50 ms.
+The ink queue receives the exit immediately. A new point, actual mouse movement or window exit
+ends the hold. AppKit can send an extra mouse entry when cursor rectangles are restored, which
+leaves the cursor unchanged until the next point.
 
 `ghost/tilt.rs` eases the displayed bearing along the shortest arc. Large changes turn at up
 to 600°/s. Small changes ease with a 45 ms time constant for bearing and 30 ms for lean.

@@ -5,6 +5,7 @@
 //! publishes tool and control geometry to both cursor paths.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::Window;
 
@@ -120,8 +121,8 @@ pub trait GhostFeed: Send + Sync {
     fn set_screen(&self, screen: Screen);
     /// Whether the next canvas submission contains a tablet mark.
     fn canvas_cursor(&self) -> bool;
-    /// Whether the submitted pose still needs a frame after input stops.
-    fn cursor_animating(&self) -> bool;
+    /// Next redraw for animation or expiry if no new input arrives.
+    fn next_cursor_frame(&self, last: Instant) -> Option<Instant>;
 }
 
 /// Hides the system pointer while the pen has a cursor of its own, and gives it back when it does not.

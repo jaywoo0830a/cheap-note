@@ -1,7 +1,8 @@
 //! The on-screen cursor: where the pen is, and the way it leans.
 //!
 //! The UI resolves the tool and geometry once for both native backends.
-//! macOS draws on the Metal canvas. Windows rasterises to a layered window.
+//! macOS uses a native mouse cursor and draws tablet poses in Metal.
+//! Windows rasterises to a layered window.
 //! Neither backend needs to infer which tool the pen represents.
 //!
 //! ## The convention, which is the whole design
@@ -24,6 +25,7 @@
 //! the compass bearing of the lean, and its *length* is the angle.
 //!
 mod mark;
+pub mod raster;
 mod stylus;
 pub use mark::Mark;
 pub use stylus::{Body, StylusVertex};

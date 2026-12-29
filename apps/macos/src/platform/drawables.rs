@@ -52,6 +52,10 @@ impl Drawables {
         })
     }
 
+    pub(super) fn pending(&self) -> bool {
+        self.pending
+    }
+
     pub(super) fn request(&mut self) {
         if !self.pending {
             self.pending = self.requests.send(()).is_ok();

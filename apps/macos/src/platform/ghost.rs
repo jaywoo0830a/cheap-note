@@ -1,79 +1,74 @@
-//! Where the pen is, and whether it has a mark on screen.
-//!
-//! The mark itself is drawn by the canvas (`platform::metal`), in the same pass as the ink. A cursor belongs
-//! above the ink and **below** the interface, and a window of its own could be neither: it floated over the
-//! interface, which is what the strategy in `cursor.md` says not to do. What is left here is the state, and
-//! the rules for when there is nothing to show.
+//! One visibility decision for both cursor paths. AppKit moves the mouse image,
+//! while Metal draws the changing pose and pressure of a tablet pen.
 
 use std::sync::Mutex;
 
 use note_ui::cursor::{Mark, PenCursor};
-use note_ui::input::Reading;
+use note_ui::input::{Point, Reading};
 use note_ui::platform::{GhostFeed, Screen};
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
 
-/// What the view last said about the screen, and where the pen last was.
+#[derive(Default)]
 struct State {
-    /// `None` when there is no pen: out of range, cancelled, or this app is not the one in front.
-    cursor: Option<PenCursor>,
+    sample: Option<Reading>,
     screen: Screen,
 }
 
-/// The pen's mark on the screen, as the canvas needs it.
-///
-/// `Send` is left to the compiler rather than asserted: the only field is a `Mutex`, so it follows from
-/// `State` being `Send`, and a field that is not would stop the build instead of being asserted over.
+#[derive(Default)]
 pub struct Ghost {
     state: Mutex<State>,
 }
 
-impl Default for Ghost {
-    /// The state before any reading has arrived: no pen, and a screen nobody has described.
-    fn default() -> Self {
-        Ghost {
-            state: Mutex::new(State {
-                cursor: None,
-                screen: Screen::default(),
-            }),
-        }
-    }
-}
-
 impl Ghost {
-    /// Makes the pen's state. Nothing to install, now that the mark is the canvas's.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// The mark to draw, or `None` when there is nothing to show.
-    ///
-    /// Nothing to show means: the pen has not been seen, the view has suppressed it (the home list, a
-    /// question on screen), or the nib is above the bar — where a reading belongs to a control, not to the
-    /// page.
-    pub fn mark(&self) -> Option<Mark> {
+    /// Test controls in physical pixels before translating the mouse image to
+    /// its hot spot. Only a tablet needs a position in the canvas description.
+    fn visible(&self) -> Option<(Reading, Screen)> {
         let state = self.state.lock().ok()?;
-        let cursor = state.cursor?;
+        let sample = state.sample?;
         let screen = state.screen;
-
-        if screen.suppressed {
+        if screen.suppressed || screen.controls.held((sample.pixel.x, sample.pixel.y)) {
             return None;
         }
+        Some((sample, screen))
+    }
 
-        // The controls are boxes in physical pixels and a cursor is measured in logical ones: over the
-        // bar, or over either pill at the foot of the window, the system pointer is the cursor and the
-        // ghost is not drawn. Beside a pill is desk — the row is full-width and the pills do not fill it
-        // — so the box each pill reported is what decides, not a line across the window. This is the same
-        // answer the ink gives for the nib (see `note_ui::app`, `Controls::ui_at`), and the same question
-        // the frame asks of the same boxes (`ControlRects::held`).
-        let scale = note_ui::paint::finite_or_one(screen.scale);
-        let at = cursor.position();
+    /// Device zero is the mouse in pen-macos. Keep sensor readings on Metal
+    /// even if a driver supplies a zero device ID.
+    fn mouse(sample: Reading) -> bool {
+        sample.id == 0
+            && sample.tilt.is_none()
+            && sample.pressure.is_none()
+            && !sample.eraser
+            && !sample.inverted
+    }
 
-        if screen.controls.held((at[0] * scale, at[1] * scale)) {
+    pub fn mark(&self) -> Option<Mark> {
+        let (sample, screen) = self.visible()?;
+        if Self::mouse(sample) {
             return None;
         }
+        Some(Mark::new(
+            PenCursor::from_sample(sample, screen.scale)?,
+            &screen,
+        ))
+    }
 
-        Some(Mark::new(cursor, &screen))
+    /// Motion alone must leave the cached cursor image unchanged.
+    pub(super) fn mouse_mark(&self) -> Option<Mark> {
+        let (mut sample, screen) = self.visible()?;
+        if !Self::mouse(sample) {
+            return None;
+        }
+        sample.pixel = Point::default();
+        Some(Mark::new(
+            PenCursor::from_sample(sample, screen.scale)?,
+            &screen,
+        ))
     }
 
     /// Whether this app is the one in front.
@@ -91,14 +86,9 @@ impl GhostFeed for Ghost {
             return;
         };
 
+        let sample = Self::app_is_active().then_some(*reading);
         if let Ok(mut state) = self.state.lock() {
-            let scale = note_ui::paint::finite_or_one(state.screen.scale);
-
-            state.cursor = if Ghost::app_is_active() {
-                PenCursor::from_sample(*reading, scale)
-            } else {
-                None
-            };
+            state.sample = sample;
         }
     }
 
@@ -119,7 +109,7 @@ impl GhostFeed for Ghost {
 
 #[test]
 fn stationary_pen_survives_page_and_palette_transitions() {
-    use note_ui::input::{Phase, Point};
+    use note_ui::input::Phase;
     use note_ui::platform::ControlRect;
     let ghost = Ghost::new();
     let mut screen = Screen {
@@ -128,11 +118,12 @@ fn stationary_pen_survives_page_and_palette_transitions() {
         ..Screen::default()
     };
     let sample = Reading {
+        id: 1,
         phase: Phase::Hover,
         pixel: Point::new(250.0, 300.0),
         ..Reading::default()
     };
-    ghost.state.lock().unwrap().cursor = PenCursor::from_sample(sample, screen.scale);
+    ghost.state.lock().unwrap().sample = Some(sample);
     for suppressed in [false, false, true, true, false, true, false] {
         screen.suppressed = suppressed;
         ghost.set_screen(screen);
@@ -155,6 +146,86 @@ fn stationary_pen_survives_page_and_palette_transitions() {
     screen.controls.pills[0] = None;
     ghost.set_screen(screen);
     assert_eq!(ghost.canvas_cursor(), Some(true));
-    ghost.state.lock().unwrap().cursor = None;
+    ghost.state.lock().unwrap().sample = None;
     assert_eq!(ghost.canvas_cursor(), Some(false));
+}
+
+#[test]
+fn mouse_motion_reuses_the_pose_and_hit_tests_at_the_real_position() {
+    use note_ui::input::Phase;
+    use note_ui::platform::ControlRect;
+    let ghost = Ghost::new();
+    let mut screen = Screen {
+        suppressed: false,
+        scale: 2.,
+        ..Screen::default()
+    };
+    screen.controls.toolbar = Some(ControlRect {
+        left: 0.,
+        top: 0.,
+        right: 500.,
+        bottom: 100.,
+    });
+    ghost.set_screen(screen);
+    let mouse = |phase, y| {
+        ghost.state.lock().unwrap().sample = Some(Reading::at(phase, Point::new(120., y)));
+        assert_eq!(ghost.canvas_cursor(), Some(false));
+        ghost.mouse_mark()
+    };
+    let hover = mouse(Phase::Hover, 101.).unwrap();
+    assert_eq!(mouse(Phase::Hover, 390.25), Some(hover));
+    assert_eq!(mouse(Phase::Hover, 100.), None);
+    let down = mouse(Phase::Down, 200.).unwrap();
+    assert_ne!(hover, down);
+    assert_eq!(mouse(Phase::Move, 210.), Some(down));
+    assert_eq!(mouse(Phase::Up, 220.), Some(hover));
+    screen.tool = note_ui::ink::Tool::Highlighter;
+    ghost.set_screen(screen);
+    assert_ne!(ghost.mouse_mark().unwrap(), hover);
+    screen.suppressed = true;
+    ghost.set_screen(screen);
+    assert_eq!(ghost.mouse_mark(), None);
+    screen.suppressed = false;
+    ghost.set_screen(screen);
+    assert!(ghost.mouse_mark().is_some());
+    for phase in [Phase::Cancel, Phase::Leave, Phase::Idle] {
+        assert_eq!(mouse(phase, 250.), None);
+    }
+}
+
+#[test]
+fn tablet_readings_stay_on_metal_with_their_fractional_position() {
+    use note_ui::input::{Phase, Tilt};
+    let ghost = Ghost::new();
+    ghost.set_screen(Screen {
+        scale: 2.,
+        suppressed: false,
+        ..Screen::default()
+    });
+    for sample in [
+        Reading {
+            id: 3,
+            ..Reading::default()
+        },
+        Reading {
+            tilt: Some(Tilt::new(0., 0.)),
+            ..Reading::default()
+        },
+        Reading {
+            pressure: Some(0.8),
+            ..Reading::default()
+        },
+        Reading {
+            eraser: true,
+            ..Reading::default()
+        },
+    ] {
+        ghost.state.lock().unwrap().sample = Some(Reading {
+            phase: Phase::Move,
+            pixel: Point::new(123.5, 456.25),
+            ..sample
+        });
+        assert_eq!(ghost.mouse_mark(), None);
+        assert_eq!(ghost.mark().unwrap().cursor.position(), [61.75, 228.125]);
+    }
 }

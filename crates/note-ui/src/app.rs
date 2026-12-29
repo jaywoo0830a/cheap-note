@@ -1177,7 +1177,7 @@ pub struct NoteApp {
     pen_mode: Option<PenGesture>,
     /// The hook that hides the system pointer while the pen has a cursor of its own.
     system_cursor: Option<Box<dyn SystemPointer>>,
-    /// The window the pen's ghost cursor is drawn in, outside the frame.
+    /// Latest readings and control bounds for the platform cursor.
     cursor: Option<Arc<dyn GhostFeed>>,
     /// The canvas, drawn by a renderer of the app's own rather than by a frame.
     ink_layer: Option<Box<dyn InkSurface>>,
@@ -1835,8 +1835,6 @@ impl NoteApp {
                 // rather than into the running mean, so a stretch of writing can be reported on its own.
                 app.timings.session.record_response(batch.waited);
 
-                // Ink is the only part of a reading the frame has: a pen in range but not touching lays
-                // none, and its ghost is drawn elsewhere (see [`crate::cursor_overlay`]).
                 let laid_ink = app.consume_ink(&batch.readings, cx);
                 if laid_ink {
                     // The clock the page render waits on: see `serve_pdf`.
@@ -1848,18 +1846,14 @@ impl NoteApp {
 
                 // The system pointer follows the ghost on every read, so the two can never disagree
                 // about whether the pen has a cursor of its own.
-                app.follow_pen_with_pointer();
+                let cursor = app.follow_pen_with_pointer();
 
-                // The canvas draws itself here, on the pen's own wake: it is the one part of the window that
-                // changes between readings, and a frame costs several times what the ink does (see
-                // [`Self::draw_canvas`]).
-                //
-                // A reading that laid no ink still moved the pen — a hover, the mouse crossing the sheet —
-                // and the pen's mark is drawn by this canvas now: a hover that is not drawn is a cursor
-                // that does not move. What the early return this replaces was protecting is the
-                // *interface*, and that is still protected: the counters are only worth a frame when ink
-                // was laid.
-                app.draw_canvas();
+                // A native cursor moves without a canvas submission. Keep
+                // drawing tablet poses, including the frame that clears the
+                // last pose. The display pump still retries any pending frame.
+                if needs_pen_frame(laid_ink || app.view_moved, app.submitted_cursor, cursor) {
+                    app.draw_canvas();
+                }
 
                 // A frame is only for the *interface*, and only when the interface changed. The canvas was
                 // drawn above, on this wake, and the compositor shows the newest canvas it is given — so a
@@ -3496,12 +3490,18 @@ impl NoteApp {
         colour & 0x00FF_FFFF
     }
 
-    /// Keeps the system pointer in step with the ghost cursor, hiding it exactly while the ghost replaces
-    /// it.
-    fn follow_pen_with_pointer(&mut self) {
+    /// Update the system pointer and report whether the next canvas needs a mark.
+    fn follow_pen_with_pointer(&mut self) -> Option<bool> {
         // The captured sample can run ahead of last_pen. For a composited
         // mark, keep the previous owner until the replacement frame succeeds.
-        let has_its_own = match self.cursor.as_ref().and_then(|feed| feed.canvas_cursor()) {
+        let next = self.cursor.as_ref().and_then(|feed| feed.canvas_cursor());
+        // Keep the native mouse image in place while the first tablet
+        // frame is pending. Releasing it here would flash the arrow until
+        // draw_canvas hands the pointer to the submitted mark.
+        if next == Some(true) && !self.submitted_cursor {
+            return next;
+        }
+        let has_its_own = match next {
             Some(_) => self.submitted_cursor,
             None => self.pen_has_its_own_cursor(),
         };
@@ -3509,6 +3509,7 @@ impl NoteApp {
         if let Some(system_cursor) = &mut self.system_cursor {
             system_cursor.follow(has_its_own);
         }
+        next
     }
 
     /// Tells the ghost and the pointer what the screen in front is, now.
@@ -6707,6 +6708,10 @@ enum NibOwner {
 /// part worth testing, and a test can ask it without a window.
 fn pen_cursor_shows(at: (f32, f32), controls: Controls, slack: LayoutPx) -> bool {
     !controls.boxes(slack).held(at)
+}
+
+fn needs_pen_frame(changed: bool, submitted: bool, next: Option<bool>) -> bool {
+    changed || submitted || next == Some(true)
 }
 
 fn cursor_handoff(submitted: bool, next: Option<bool>) -> bool {

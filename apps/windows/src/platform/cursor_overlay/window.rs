@@ -1,4 +1,4 @@
-//! Native window and input thread. The portable rasteriser lives in the parent module.
+//! Native window and input thread. The portable rasteriser lives in note_ui::cursor.
 //!
 //! ## SAFETY: module-wide
 //!
@@ -350,8 +350,7 @@ impl Overlay {
         let nib = nib_offset(nib_screen, origin);
 
         self.surface.clear();
-        self.surface
-            .paint(&shape, nib, [sample.pixel.x, sample.pixel.y]);
+        shape.paint(&mut self.surface, nib, [sample.pixel.x, sample.pixel.y]);
 
         // The surface's pixels *are* a 32-bit DIB's pixels, byte for byte: `0xAARRGGBB` in a `u32` is
         // B, G, R, A in memory, which is the order a `BI_RGB` bitmap at 32 bits is stored in.

@@ -12,7 +12,8 @@ give context for past decisions.
 
 [The macOS app](../apps/macos) connects AppKit input and Metal drawing to the
 [shared UI](../crates/note-ui). [pen-macos](../apps/macos/pen-macos) translates tablet events.
-Metal draws the ghost cursor in the canvas pass. [Windows](WINDOWS.md) draws it in a separate window.
+AppKit moves the custom mouse and trackpad cursor. Metal draws the tablet pen with the ink.
+[Windows](WINDOWS.md) draws the pen in a separate window.
 
 See the [workspace map](../README.md#workspace-members) for shared packages and the
 [storage guide](STORE.md) for the file format both platforms use.
@@ -179,37 +180,25 @@ Two things about the *shape* of the mac capture, and they are not the Windows sh
 
 ### 4.2 `platform/pointer.rs` — `SystemPointer`
 
-A **transparent cursor** rather than `NSCursor.hide()`: the hide counter is desktop state (a process
-that ends with it non-zero leaves the whole desktop without a pointer) and it takes the hardware cursor
-plane out of play, which costs a frame when the cursor changes. A 1×1 empty cursor keeps the plane
-active and drawing nothing.
+For a mouse or trackpad, AppKit moves a custom `NSCursor` independently of the canvas frame
+cap and drawable queue. The image uses the shared cursor rasteriser at 1× and 2×, with the
+nib as its hot spot. The cache holds a hover image and a contact image. Position changes
+reuse them. Changes to the tool, colour, size or paper contrast update the affected image.
 
-A `set` is not enough on its own: AppKit re-applies whatever **cursor rect** is under the pointer on a
-`cursorUpdate:`, and GPUI installs one over its whole view and invalidates it whenever its own style
-changes — so the arrow comes back over a window whose ghost says the pointer is the pen's. The answer is
-the one Windows gives `WM_SETCURSOR`: a **local monitor for `NSEventTypeCursorUpdate`** that re-asserts
-the transparent cursor. `pen-macos` asks the "valid only for this event kind" properties (`subtype`,
-`isEnteringProximity`) only of the kinds that carry one — asking them of, say, a `MouseEntered` raises an
-ObjC exception, and an exception cannot unwind through a callback.
+A tablet's pose changes with pressure and tilt. Once Metal submits the pen, AppKit switches
+to a transparent cursor until a frame clears that pose. The window suspends its cursor rects
+while either custom cursor is active. A local `NSEventTypeCursorUpdate` monitor keeps the
+selected image in place if GPUI updates the cursor. Returning to a control restores the rects.
 
 ### 4.3 `platform/ghost.rs` — `GhostFeed`
 
-`Screen` is the whole interface — scale, colour, halo, nib radius, sheet top, suppressed — and
-`cursor.rs` (the lean geometry, `PenCursor`, `nib_radius_for_width`) is platform-free and reused as-is.
-`GhostFeed` is `Send + Sync` because the pen thread offers readings through it; what lives here is the
-*state*, and the rules for when there is nothing to show.
+`Ghost` checks the latest physical position against the toolbar and both bottom controls
+before selecting the cursor. An open palette, chooser or library suppresses both paths.
+The shared `Screen` supplies the active tool and appearance even when the pointer is still.
 
-**The mark itself is drawn by the canvas** (`platform::metal`), in the same pass as the ink — a cursor
-belongs above the ink and **below** the interface, and a window of its own could be neither: it floated
-over the interface, which is what the strategy in `cursor.md` says not to do. So the ghost moved from a
-separate `NSWindow` into the canvas pass. Two lessons that first version taught, both only visible with
-the pen in hand, still apply to anything drawn from it:
-
-* **no implicit animation** — a layer animates `frame` and `contents` for a quarter second by default, so
-  the mark eases toward the nib and reads as lag: set them inside `CATransaction.setDisableActions(true)`;
-* **the lean's sign** — `NSEvent.tilt.y` counts the up-and-down lean the other way round from the shared
-  geometry's convention, so `pen.rs` negates the vertical component as it builds the app's `Reading`,
-  flipped once at the seam; the geometry Windows also uses is untouched.
+A mouse uses device ID zero and has no pressure, tilt or eraser sensor. Tablet samples
+retain their fractional position in Metal. `pen.rs` negates the AppKit tilt's vertical
+component to match the shared convention of positive y towards the bottom of the window.
 
 `cursor_vertices` submits the shared `note_ui::cursor::Mark` in the existing solid
 pass. Metal interpolates the stylus lighting and cast shadow across the triangles.
@@ -246,9 +235,10 @@ leaves `origin`, `zoom` and `scale` out. The one thing that can move while the i
 far. Each of three slots keeps its last command buffer. The renderer checks completion before
 writing the slot's ink, desk and cursor buffers. A busy slot leaves the canvas dirty for a retry.
 
-The window requests a drawable on a worker after preparing ink and page data. Only one request
-can be pending. The UI thread checks for a response without blocking and drops a drawable if its
-size has become stale during resize. Offscreen benchmarks acquire synchronously to measure the wait.
+A worker requests one drawable while the UI thread prepares the ink and page. On a retry
+the UI thread checks the pending request before repeating the uploads. It builds the pen
+mesh only after a drawable of the current size is available. Offscreen benchmarks acquire
+synchronously to measure the wait.
 
 The macOS build embeds a compiled `canvas.metallib` when Xcode provides both `metal` and
 `metallib`. With Command Line Tools alone, or with `CHEAP_NOTE_METAL_SOURCE=1` set at build time,

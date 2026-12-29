@@ -179,8 +179,8 @@ impl Default for Screen {
     }
 }
 
-/// Latest input and screen state for the native cursor. Windows updates
-/// its overlay independently, while Metal submits the mark with the canvas.
+/// Latest input and screen state for the native cursor. The Windows overlay
+/// and AppKit mouse cursor move independently of the ink surface.
 pub trait GhostFeed: Send + Sync {
     /// Offers the newest batch, from the pen thread.
     fn offer(&self, readings: &[Reading]);
@@ -191,7 +191,8 @@ pub trait GhostFeed: Send + Sync {
     fn is_alive(&self) -> bool;
 
     /// For a cursor composited into the ink surface, whether the next canvas
-    /// submission contains the mark. Independent overlay windows use None.
+    /// submission contains a mark. A backend with its own overlay uses None.
+    /// On macOS only the tablet mark requires a canvas submission.
     fn canvas_cursor(&self) -> Option<bool> {
         None
     }

@@ -9,7 +9,7 @@ Before changing a thread or a cache, check the [module map](#9-the-modules-by-jo
 
 The shared UI processes input and prepares the canvas. Each platform draws it, and a background
 writer stores edits. The diagram uses **Windows** names for native services. On [macOS](MACOS.md),
-Metal draws the ghost cursor in the canvas pass. [Windows](WINDOWS.md) uses a separate overlay.
+AppKit moves the mouse image and Metal draws tablet poses. [Windows](WINDOWS.md) uses a separate overlay.
 
 For visible behavior see [View](VIEW.md). For the bytes written to disk see [Storage](STORE.md).
 
@@ -407,9 +407,9 @@ There is one rule that decides what a piece of interface is allowed to be, and t
   tap is answered by distance from the reading's own position rather than by the element under the pointer:
   the pen is captured by the window and never reaches the element tree ([VIEW.md](VIEW.md), §6).
 * The **ghost cursor** draws the active tool at the most recent input position.
-  `note_ui::cursor::Mark` supplies its geometry. Windows uses a separate layered window
-  and macOS draws above the ink in the Metal pass. The system pointer follows the
-  overlay's visibility or the last successful canvas submission. See
+  `note_ui::cursor::Mark` supplies its geometry. The Windows overlay and the macOS mouse
+  cursor share a rasteriser and move independently of canvas frames. On macOS, a tablet
+  pen follows the last successful Metal submission. See
   [The ghost cursor](VIEW.md#the-ghost-cursor) for the tool guides.
 
 The keyboard follows the same idea: the app has no focusable canvas and no text field, so the chords

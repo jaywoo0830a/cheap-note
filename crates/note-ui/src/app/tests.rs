@@ -1807,3 +1807,15 @@ fn cursor_handoffs_bypass_the_cap_only_until_submitted() {
     assert!(super::cursor_handoff(false, Some(true))); // palette closes
     assert!(!super::cursor_handoff(false, None)); // separate overlay
 }
+
+#[test]
+fn independent_cursor_motion_skips_the_canvas_but_never_loses_ink_or_a_tablet_handoff() {
+    use super::needs_pen_frame;
+    for independent in [None, Some(false)] {
+        assert!(!needs_pen_frame(false, false, independent));
+        assert!(needs_pen_frame(true, false, independent));
+    }
+    assert!(needs_pen_frame(false, false, Some(true))); // tablet enters
+    assert!(needs_pen_frame(false, true, Some(true))); // tablet hovers
+    assert!(needs_pen_frame(false, true, Some(false))); // clear last tablet pose
+}

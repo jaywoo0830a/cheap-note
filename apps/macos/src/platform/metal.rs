@@ -2279,6 +2279,21 @@ impl Surface {
             self.in_flight[slot] = None;
         }
 
+        // Overlap a new request with frame preparation. If a previous
+        // request is still waiting on the compositor, skip the uploads
+        // and tessellation until we can submit the latest input.
+        let mut ready = None;
+        if let Some(source) = &mut self.drawables {
+            if source.pending() {
+                ready = source.acquire();
+                if ready.is_none() {
+                    return skip;
+                }
+            } else {
+                source.request();
+            }
+        }
+
         let scale = finite_or_one(canvas.scale);
         let (Some(msaa), Some(stencil)) = (self.multisample(), self.stencil()) else {
             return skip;
@@ -2303,10 +2318,6 @@ impl Surface {
             None
         };
 
-        // Overlap acquisition with the small desk and cursor uploads.
-        if let Some(source) = &mut self.drawables {
-            source.request();
-        }
         let (width, height) = (self.width as f32, self.height as f32);
         let behind = &mut self.desk_vertices;
         behind.clear();
@@ -2323,28 +2334,16 @@ impl Surface {
         for fill in canvas.fills.iter().chain(&canvas.rules) {
             quad(behind, device(fill.rect, scale), fill.colour);
         }
-        let pointer = &mut self.cursor_mesh;
-        pointer.clear();
-        if let Some(mark) = mark {
-            cursor_vertices(pointer, mark, scale);
-        }
-
-        for (vertices, storage) in [
-            (&*behind, &mut self.desk_buffers[slot]),
-            (&*pointer, &mut self.cursor_buffers[slot]),
-        ] {
-            if !vertices.is_empty() {
-                *storage = Self::upload(&self.device, vertices, storage.take()).0;
-                if storage.is_none() {
-                    return skip;
-                }
-            }
+        self.desk_buffers[slot] =
+            Self::upload(&self.device, behind, self.desk_buffers[slot].take()).0;
+        if self.desk_buffers[slot].is_none() {
+            return skip;
         }
 
         // Offscreen tools measure drawable acquisition explicitly.
         let started = Instant::now();
         let drawable = match &mut self.drawables {
-            Some(source) => source.acquire(),
+            Some(source) => ready.or_else(|| source.acquire()),
             None => self.layer.nextDrawable(),
         };
         let waited = started.elapsed();
@@ -2355,6 +2354,18 @@ impl Surface {
         if (target.width(), target.height()) != (self.width, self.height) {
             // A resize overtook the outstanding request.
             return (false, waited);
+        }
+
+        // Only build the measured pen pose for a drawable we can use.
+        let pointer = &mut self.cursor_mesh;
+        pointer.clear();
+        if let Some(mark) = mark {
+            cursor_vertices(pointer, mark, scale);
+            self.cursor_buffers[slot] =
+                Self::upload(&self.device, pointer, self.cursor_buffers[slot].take()).0;
+            if self.cursor_buffers[slot].is_none() {
+                return skip;
+            }
         }
 
         let pass = MTLRenderPassDescriptor::new();

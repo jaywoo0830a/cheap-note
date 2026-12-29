@@ -41,17 +41,10 @@ sheet read as paper on a desk rather than as a rectangle filling a window.
 
 ## 2. The loop
 
-Nothing here polls for pen input. The pen thread pushes readings into a queue, and an async task
-(`start_pen_pump`) *waits on that queue* — not on a timer — takes every batch the instant it lands,
-feeds the ink model, and calls `cx.notify()`. A frame is therefore scheduled exactly when there is
-something new to show, at the rate the pen reports it: 133 Hz, 240 Hz, whatever the digitizer sends,
-with no ceiling taken from any display. The app is idle, and spends nothing, otherwise.
-
-"Something new" is **one** thing: ink that changed. The pen's ghost cursor used to be the other, and it
-has left the frame altogether — a pen held in range without touching lays no ink, and its cursor is
-drawn in a window of its own, fed from the pen thread (see `cursor_overlay`). So a batch that laid no
-ink has nothing to show and no frame is drawn for it — which is what stopped the top of the window
-flickering while writing.
+The pen pump (`start_pen_pump`) waits for a batch of readings, feeds the ink model and
+updates the pointer. It redraws the canvas when the ink or view changes, or when Metal
+needs to show, move or clear a tablet pen. Mouse motion on macOS and movement of the
+Windows overlay alone leave the canvas idle. The display pump retries pending frames.
 
 **The wake draws the canvas itself**, rather than waiting for a frame to. The ink is the one part of a
 canvas that changes between frames, and a frame on this stack is redrawn on every vblank *and* carries
@@ -223,13 +216,11 @@ there is no arrow that means "a pen held at 40 degrees". The system pointer is t
 beside one — and there is no switch for it. Turning the ghost off would leave the pen with no cursor of
 its own at all, which is a state nobody asked for; what the bar's switches turn off is the bar.
 
-**Both directions are re-asserted on every reading, not only when the state flips.** A pen leaving the
-page for the bar or for a pill crosses no state edge — the bar was already an interface a reading ago —
-so a platform that only restored the arrow *on the change* left the transparent cursor over the app's own
-controls until something else happened to replace it, which is a window with no cursor at all exactly where
-a reader needs one. The view decides where the cursor is (`pen_cursor_shows`) on every reading, and both
-platforms answer with a `set` in both directions: the transparent cursor while the ghost is the pen's, the
-arrow while the pen is over a control (`apps/*/platform/{pointer,system_cursor}.rs`).
+The app checks the latest nib position on every reading. Over a toolbar button or a bottom
+control, the system chooses the usual pointer. On the canvas, macOS uses a custom mouse or
+trackpad cursor with the nib as its hot spot. AppKit moves that image even while the next
+canvas frame waits for the GPU. With a tablet, Metal draws the measured pen and the system
+pointer becomes transparent once the pen appears.
 
 The view publishes the tool, ink colour, paper brightness, page-scaled nib radius, control rectangles
 and visibility in `Screen`. A new screen updates the mark even while the pointer stays still.
@@ -242,7 +233,7 @@ A reading supplies position, contact, pressure, tilt and the hardware eraser ove
 | Eraser | A short minus sign | The same mark for the toolbar and physical erasers |
 | Lasso | A single blue point | The same point follows the selection |
 
-`cursor::Mark` produces the same device-pixel geometry for Metal and the Windows overlay.
+`cursor::Mark` supplies the same geometry for Metal, native cursor images and the Windows overlay.
 The tip stays at the fractional input position. The grip and metal nose are a set of
 projected circular sections, lit from the upper left of the sheet. Their heights above
 the paper determine the direction, spread and opacity of the cast shadow. Both native

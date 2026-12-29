@@ -461,12 +461,6 @@ pub struct Settings {
     /// one artefact a reader notices. **Off** is lower latency — the frame goes out the moment it is
     /// drawn rather than at the next scan-out — at the price of that tear, which is the trade
     /// `CHEAP_NOTE_NO_VSYNC` was added to measure before this setting existed.
-    ///
-    /// One platform does not have the choice to make. Windows presents with a sync interval of zero
-    /// always (see `apps/windows/platform/ink_layer/device.rs`), because waiting there measured 47
-    /// presents a second against the 165 the display could take; the setting is stored and honoured as
-    /// far as that platform can, which is not at all, and the status line is where such a difference
-    /// would have to be said if it ever mattered.
     pub vsync: bool,
 
     /// Whether a pen gesture sets aside the hand's own trembling as it moves the sheet.

@@ -220,7 +220,7 @@ fn a_document_opens_from_memory() {
     let _pdfium = exclusive();
 
     let Some(path) = a_one_page_pdf() else {
-        eprintln!("skipping: pdfium.dll is not available");
+        eprintln!("skipping: libpdfium.dylib is not available");
         return;
     };
 
@@ -295,7 +295,7 @@ fn a_zoom_step_returns_to_a_cached_rung() {
     let _pdfium = exclusive();
 
     let Some(path) = a_one_page_pdf() else {
-        eprintln!("skipping: pdfium.dll is not available");
+        eprintln!("skipping: libpdfium.dylib is not available");
         return;
     };
 
@@ -327,7 +327,7 @@ fn the_frame_path_never_rasterises() {
     let _pdfium = exclusive();
 
     let Some(path) = a_one_page_pdf() else {
-        eprintln!("skipping: pdfium.dll is not available");
+        eprintln!("skipping: libpdfium.dylib is not available");
         return;
     };
 
@@ -362,7 +362,7 @@ fn the_least_recently_used_bitmap_goes_first() {
     let _pdfium = exclusive();
 
     let Some(path) = a_one_page_pdf() else {
-        eprintln!("skipping: pdfium.dll is not available");
+        eprintln!("skipping: libpdfium.dylib is not available");
         return;
     };
 
@@ -408,7 +408,7 @@ fn lowering_the_budget_drops_what_does_not_fit() {
     let _pdfium = exclusive();
 
     let Some(path) = a_one_page_pdf() else {
-        eprintln!("skipping: pdfium.dll is not available");
+        eprintln!("skipping: libpdfium.dylib is not available");
         return;
     };
 
@@ -440,7 +440,7 @@ fn a_budget_that_fits_drops_nothing() {
     let _pdfium = exclusive();
 
     let Some(path) = a_one_page_pdf() else {
-        eprintln!("skipping: pdfium.dll is not available");
+        eprintln!("skipping: libpdfium.dylib is not available");
         return;
     };
 
@@ -465,7 +465,7 @@ fn a_budget_that_fits_drops_nothing() {
 /// The whole PDF path end to end: find the library, open a document through the same function
 /// the app uses, and rasterise a page.
 ///
-/// This is the only test that needs `pdfium.dll`. It skips itself when the library is not
+/// This is the only test that needs `libpdfium.dylib`. It skips itself when the library is not
 /// present — a missing optional DLL is a supported state, not a test failure — so the suite
 /// stays meaningful on a machine without the vendored library.
 ///
@@ -478,7 +478,7 @@ fn a_document_round_trips_through_pdfium_and_renders() {
     let _pdfium = exclusive();
 
     let Some(path) = a_one_page_pdf() else {
-        eprintln!("skipping: pdfium.dll is not available");
+        eprintln!("skipping: libpdfium.dylib is not available");
         return;
     };
 
@@ -548,7 +548,7 @@ fn a_sliced_render_is_the_whole_page() {
     let _pdfium = exclusive();
 
     let Some(path) = a_one_page_pdf() else {
-        eprintln!("skipping: pdfium.dll is not available");
+        eprintln!("skipping: libpdfium.dylib is not available");
         return;
     };
 
@@ -601,7 +601,7 @@ fn a_slice_with_no_budget_renders_nothing() {
     let _pdfium = exclusive();
 
     let Some(path) = a_one_page_pdf() else {
-        eprintln!("skipping: pdfium.dll is not available");
+        eprintln!("skipping: libpdfium.dylib is not available");
         return;
     };
 
@@ -661,7 +661,7 @@ fn an_abandoned_render_is_counted_and_forgotten() {
     let _pdfium = exclusive();
 
     let Some(path) = a_one_page_pdf() else {
-        eprintln!("skipping: pdfium.dll is not available");
+        eprintln!("skipping: libpdfium.dylib is not available");
         return;
     };
 
@@ -697,7 +697,7 @@ fn a_documents_outline_is_read_with_its_pages() {
     let _pdfium = exclusive();
 
     let Some(path) = the_contents_pdf() else {
-        eprintln!("skipping: pdfium.dll is not available");
+        eprintln!("skipping: libpdfium.dylib is not available");
         return;
     };
 
@@ -748,7 +748,7 @@ fn a_document_without_an_outline_has_none() {
     let _pdfium = exclusive();
 
     let Some(path) = a_one_page_pdf() else {
-        eprintln!("skipping: pdfium.dll is not available");
+        eprintln!("skipping: libpdfium.dylib is not available");
         return;
     };
 
@@ -819,7 +819,7 @@ fn a_page_turned_by_the_document() -> Vec<u8> {
 fn the_rotation_handed_to_pdfium_is_the_readers_turn() {
     let _pdfium = exclusive();
     if !crate::pdfium::available() {
-        eprintln!("skipping: pdfium.dll is not available");
+        eprintln!("skipping: libpdfium.dylib is not available");
         return;
     }
 

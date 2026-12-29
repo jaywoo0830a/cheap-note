@@ -1,65 +1,8 @@
-//! The seam: what the view needs from whatever machine it is running on.
+//! Native services used by the view.
 //!
-//! ## What is on each side
-//!
-//! Everything this crate does is written once — the bar, the home screen, the sheet, the gestures, the
-//! page cache, the ink model, the frame loop. What it cannot write once is the operating system, and
-//! there is very little of that which the view actually needs:
-//!
-//! | Trait | What the view asks | What Windows answers with |
-//! |---|---|---|
-//! | [`PenSource`] | what the pen has read, and how well | `pen-windows`, on a thread of its own |
-//! | [`GhostFeed`] | draw the nib's mark at the pen's angle, now | a layered window above everything |
-//! | [`SystemPointer`] | get the system pointer out of the way, or back | `SetCursor` in a subclass |
-//! | [`InkSurface`] | paint the desk, the paper and the ink | a Direct2D surface under GPUI's |
-//! | [`SystemStats`] | what this process is costing the machine | the process's own counters |
-//!
-//! A platform is one implementation of each, assembled by [`Platform`] and handed to
-//! [`crate::run`]. That is the whole of what a second platform has to write: no element tree, no
-//! gesture, no page, no stroke.
-//!
-//! ## Why the traits are declared here rather than in a crate of their own
-//!
-//! Because two of them name types this crate owns — [`InkSurface`] is handed a
-//! [`Canvas`](crate::ink_layer::Canvas), which is what the view *built*, and [`GhostFeed`] is offered
-//! [`Reading`](crate::input::Reading)s, which is what the view's model reads. A separate trait crate
-//! would have to depend on this one to name them, which is the same dependency with an extra step.
-//! What matters is the direction, and it is one way: a platform crate depends on the view, and the
-//! view never depends on a platform.
-//!
-//! ## What a platform may not assume
-//!
-//! **That it draws behind the window.** Windows can compose a second renderer under GPUI's surface,
-//! which is why the canvas here is fast; macOS has no equivalent, so a macOS canvas will hand GPUI a
-//! texture instead. The view does not care — it says what to draw — and that difference is exactly
-//! what the seam is for.
-//!
-//! ## Why these five are trait objects and not generics
-//!
-//! Item 12 of *Effective Rust* weighs the two, and the seam is the one place in this crate where the
-//! answer is trait objects rather than a generic parameter, for reasons that are worth writing down
-//! because the default elsewhere is the reverse:
-//!
-//! * **There is exactly one implementation per platform, chosen at run time.** A generic
-//!   `run<P: PenSource>(pen: P)` would monomorphise the whole application — the bar, the home screen,
-//!   the sheet, every gesture — once per platform, for a type the caller picks when it *starts*. The
-//!   trait object erases it at the one boundary that really is dynamic, and leaves every frame path
-//!   typed. That is the trade Item 12 describes: `dyn` where the choice is late, generics where the
-//!   hot code is.
-//! * **A platform gives the view `Option<Box<dyn InkSurface>>` and friends.** There can be *no*
-//!   canvas (see [`Platform::ink`]), and a generic parameter cannot be absent; the alternative is an
-//!   `Option<impl InkSurface>` in a struct field, which does not exist without boxing anyway.
-//! * **The objects are collected into one struct and handed over once.** [`Platform`] is assembled by
-//!   an [`Installer`] and then read by the frame loop, so the virtual call happens a handful of times
-//!   per frame spread across several trait methods — not once per stroke, which is the shape where
-//!   monomorphisation would have paid.
-//!
-//! The traits are all *object safe* on purpose, and that is a constraint on how they may grow: a
-//! method that returned `Self`, took `self` by value, or had a generic parameter would make the trait
-//! unusable as `dyn`, and the fix would be `where Self: Sized` — which is Item 12's escape hatch and
-//! also its warning that the method is then unreachable through the box. `SystemStats::surface_bytes`
-//! and `InkSurface::honours_vsync` are provided methods with default bodies, which is Item 13: a
-//! platform answers only what it can, and the seam does not require five implementations of nothing.
+//! The macOS installer connects pen-macos to the input queue, AppKit to
+//! the mouse cursor, and Metal to the canvas and tablet cursor. The view
+//! publishes tool and control geometry to both cursor paths.
 
 use std::sync::Arc;
 
@@ -96,13 +39,6 @@ pub struct Screen {
     /// Published for the same reason the colour is — the view is the only thing that knows the pen's
     /// weight — and it is what makes the mark a preview of the ink rather than a point.
     pub nib_radius: f32,
-    /// The line the ghost is drawn below, in physical client pixels: the bar's own bottom edge, as the
-    /// view measured it (`NoteApp::bar_edge`).
-    ///
-    /// It is the same line the ink is refused above and the system pointer is the cursor on — one line,
-    /// three consumers. A ghost drawn below a different line than the ink obeys is a cursor pointing at
-    /// a page the pen cannot write on, or an arrow over a place the ghost says is the pen's.
-    pub sheet_top: f32,
     /// The boxes drawn over the sheet, in physical client pixels: the bar's, and the two pills at the
     /// desk's foot.
     ///
@@ -172,30 +108,20 @@ impl Default for Screen {
             dark_paper: false,
             tool: crate::ink::Tool::Pen,
             nib_radius: crate::cursor::NIB_RADIUS_MIN,
-            sheet_top: 0.0,
             controls: ControlRects::default(),
             suppressed: true,
         }
     }
 }
 
-/// Latest input and screen state for the native cursor. The Windows overlay
-/// and AppKit mouse cursor move independently of the ink surface.
+/// Latest input and screen state for the native mouse and tablet cursors.
 pub trait GhostFeed: Send + Sync {
-    /// Offers the newest batch, from the pen thread.
     fn offer(&self, readings: &[Reading]);
-    /// Publishes what the frame knows about the screen: its display and interface scales, its colours,
-    /// the bar's edge.
     fn set_screen(&self, screen: Screen);
-    /// Whether the ghost's own window is still there to draw into.
-    fn is_alive(&self) -> bool;
-
-    /// For a cursor composited into the ink surface, whether the next canvas
-    /// submission contains a mark. A backend with its own overlay uses None.
-    /// On macOS only the tablet mark requires a canvas submission.
-    fn canvas_cursor(&self) -> Option<bool> {
-        None
-    }
+    /// Whether the next canvas submission contains a tablet mark.
+    fn canvas_cursor(&self) -> bool;
+    /// Whether the submitted pose still needs a frame after input stops.
+    fn cursor_animating(&self) -> bool;
 }
 
 /// Hides the system pointer while the pen has a cursor of its own, and gives it back when it does not.
@@ -203,15 +129,7 @@ pub trait GhostFeed: Send + Sync {
 /// Driven by the ghost rather than by the pen's range on purpose: hiding the pointer with nothing
 /// drawn in its place would leave the window with no cursor at all.
 pub trait SystemPointer {
-    /// Follows the pen: `true` while a ghost is on screen, `false` when the pointer is the cursor again.
-    ///
-    /// `true` is a **state, not an event**: while it holds, the system pointer has to stay out of the
-    /// way until the next `false`. The view calls this on every pen reading and whenever the line the
-    /// ghost is drawn below moves (a bar shown or hidden, a window resized), and it does not call again
-    /// in between — so a platform whose pointer can be put back by the system itself has to answer
-    /// that on its own. Windows answers its window's `WM_SETCURSOR` for as long as the flag is set;
-    /// macOS watches `NSEventTypeCursorUpdate`, because AppKit re-applies the cursor rect under the
-    /// pointer and a `set` that hopes to be last loses to it. A plain `set` is not enough on either.
+    /// Keep the pointer hidden while a tablet cursor is on the canvas.
     fn follow(&mut self, pen_has_its_own_cursor: bool);
 }
 
@@ -232,7 +150,7 @@ pub trait SystemPointer {
 ///
 /// ## Cost, and why the caller must not call it often
 ///
-/// On both platforms this reads the process's own counters, which is cheap but not free — measured at
+/// This reads the process's own counters, which is cheap but not free — measured at
 /// tens to a couple of hundred microseconds depending on the platform's bookkeeping. It is therefore
 /// sampled on the once-a-second status refresh (`STATUS_REFRESH_INTERVAL`) and never per frame, and the
 /// app does not ask at all while the status line is hidden.
@@ -272,8 +190,7 @@ pub trait SystemStats {
     ///
     /// The figure covers the **package**, not the process, which is why the report names its scope
     /// separately from the meter's: a package counter sees every core whether or not this process used
-    /// them, and a meter at the wall sees the whole machine. Windows answers `None` here — there is no
-    /// standard user-mode API for package energy — and reads a meter instead, or reports CPU time.
+    /// them, and a meter at the wall sees the whole machine.
     fn energy_uj(&mut self) -> Option<u64> {
         None
     }
@@ -291,22 +208,7 @@ pub trait InkSurface {
 
     /// Whether frames wait for the display's own clock before they are shown.
     ///
-    /// A surface whose platform offers no such choice ignores this rather than failing: the setting is
-    /// stored with the note on every platform, and Windows presents at a sync interval of zero for
-    /// reasons of its own (see `apps/windows/platform/ink_layer/device.rs`). Called when the setting
-    /// moves and once at install, so a surface never has to guess what the note wanted.
     fn set_vsync(&mut self, on: bool);
-
-    /// Whether this surface can honour [`Self::set_vsync`] at all.
-    ///
-    /// `true` is the default, because a surface that has no opinion keeps the switch visible and
-    /// keeps the old behaviour. Windows answers `false`: its canvas presents at a sync interval of
-    /// zero on purpose, so a V-Sync switch there would be a control that does nothing. The setting
-    /// is still stored with the note — it travels between machines — but the bar only offers it
-    /// where pressing it can have an effect (see `NoteApp::honours_vsync`).
-    fn honours_vsync(&self) -> bool {
-        true
-    }
 }
 
 /// Where the pen's readings come from.
@@ -333,8 +235,7 @@ pub trait PenSource {
 
 /// Everything the platform gave the view, in one place: what the window is built with.
 ///
-/// Assembled by an [`Installer`], held by the app, and dropped with it — which is what stops the pen
-/// thread and closes the ghost's window.
+/// Assembled by the installer and dropped with the app.
 pub struct Platform {
     /// The canvas the ink is drawn on, when one could be installed.
     ///
@@ -345,17 +246,6 @@ pub struct Platform {
     pub ghost: Option<Arc<dyn GhostFeed>>,
     /// The pointer hook, when one could be installed.
     pub pointer: Option<Box<dyn SystemPointer>>,
-    /// Whether a line-based scroll — a mouse wheel — moves the sheet.
-    ///
-    /// The view's rule is that a trackpad reports pixels and a wheel reports lines, and that only
-    /// pixels are the distance the sheet already pans in (see `NoteApp::on_scroll`). A platform
-    /// whose wheel is the ordinary way to scroll a page answers `true`; the view then reads a line
-    /// as `WHEEL_PAN_PER_LINE` logical pixels. A platform whose trackpad is the pointer the rule was
-    /// written for answers `false`, and a wheel stays unread.
-    ///
-    /// A field rather than a `cfg`: the wheel rule is about what this machine's users scroll with,
-    /// and `note-ui` may not name an operating system (`doc/MACOS.md` §6).
-    pub wheel_pans: bool,
     /// The pen. Always there, because a pen that cannot be read is a pen that draws with the mouse —
     /// a service that says so in its status rather than an absence to handle everywhere.
     pub pen: Box<dyn PenSource>,

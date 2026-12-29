@@ -5,7 +5,7 @@
 //! A note is a folder, and a folder cannot say *how recently* it was written in without being
 //! opened — and opening forty of them at launch is forty databases to read before the first frame.
 //! So the app keeps one small index of what it has opened, beside the notes themselves:
-//! `%LOCALAPPDATA%\cheap-note\recent.json`, a sibling of the `notes` folder.
+//! `~/Library/Application Support/cheap-note/recent.json`.
 //!
 //! Not inside a note's settings: every setting that travels with a note belongs to that note (see
 //! [`crate::settings`]), while this index is about *every* note and belongs beside them. The one

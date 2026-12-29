@@ -153,11 +153,7 @@ fn reading_of(reading: &pen_macos::Reading) -> Reading {
         // this is a physical client pixel, which is what the view divides by its own scale.
         pixel: Point::new(reading.x, reading.y),
         pressure: reading.pressure,
-        // AppKit counts the up-and-down lean the other way round from the convention the cursor geometry is
-        // written in — `note_ui::cursor` has a positive `y` tilting the body towards the *bottom* of the
-        // window, which is what a `NSEvent` on the Windows side of the port gives it. The vertical part is
-        // therefore flipped here, once, at the seam: the shared geometry stays as it was written and tested,
-        // and nothing else in the app reads tilt for geometry.
+        // AppKit tilt points up. The cursor's positive y points down the window.
         tilt: reading.tilt.map(|tilt| Tilt::new(tilt.x, -tilt.y)),
         inverted: reading.eraser,
         eraser: reading.eraser,

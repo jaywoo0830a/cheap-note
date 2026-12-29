@@ -450,7 +450,7 @@ pub fn to_contract(report: &Report, platform: &'static str) -> crate::report::Re
     }
 
     // Whether the GPU column was measured is a fact about the *rows*, not about the platform: macOS
-    // reports the ledger and Windows does not, but a headless run may still read zero here. Declaring a
+    // reports the ledger, but a headless run may still read zero here. Declaring a
     // column unmeasured while its cells hold numbers would be a claim the table contradicts.
     if report.steps.iter().all(|step| step.surface_bytes.is_none()) {
         contract = contract.unmeasured("gpu", "no graphics ledger was reported");

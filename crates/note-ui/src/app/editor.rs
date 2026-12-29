@@ -523,15 +523,13 @@ impl NoteApp {
                 rems(7.5),
                 cx,
             ))
-            .when(self.honours_vsync(), |row| {
-                row.child(setting_switch(
-                    "vsync",
-                    "V-Sync",
-                    self.settings.vsync,
-                    cx,
-                    Self::set_vsync,
-                ))
-            })
+            .child(setting_switch(
+                "vsync",
+                "V-Sync",
+                self.settings.vsync,
+                cx,
+                Self::set_vsync,
+            ))
             .child(self.chooser(
                 "chooser-memory",
                 "Memory",

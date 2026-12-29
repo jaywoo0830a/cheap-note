@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 //! The lock, between real processes.
 //!
 //! ## Why this test starts a process to hold a lock
@@ -87,17 +89,6 @@ fn hold() {
 /// so a line written to the inherited standard output can be delivered to the capture and never to it.
 /// Standard error is the stream this file controls end to end, and a handshake is a message rather than
 /// a report: the parent reads it from there, and the child's `--nocapture` is not asked to sort it out.
-#[cfg(windows)]
-fn say(line: &str) {
-    use std::io::Write as _;
-    let mut error = std::io::stderr();
-    let _ = writeln!(error, "{line}");
-    let _ = error.flush();
-}
-
-/// See the other `say`: this one points the child's standard output at its standard error, so the line
-/// goes down the pipe the parent owns whatever libtest has done with the test's own output.
-#[cfg(unix)]
 fn say(line: &str) {
     use std::io::Write as _;
 

@@ -7,187 +7,71 @@ Start with the [system diagram](#1-the-shape-in-one-picture), then follow a
 Before changing a thread or a cache, check the [module map](#9-the-modules-by-job) and
 [invariants](#11-invariants-worth-knowing-before-touching-anything).
 
-The shared UI processes input and prepares the canvas. Each platform draws it, and a background
-writer stores edits. The diagram uses **Windows** names for native services. On [macOS](MACOS.md),
-AppKit moves the mouse image and Metal draws tablet poses. [Windows](WINDOWS.md) uses a separate overlay.
+The UI processes input and prepares the canvas. [AppKit](MACOS.md) moves the mouse image,
+Metal draws ink and tablet poses, and a background writer stores edits.
 
 For visible behavior see [View](VIEW.md). For the bytes written to disk see [Storage](STORE.md).
 
 ## 1. The shape, in one picture
 
 ```mermaid
-flowchart TB
-    pen(["the pen reporting: WM_POINTER"]) --> capture
-    user(["the mouse and the keyboard"]) --> tree
-    file(["a PDF on disk"]) --> slice
-
-    subgraph WT["the window thread — GPUI's main thread"]
-        capture["the pen capture<br/>in the WndProc, 2-5 µs a message"]
-        pump["the pen pump<br/>an async task that waits on the inbox"]
-        model["InkDocument<br/>strokes, undo, erase"]
-        describe["the canvas description<br/>desk, paper, page, ink"]
-        tree["the element tree<br/>bar, pills, screens"]
-        slice["the page being rasterised<br/>one slice a wake"]
-        house["the housekeeping pump<br/>every 1 ms"]
-        layer["the ink layer's draw"]
-        guirend["GPUI's renderer"]
-    end
-
-    subgraph PT["the pen thread — pen-windows"]
-        stream["the stream reader<br/>parks on the pen's ring"]
-        tap["the tap"]
-        inbox["the inbox"]
-    end
-
-    writer["the note writer thread<br/>SQLite: append, compact, checkpoint, export"]
-    ghost["the ghost cursor's window<br/>a layered window, above everything"]
-    screen["the screen"]
-
-    capture -- a ring --> stream
-    stream --> inbox
-    stream --> tap
-    tap -. the pen's position, now .-> ghost
-    inbox -- an Arc --> pump
-    pump --> model
-    model -- a batch of strokes --> writer
-    model --> describe
-    describe --> layer
-    tree --> guirend
-    layer --> screen
-    guirend --> screen
-    slice --> describe
-    house --> slice
-    house -- ink still in memory --> writer
-    writer -. reports, an export done or a failure .-> house
+flowchart TD
+    events["AppKit events"] --> capture["pen-macos"]
+    capture --> pen["PenService"]
+    pen --> ghost["Ghost"]
+    pen --> queue["PenInbox"]
+    queue --> model["NoteApp and InkDocument"]
+    model --> writer["Background writer"]
+    writer --> db[("SQLite note")]
+    model --> canvas["Canvas description"]
+    canvas --> metal["Metal layer"]
+    model --> controls["GPUI controls"]
+    controls --> ghost
+    ghost --> mouse["AppKit mouse image"]
+    ghost --> tilt["Tablet cursor pose"]
+    tilt --> metal
+    pdf["PDFium page cache"] --> canvas
 ```
 
-Four things run the whole app:
+AppKit dispatches events on the main thread. The capture callback wakes the ink pump through
+`PenInbox`. The document and writer paths below describe the work kept outside the drawing loop.
 
-| Thread | Owns | What it must never do |
+## 2. Window and cursor layers
+
+| Content | Owner | Update |
 |---|---|---|
-| **The window thread** (GPUI's main thread) | the window procedure — including the pen capture — every element tree, the ink model, the canvas description, the ink layer's draw and present, PDF slices, the note's in-memory state | touch the disk; wait for a display; wait for a frame |
-| **The pen thread** (`pen-windows`) | the pen stream: parks on it, groups readings into batches, hands each batch to whoever taps, fills the inbox | draw anything but the ghost cursor |
-| **The note writer thread** (`note::NoteWriter`) | the note's SQLite connection: batch writes, compaction, checkpoints, exports | touch anything the window thread owns |
-| **Rayon's pool** | decompressing a page's chunks on the read path | anything else |
+| Desk, sheet, PDF, ink and tablet pen | Metal | Canvas submission |
+| Toolbar, lists, palette and bottom controls | GPUI | Interface frame |
+| Mouse and trackpad pen image | AppKit | Native cursor motion |
 
-What crosses between them is deliberately dull, because every crossing is a place a frame could wait:
-
-| Crossing | What is handed over | How |
-|---|---|---|
-| pen thread → window thread | one batch of readings and how long its newest waited | an `Arc` inbox and an async `wait()`, never a poll |
-| pen thread → the ghost cursor | the same batch, before the inbox | one `Arc` tap, called from the pen thread |
-| window thread → note writer | an append, a compaction, a checkpoint, an export | a queue of jobs; the caller never waits |
-| note writer → window thread | what the writer has to say — an export finished, a write that failed | drained by the housekeeping pump, shown in the status line |
-| window thread → GPU | the canvas: rectangles, colours, and the strokes | an `Arc` of finished strokes, plus one description per draw |
-
-## 2. One window, three renderers
-
-The window is a single GPUI window, and it is asked for with a **transparent** background
-(`main.rs`). That is not decoration: the canvas is not painted by GPUI at all, so the pixels GPUI
-leaves alone have to be see-through for the layer behind them to show.
-
-GPUI draws its window into a swap chain of its own and hands it to DirectComposition as the
-**topmost** visual of a target made for the window handle. The window carries
-`WS_EX_NOREDIRECTIONBITMAP`, so that visual is the whole of the window's content. The canvas layer
-makes a *second* target for the same handle, with `topmost = false`, and its visual lands **behind**
-GPUI's. That one assumption — a `topmost = false` target renders behind a window whose content is a
-topmost one — is what the whole canvas rests on (see `apps/windows/src/platform/ink_layer/device.rs`).
-
-```mermaid
-flowchart TB
-    surface["the ink layer's visual<br/>the desk, the paper, the ink<br/>a second target for the same window, topmost = false"] --> gui["GPUI's visual<br/>the bar, the pills, the lists, the text<br/>the window's own content"]
-    gui --> ghost["the ghost cursor's window<br/>a layered window of its own"]
-    ghost --> eyes(["what the eye sees"])
-```
-
-Painted back to front, in that order:
-
-| What | Drawn by | Where it is | Why there |
-|---|---|---|---|
-| the bar, the pills, the lists, the dialogs, the text | GPUI (lyon, every frame) | the window's own content | an interface is a handful of rectangles and a line of text; a frame is the right unit for it |
-| the desk, the page's shadow, the sheet, the ruling, the page's bitmap, the ink | the app's own Direct2D layer | composed *behind* GPUI's content | the ink is not re-submitted per frame: a stroke is built once when it closes and baked once into a geometry realization |
-| the pen's ghost cursor | `UpdateLayeredWindow`, over a 32-bit DIB | a layered window of its own, above the app window | a cursor is a position, and a frame is one frame too late for one |
-
-Three renderers rather than one, because their costs are not comparable — and both departures were
-measured before they were made:
-
-* **The canvas left.** With the ink painted as GPUI elements, a page of 370 strokes held ~33 fps with
-  `paint` at 9.3 ms where an empty page held 143 fps at 0.0 ms; a cached scene moved `paint` to `0.00`
-  and left the frame rate where it was, because the engine still replays and re-uploads whatever the
-  cache hands it. The cost was in the engine's per-frame work, not in this app's paint callback — so
-  the fix was to stop asking it to paint the ink at all.
-* **The cursor left.** A pointer that follows the pen is the one thing on screen whose whole meaning is
-  *now*; inside the frame it moved at the frame rate, behind the pen's own reporting rate.
-
-What the arrangement costs is stated plainly in `main.rs`: a window whose background it does not own
-cannot have subpixel text rendering, so the interface is drawn in grayscale antialiasing.
+The window background is transparent. Metal draws into a `CAMetalLayer` underneath the
+interface. The cursor and ink share the sheet's backing scale. Control rectangles are published
+in physical pixels, so a hit test uses the original nib position even on a Retina display.
 
 ### The canvas layer's own pieces
 
-| File | Job |
+| File under `apps/macos/src/platform/` | Responsibility |
 |---|---|
-| `apps/windows/src/platform/ink_layer/device.rs` | the Direct3D 11 device, the composition swap chain, the visual behind GPUI's, and the resize |
-| `apps/windows/src/platform/ink_layer/render.rs` | Direct2D: the geometry each stroke is baked into, the ruling, the page's bitmap, and the present |
-| `crates/note-ui/src/ink_layer/canvas.rs` | what the app hands over: rectangles, colours, and the ink — all in *logical* window pixels, with the scale travelling alongside |
-| `apps/windows/src/platform/ink_layer/mod.rs` | the layer as the view sees it through the seam: install it, describe a canvas to it (`InkSurface::draw`), and the window plugin that leaves the surface unpainted |
-
-A GPU is **required**: there is no software renderer here and no WARP device to make. A machine that
-cannot give Direct3D 11 a hardware device cannot run this app at all — which is already true of the
-window itself, since GPUI asks for the same device and has no software path either. What
-`InkLayer::install` reports in that case is why, once, at startup.
+| `canvas.rs` | Attach the layer to the view and pass each canvas and tablet mark to Metal |
+| `drawables.rs` | Acquire drawables without blocking the input callback |
+| `metal.rs` | Cache ink geometry, draw the page, ink and cursor, and present the frame |
+| `pointer/image.rs` | Rasterise and cache native hover and contact images |
 
 ## 3. A reading, from the digitizer to the screen
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant D as the digitizer
-    participant W as the window thread
-    participant P as the pen thread
-    participant G as the ghost cursor's window
-    participant U as the pen pump
-    participant L as the ink layer
-    participant C as the compositor
-    participant N as the note writer
-
-    D->>W: WM_POINTER, 2-5 µs a message
-    W->>W: the capture copies it into a ring
-    P->>P: read parks until the pen reports
-    P->>P: group the readings into a batch, stamp its wait
-    P->>G: the tap, so the ghost is where the pen is now
-    G-->>C: UpdateLayeredWindow
-    P->>U: fill the inbox
-    U->>U: take the batch whole, and record pump and pen latency
-    U->>U: the ink model consumes the readings, by edges, resampling and width
-    U->>N: append the finished strokes: 200 strokes or 500 ms
-    U->>L: draw the canvas
-    L->>C: Present
-    Note over C: the newest canvas it is given is the one it shows, and the rest are dropped
-    U->>U: cx.notify, so a frame is scheduled too
-    Note over W: the frame redraws the chrome, and the canvas with it
-```
-
-Four things about that path are deliberate, and each one is a number:
-
-* **The pump waits on the inbox, not on a timer.** A batch is acted on the instant it lands, so the
-  app is woken by the pen and by nothing else — 133 Hz, 240 Hz, whatever the digitizer sends. `pump`
-  in the status line is the gap between two wakes, and it is the honest measure of the ink's rate.
-  Measured while writing: `pump 11.73 ms (85/s)` against a digitizer reporting ~500 readings a
-  second, which is what a pump sharing a thread with the interface's own redrawing looks like.
-* **The pump draws the canvas itself.** The ink is the one part of a canvas that changes between
-  readings, and a frame on this stack is redrawn on every vblank *and* carries the whole interface
-  with it: measured at 0.89 ms of this app's own work inside a 9.6 ms interval, the rest of the
-  interval being the window's own drawing. A present of the canvas alone is about a millisecond
-  (`canvas 0.77 ms` while writing), and `present` — the gap between two presents — is the rate the
-  ink actually reaches the screen at.
-* **The ink is handed over as soon as it is drawn, never after waiting for the compositor.** A
-  waitable frame-latency object was tried and made the ink *worse*: it made every present wait for the
-  compositor to take the last one, which measured `present 21.16 ms (47/s)` where the frames it
-  replaced had reached the screen a hundred times a second on a 165 Hz panel. The compositor shows the
-  newest canvas it is given and drops the rest, and a dropped frame costs its own draw — 0.3–1 ms —
-  which is far cheaper than a wait on every present.
-* **Nothing in that path touches the disk.** The strokes go to the writer's queue; a commit is
-  invisible from here (see [STORE.md](STORE.md)).
+1. `pen.rs` converts each AppKit event into a `Reading`. It offers the same reading to
+   `Ghost` and the pen inbox. The ink queue retains the original position, pressure and tilt.
+2. The input pump consumes queued samples. The first contact determines whether the nib
+   is writing, controlling a gesture or pressing a control.
+3. `draw_canvas` describes the latest ink when it changes or a tablet mark needs updating.
+   The mouse can move without a canvas submission. When the cursor switches between AppKit
+   and Metal, the handoff waits for a successful submission.
+4. At draw time `Ghost` uses the newest nib position, pressure and contact state. Its
+   [tilt filter](../apps/macos/src/platform/ghost/tilt.rs) smooths only the displayed lean
+   and bearing, including turns across the ±180° boundary. A different device starts fresh.
+5. A missing drawable leaves the canvas dirty. The display pump retries under the selected
+   frame cap and continues a pending tilt change after input stops. Once settled, a still
+   cursor requests no further frames.
 
 ### What the *frame* is still for
 
@@ -196,11 +80,6 @@ does not own — the bar, the pills, the lists — and it is what re-describes t
 sheet's geometry (zoom, pan, page, paper) is decided while an element tree is being built. So a frame
 draws the canvas too, with the same description the pump would have built, and the two calls are the
 same function (`NoteApp::draw_canvas`).
-
-What a frame is *not* for is the ghost cursor, and it never has been since the overlay moved out: a
-reading that lays no ink — a pen in range, a hover, a resample that dropped everything — changes
-nothing on screen, and no frame is drawn for it. That is what stopped the top of the window flickering
-while writing.
 
 ## 4. The rest of the time: the housekeeping pump
 
@@ -379,11 +258,8 @@ sequenceDiagram
 
 ## 8. The bar, the screens, and the ghost cursor
 
-There is one rule that decides what a piece of interface is allowed to be, and the pen is why:
-
-> **The pen obeys a line or a state — never a rectangle.** `pen-windows` delivers a raw `WM_POINTER`
-> stream, and nothing in the drawing layer can stand between it and the page, so the app refuses the
-> pen itself.
+AppKit delivers readings independently of GPUI hit testing. The view publishes the active
+screen and measured controls to the cursor feed so the nib and ink use the same boundaries.
 
 * Above `bar_edge()` the reading is a press on a control, below it is ink. The edge is the bar's *real*
   bottom edge, observed from the frame, because only the toolkit knows how the bar wrapped. No ink
@@ -400,22 +276,17 @@ There is one rule that decides what a piece of interface is allowed to be, and t
   the note's marked pages, the document's contents. While one is in front, the app is in a state, and
   the pen lays no ink at all. Two of these screens are deliberate twins — same list, same keys, same
   right-click menu — because a person who has used one has used both.
-* The **palette at the pen** (`Ctrl+Shift+C`) is the fourth kind, and the one that is neither a line nor a
+* The **palette at the pen** (`⇧⌘C`) is the fourth kind, and the one that is neither a line nor a
   screen: the frame draws it over the sheet — a ring of the tool's colours around the tools in hand — and it
   is a *state* like a screen, because the pen writes nothing while it is up and a reading that lands on a
   colour is the choice. It is the one control the pen is aimed at rather than written on, which is why the
   tap is answered by distance from the reading's own position rather than by the element under the pointer:
   the pen is captured by the window and never reaches the element tree ([VIEW.md](VIEW.md), §6).
 * The **ghost cursor** draws the active tool at the most recent input position.
-  `note_ui::cursor::Mark` supplies its geometry. The Windows overlay and the macOS mouse
-  cursor share a rasteriser and move independently of canvas frames. On macOS, a tablet
-  pen follows the last successful Metal submission. See
+  `note_ui::cursor::Mark` supplies the geometry for AppKit and Metal. See
   [The ghost cursor](VIEW.md#the-ghost-cursor) for the tool guides.
 
-The keyboard follows the same idea: the app has no focusable canvas and no text field, so the chords
-that are the *app's* (undo, redo, `Ctrl+N`, `Ctrl+O`, `Ctrl+S`, `Ctrl+B`, `Ctrl+M` — written here in
-Windows spelling, because the bindings are on GPUI's *secondary* modifier, which is `⌘` on macOS) are
-registered as
+The app registers global shortcuts (⌘N, ⌘O, ⌘S, ⌘B and ⌘M) as
 actions and global handlers, while the keys a *list* needs (arrows, Enter, Escape, typing into its
 search box) belong to the list that has the focus. One rule hands the focus over —
 `claim_sheet_keyboard`, which runs on the single frame that a screen changed — because the alternative
@@ -424,7 +295,7 @@ swallows the note's keys entirely (it did, from opening a note until a rename).
 
 ## 9. The modules, by job
 
-The two portable crates serve both apps. The macOS app also uses `apps/macos/pen-macos`.
+The macOS app uses the two portable crates and `apps/macos/pen-macos`.
 The apps share [Pdfium staging](../apps/shared/pdfium.rs) and [process sampling](../apps/shared/process.rs).
 
 | Module (`crates/note-ui`) | Job |
@@ -469,16 +340,15 @@ The apps share [Pdfium staging](../apps/shared/pdfium.rs) and [process sampling]
 | `error` | the error type every fallible boundary returns |
 | `platform` | the seam: `PenSource`, `GhostFeed`, `SystemPointer`, `InkSurface`, `Platform`, `Installer` |
 
-The **platform** modules are the other half — each implements those traits and is imported by nothing
-above the seam:
+The native modules live under `apps/macos/src/`.
 
-| Module (`apps/windows`) | Module (`apps/macos`) | Job |
-|---|---|---|
-| `pen` | `platform::pen` | the pen capture and its thread/inbox |
-| `cursor_overlay` | `platform::ghost` + `platform::metal` | where the ghost is, and drawing it above the ink |
-| `system_cursor` | `platform::pointer` | putting the system pointer away while the ghost is up |
-| `ink_layer` (Direct2D) | `platform::canvas` + `platform::metal` (Metal) | the desk, the sheet, the page and the ink |
-| `main` | `main` | the window, the theme, the key bindings, and the command line |
+| Module | Job |
+|---|---|
+| `platform::pen` | Pen capture and input queue |
+| `platform::ghost` | Cursor visibility and tablet tilt |
+| `platform::pointer` | Native mouse images and cursor handoffs |
+| `platform::canvas` and `platform::metal` | Desk, sheet, page, ink and tablet rendering |
+| `main` | Command line and application entry point |
 
 ## 10. What is measured
 
@@ -522,12 +392,10 @@ See [the status line](VIEW.md#the-status-line) for scheduling and [STATUS.md](ST
    note, and what the button writes is the single file a person carries.
 8. **Ink is written as it is laid.** Nothing is ever held only in memory, so there is no unsaved state
    to lose and no command that can lose it.
-9. **The pen obeys a line or a state, never a rectangle** (§8), and the same is true of the menu that
-   decides whether the ghost cursor is drawn.
+9. **Ink and cursor visibility share the same control bounds and screen state** (§8).
 10. **A screen is a place, not a question.** There is one window and no modal: a list is somewhere to
     be, and Escape is always the way back from it.
-11. **Anything that cannot attach is not an error.** No tablet, no ghost overlay, an old Windows: each
-    leaves a working app that says so in its status line.
+11. **A tablet is optional.** A mouse or trackpad can write on the sheet.
 12. **A setting is added with four small edits and no migration** (`settings.rs`), and a fact a note
     carries that this build does not know is left in the file untouched.
 13. **A page's rotation belongs to the page.** It is a field of the note's own page list, not a transform
@@ -562,7 +430,7 @@ See [the status line](VIEW.md#the-status-line) for scheduling and [STATUS.md](ST
     tessellated by the nonzero rule — and never a chain of pieces. That is what keeps a translucent stroke the
     colour it was set to: pieces laid side by side overlap, and alpha composes, so a 35% band drawn as a quad
     per segment plus a disc at every joint came out 91-100% opaque, and unevenly enough that a *short* mark read
-    as a blot. Direct2D has always filled a stroke as one primitive; Metal did not, and now does
+    as a blot. Metal fills each stroke as one shape
     (`apps/macos/src/platform/metal.rs`, `fill`, and its test `a_highlighter_band_is_painted_exactly_once`).
 
     **And the outline is the boundary of the discs the nib left.** The model is one sentence — a place is ink exactly
@@ -601,16 +469,9 @@ See [the status line](VIEW.md#the-status-line) for scheduling and [STATUS.md](ST
 
 ## 12. Requirements, building, running
 
-* **Windows**, x64, and **a GPU with Direct3D 11** — see the end of §2; there is no software path.
-  The requirement is vendor-neutral: Direct3D 11, Direct2D 1.1 and DirectComposition are Windows APIs, and
-  an AMD, Intel or NVIDIA driver provides them alike. What cannot run the Windows app is a machine with no
-  hardware Direct3D 11 device at all — a remote session, a virtual machine without a graphics processor, or
-  a driver older than WDDM 1.2 — and `InkLayer::install` reports that reason, once, at startup.
-* **macOS**, and **a GPU with Metal** — every Mac that runs the supported macOS has one, so this is
-  effectively "a Mac". The canvas is `CAMetalLayer` + Metal (`apps/macos/src/platform/metal.rs`); there is
-  no software path here either. See [MACOS.md](MACOS.md).
+The macOS app needs a Metal GPU. See [macOS setup and packaging](MACOS.md).
 
 For [run and test commands](../README.md#run-the-app), start at the project root.
 The [toolchain file](../rust-toolchain.toml) selects the build compiler. The package manifests
-declare the minimum Rust version. Both apps use the [same build helper](../apps/shared/pdfium.rs)
+declare the minimum Rust version. The app uses the [build helper](../apps/shared/pdfium.rs)
 to copy [Pdfium](../vendor/README.md) next to the executable.

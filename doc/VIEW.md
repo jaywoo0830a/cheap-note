@@ -15,12 +15,8 @@ on the sheet when the toolbar changes height.
 
 ## 1. The screen: an overlay, and what it costs
 
-The ink canvas fills the whole content area, and the toolbar is drawn *over* it. That is not only a
-visual choice: `pen-windows` reports the pen in **client-window** coordinates and GPUI paints in
-**window** coordinates, so an ink point needs no layout arithmetic at all. A toolbar that took part in
-the layout would sit at the top of the content area, every stroke would have to be offset by its
-height, and that offset would have to be captured from a layout callback — exactly the coupling this
-avoids.
+The toolbar floats over a canvas that fills the content area. Pen capture and GPUI both
+use window coordinates, so changing toolbar height leaves the stroke origin unchanged.
 
 The overlay costs the pen **one number**: where the bar ends (`NoteApp::bar_edge`). A reading that
 lands on the bar is a press on a control rather than ink, so that line has to be the bar's *real* bottom
@@ -43,8 +39,8 @@ sheet read as paper on a desk rather than as a rectangle filling a window.
 
 The pen pump (`start_pen_pump`) waits for a batch of readings, feeds the ink model and
 updates the pointer. It redraws the canvas when the ink or view changes, or when Metal
-needs to show, move or clear a tablet pen. Mouse motion on macOS and movement of the
-Windows overlay alone leave the canvas idle. The display pump retries pending frames.
+needs to show, move or clear a tablet pen. Mouse motion alone leaves the canvas idle.
+The display pump retries pending frames and finishes tilt changes after the last reading.
 
 **The wake draws the canvas itself**, rather than waiting for a frame to. The ink is the one part of a
 canvas that changes between frames, and a frame on this stack is redrawn on every vblank *and* carries
@@ -107,7 +103,7 @@ A change of page, tool or measurement session refreshes the text immediately. Wh
 open, the app also samples counters once a second (`STATUS_REFRESH_INTERVAL`). This keeps live
 figures readable and avoids laying out the text on every pen frame.
 
-Use **Ctrl+M** on Windows or **⌘M** on macOS to start and stop a session. [Status](STATUS.md)
+Use **⌘M** to start and stop a session. [Status](STATUS.md)
 explains the readings, [trace fields](STATUS.md#9-reading-cheap_note_trace) and
 [log files](STATUS.md#10-reading-statuslog).
 
@@ -164,9 +160,8 @@ the same navigation as the library and show the current page.
 
 ## 5. The pen's rules
 
-The pen is captured by the **window**, not by anything on it — `pen-windows` delivers a raw
-`WM_POINTER` stream — so nothing in the drawing layer can stand between the pen and the page, and the
-app refuses the pen itself. There are four refusals, and three of them are app *state*:
+The window receives tablet events through an AppKit monitor. The view checks the active
+screen and control bounds before it allows a reading to start a stroke.
 
 * **A line** at the top (§1): above `bar_edge` a reading is a press on a control rather than ink.
 * **A screen**: while the home list, the marked pages or the contents are in front, and while a name is
@@ -209,12 +204,9 @@ is nothing for a frame to have moved.
 
 ### The ghost cursor
 
-The pen's tilt is drawn as a ghost — a nib mark with the pen's body leaning away from it — because a
-Windows cursor is a fixed bitmap: the system can choose *which* cursor to show, never which angle, and
-there is no arrow that means "a pen held at 40 degrees". The system pointer is taken out of the way by
-`system_cursor` exactly while the ghost is on screen, so the ghost *is* the cursor rather than a marker
-beside one — and there is no switch for it. Turning the ghost off would leave the pen with no cursor of
-its own at all, which is a state nobody asked for; what the bar's switches turn off is the bar.
+The nib tracks the latest input position. For a tablet, the pen body turns along the shorter
+arc towards the measured tilt and eases into its final angle. The closer the pen gets to
+vertical, the shorter the body becomes. Position, pressure and contact stay live throughout.
 
 The app checks the latest nib position on every reading. Over a toolbar button or a bottom
 control, the system chooses the usual pointer. On the canvas, macOS uses a custom mouse or
@@ -233,12 +225,11 @@ A reading supplies position, contact, pressure, tilt and the hardware eraser ove
 | Eraser | A short minus sign | The same mark for the toolbar and physical erasers |
 | Lasso | A single blue point | The same point follows the selection |
 
-`cursor::Mark` supplies the same geometry for Metal, native cursor images and the Windows overlay.
+`cursor::Mark` supplies the same geometry for Metal and native cursor images.
 The tip stays at the fractional input position. The grip and metal nose are a set of
 projected circular sections, lit from the upper left of the sheet. Their heights above
 the paper determine the direction, spread and opacity of the cast shadow. Both native
-paths use the same vertex positions and colours. The Windows overlay clips around each
-bottom control independently.
+paths use the same vertex positions and colours.
 
 The pen feed has no height axis. Hover uses a fixed clearance of nine UI pixels.
 Contact brings the tip to the paper. Normalized pressure controls up to 1.55 UI pixels
@@ -269,36 +260,28 @@ page and zoom controls use `ToolbarGroup` so the sheet keeps its arrow-key navig
 
 ## 6. The keyboard
 
-Undo and redo are **actions** — GPUI's unit of a keyboard command — rather than key listeners, so a
-*binding* decides which keys mean them (`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`: Windows applications reach
-redo with the first and everything else with the second, and there is no text field anywhere in this app
-for either to collide with). The bar's buttons and the keyboard both end in the same two methods, so
-there is one implementation of each and no way for the two paths to disagree. It matters more here than
-it would in a text editor: the bar can be hidden, and without a keyboard command an app with the bar off
-would have no way to take a stroke back at all.
+GPUI binds ⌘Z to undo and both ⇧⌘Z and ⌘Y to redo. The shortcuts invoke the same actions
+as the toolbar buttons and continue to work when the toolbar is hidden.
 
 Everything else a key does is registered by **the screen that is showing**, as a listener on the element
 it paints, so a key reaches a window with nothing focused — and so a *character* reaches a list's filter
 without a text field to type it into.
 
-The table below writes its chords the way Windows writes them. On a Mac the command key replaces `Ctrl`
-and the app says so the Mac way — `⌘Z`, `⇧⌘B`, `⌥⇧⌘R` — because the bindings are on GPUI's *secondary*
-modifier (`Ctrl` on Windows, `⌘` on macOS) and because the interface's own labels are computed from the
-chord instead of typed into a string (`crates/note-ui/src/keys.rs`). Nothing in the view knows which
-platform it is running on: `gpui` answers both questions.
+GPUI resolves the `secondary` modifier to ⌘. [Shortcut labels](../crates/note-ui/src/keys.rs)
+are computed from the same chords as the bindings.
 
 | Keys | What they do |
 |---|---|
 | `Escape` | leaves the note for the home list — and while a name is being typed, closes the field instead: an open field that `Escape` did not close would leave a person typing into a box they cannot leave |
 | `←` `→` | the previous and next page — the same two commands the page pill's buttons are. Not while a name is being typed: there the arrows belong to the field, and a caret that turned the page would be a trap |
-| `Ctrl+B` / `Ctrl+Shift+B` | mark the page in front / open the list of what is marked: the two halves of one idea, which is why they are the two halves of one key |
-| `Ctrl+↑` / `Ctrl+↓` | the previous and next *mark*, without opening the list — which is the point of them: one keystroke per mark, for a reader hopping between the pages they use |
-| `Ctrl+O` / `Ctrl+Shift+O` | open a PDF / the document's own contents, on the letter that already means "open a file", because a table of contents is what a document is opened *by* |
-| `Ctrl+N` | a new blank sheet |
-| `Ctrl+S` | `Save`, which writes the file a person carries rather than one more write into a note that is already written (§10) |
-| `Ctrl+M` | the measurement session, on the letter with nothing else to mean |
-| `Ctrl+Shift+C` | the palette at the pen: it opens under the nib, and the same chord puts it away — `C` for colour, on the chord every drawing app spells it with (§6, below) |
-| `Ctrl+\` | show or hide the bar: not a letter, because every letter worth having is taken (`B` marks, `R` turns, `O` opens, `S` saves, `M` measures) and `T` is `Ctrl+Shift+T` in every browser. `Ctrl+\` is already the panel toggle in Xcode, VS Code, Photoshop and Illustrator, so it is the one key that needs no teaching — and it is the same key on the Mac, `⌘\` |
+| `⌘B` / `⇧⌘B` | mark the page in front / open the list of what is marked: the two halves of one idea, which is why they are the two halves of one key |
+| `⌘↑` / `⌘↓` | the previous and next *mark*, without opening the list — which is the point of them: one keystroke per mark, for a reader hopping between the pages they use |
+| `⌘O` / `⇧⌘O` | open a PDF / the document's own contents, on the letter that already means "open a file", because a table of contents is what a document is opened *by* |
+| `⌘N` | a new blank sheet |
+| `⌘S` | `Save`, which writes the file a person carries rather than one more write into a note that is already written (§10) |
+| `⌘M` | the measurement session, on the letter with nothing else to mean |
+| `⇧⌘C` | the palette at the pen: it opens under the nib, and the same chord puts it away — `C` for colour, on the chord every drawing app spells it with (§6, below) |
+| `⌘\` | show or hide the bar: not a letter, because every letter worth having is taken (`B` marks, `R` turns, `O` opens, `S` saves, `M` measures) and `T` is `⇧⌘T` in every browser. `⌘\` is already the panel toggle in Xcode, VS Code, Photoshop and Illustrator, so it is the one key that needs no teaching — and it is the same key on the Mac, `⌘\` |
 
 **The palette at the pen** is an overlay that takes the keyboard the way a *box* does rather than the way
 a screen does: while it is up the arrows walk its ring, `Enter` takes the colour the ring marks, `Escape`
@@ -344,8 +327,7 @@ puts it away, and nothing else a key means reaches the sheet or the bar under it
   the one filled circle in the middle that cannot be pressed does not look like the four that can. Its
   measurements are in §12 with the rest of them — and they are the design's, in logical pixels, so what
   is drawn is those numbers at the frame's `ScaleStep`: the palette and the bar beside it are one
-  interface scale, and the different physical size of a macOS point and a Windows logical pixel is the
-  operating system's layer (`PaletteGeometry`, [DESIGN.md](DESIGN.md) §1).
+  interface scale. macOS handles the display density ([Design](DESIGN.md) §1).
 
 The two list screens keep the app's own chords and nothing else: the arrows, Enter and Escape belong to
 the list that has the focus, and the same chords work there as on the note, because a person looking at
@@ -357,7 +339,7 @@ where the screen in front changes to the note screen. Not every frame — a list
 focus for its own arrow keys, and taking it away once per frame would break exactly the screens this
 fixes the fallback from. The rule exists because the note screen is the *fallback* screen: nothing hands
 it the keyboard, and a window whose focus is left on a screen that has just gone away resolves that focus
-to *no node at all*, which leaves the note's keys **swallowed** — no arrows, no `Ctrl+S`, no `Escape`,
+to *no node at all*, which leaves the note's keys **swallowed** — no arrows, no `⌘S`, no `Escape`,
 from opening a note until something else gave the sheet the keyboard back. Doing it in the one place
 every transition passes through (opening a note, closing a list, coming back, closing a name field) is
 what stopped every transition having to remember it.
@@ -467,7 +449,7 @@ a bad scale everywhere but the macOS ghost, a turning table in the ruling beside
 used, and three renderers each composing the same transform from the same paper and turn.
 
 The interface offers the four as two pairs of buttons, and the page in front's two also answer to
-`Ctrl+R` and `Ctrl+Shift+R` (with `Alt` for every page). The status line says which way up the page is
+`⌘R` and `⇧⌘R` (with `Option` for every page). The status line says which way up the page is
 while it is not the right way up, and says nothing when it is.
 
 ### The lasso
@@ -645,16 +627,7 @@ offset so the next frame can preserve that anchor. See [view.rs](../crates/note-
 The trackpad is the pointer this app's gesture rule was written for. A two-finger drag pans the sheet, and a
 pinch zooms about the point between the fingers, with the sheet moving the way the *view* was pushed.
 
-A mouse wheel is read only where the platform says it is how that machine's readers scroll
-(`Platform::wheel_pans`). On Windows a line-based delta is turned into `WHEEL_PAN_PER_LINE` logical pixels
-(32 at 96 DPI, roughly a line of text and its leading); on macOS the wheel stays unread. GPUI has already
-turned a notch into the system's own line count — a notch is normally three lines — so the only number being
-chosen is how tall a line is, rather than what the wheel's setting means.
-
-A wheel is never an edge swipe. It has no gesture to follow and no origin to measure, and a vertical notch
-at the window's edge is a scroll rather than a page turn: line-based readings are kept out of the edge
-machinery entirely. The trade the old rule made is written down in [WINDOWS.md §3.2](WINDOWS.md#32-a-wheel-is-read-where-the-platform-has-one),
-where it was revisited.
+Only pixel deltas move the sheet. Line-based wheel readings cannot start an edge swipe.
 
 
 **A swipe that began at either side turns the page.** Rightwards from the left edge is the previous page,
@@ -665,9 +638,7 @@ accident:
 
 - **The band is where the gesture began** (`EDGE_SWIPE_BAND`, 120 logical px). A trackpad reports the position a
   gesture *started* at with every reading of it, so the band is answered once per gesture. A scroll begun over the
-  page begins outside it, and the paper fills the window. (That parenthetical is macOS' behaviour, not every
-  platform's: Windows reports the *live cursor* per reading, which is why this gesture is not reliable there —
-  see [WINDOWS.md §3.1](WINDOWS.md#31-an-edge-swipes-origin-is-not-reliable).)
+  page begins outside it.
 - **The travel is signed and accumulated** (`EDGE_SWIPE_TRAVEL`, 80 logical px), and it has to be *away from* the
   edge that began it. A gesture that drifts out and comes back adds up to nothing, and a swipe pushing into the
   page from the rim is a pan, because the sign says so.
@@ -815,7 +786,7 @@ is, because "forgot" and "deleted" are one keystroke apart in meaning and the ap
 
 **`Save` is an export.** The note is already saved — it is a folder the app writes into as the pen moves —
 so the button writes the single file a person carries, which is why it asks where *every* time and why the
-suggestion is the note's own name turned into a file name: what Windows refuses becomes a dash, a run of
+suggestion is the note's own name turned into a file name: a reserved character becomes a dash, a run of
 whitespace becomes one space, and what a file system would quietly drop is dropped *visibly*.
 
 ### What the note holds in memory
@@ -936,7 +907,7 @@ reads as a glow, and one that is only offset reads as a hard edge.
 
 The ink in the description is the finished strokes as one `Arc` — a pointer copy per draw rather than a copy
 of every stroke — plus the *open* stroke, closed live at the current zoom, and a `revision` number that
-counts the rebuilds a zoom's change of detail forced (see `ink_layer/render.rs`).
+counts the rebuilds a zoom's change of detail forced (see `apps/macos/src/platform/metal.rs`).
 
 ### What a frame actually costs, and what it does not
 
@@ -1074,11 +1045,6 @@ default. `CAMetalLayer.displaySyncEnabled` is the whole of the mechanism on macO
 the moment the switch does — the property is consulted at present time, not at layer creation, so there is
 no restart and no new window.
 
-Windows has no such mechanism to move: its canvas presents at a sync interval of zero on purpose, so
-`InkSurface::honours_vsync` answers `false` there and the bar leaves the switch out
-([WINDOWS.md §3.3](WINDOWS.md#33-the-v-sync-switch-is-gone-where-it-cannot-act)). The setting is still
-stored with the note, because it travels between machines.
-
 **It paces the frame rate, and the earlier reading that said otherwise was measuring the cap instead.**
 With `frame_cap` at `360 Hz`, the trace read 144 draws/s either way, and that was taken to mean the switch
 did nothing. It meant the cap was doing the pacing in both cases: a `360 Hz` ceiling is a 2.78 ms interval,
@@ -1102,12 +1068,6 @@ rate; V-Sync **off** lets the canvas present as fast as it draws (177/s on this 
 per frame at the price of tearing and of work nobody sees. The cap is a separate, lower ceiling; setting one
 is not a substitute for the other, and a cap above the display's rate does not make V-Sync irrelevant — it
 just hides it.
-
-Windows has no choice to make at all: it presents at a sync interval of zero always, for reasons `device.rs`
-records, so its `set_vsync` is empty and the setting is carried with the note regardless. The switch is
-left out there rather than shown as a control that does nothing: `InkSurface::honours_vsync` answers
-`false` on Windows, and [WINDOWS.md §3.3](WINDOWS.md#33-the-v-sync-switch-is-gone-where-it-cannot-act)
-records the change.
 
 ## 12. The numbers, in one table
 
@@ -1140,12 +1100,12 @@ spelled in pixels: the bar's control names, the status pill and the title chip.
 | `STATUS_PILL_WIDTH` | 0.6 | maximum width of the one-line message when the toolbar is hidden |
 | `STATUS_DROP` | 12 logical px at 100% | how far below the bar's measured bottom edge the status pill hangs — its own design token, resolved from the same snapshot |
 | `STATUS_REFRESH_INTERVAL` | 1 s | how often the status line's counters are rebuilt while a note is in front: a readout's pace, not a frame's |
-| `MEASURE_KEY` | `Ctrl+M` | the session's one key, for starting and for stopping: named once, and the line that reports on a session says it out loud |
+| `MEASURE_KEY` | `⌘M` | the session's one key, for starting and for stopping: named once, and the line that reports on a session says it out loud |
 | `HOUSEKEEPING_INTERVAL` | 1 ms | the housekeeping pump's own clock: a fixed floor, not a rate taken from the display, and the shortest wait that still parks the task rather than spinning it |
 | `PDF_QUIET_INTERVAL` | 120 ms | how long the pen must be still before a page render is paid for: an eighth of a second, so a person pausing to think sees the sharp page land and the pause between two letters of a word does not count |
 | `PDF_PIXEL_WIDTHS` | 1024, 1536, 2304, 3456 | the ladder a request is quantised onto; the rungs are half again as wide each time because the cost is quadratic |
 | `PDF_RENDER_SCALE` | 2.0 | the bitmap-width multiplier: twice the logical width keeps page text crisp when scaled, and is paid once per page |
-| `PALETTE_KEY` | `Ctrl+Shift+C` | the palette at the pen's one chord, for opening it and for putting it away; the status line says so while it is up |
+| `PALETTE_KEY` | `⇧⌘C` | the palette at the pen's one chord, for opening it and for putting it away; the status line says so while it is up |
 | `PALETTE_RING_RADIUS` / `PALETTE_TOOL_RADIUS` | 65 / 32 logical px | how far the colours and the four tools sit from the palette's centre: the tools are in the well inside and the colours are on the ring outside, and both rings are far enough out that no point on the palette is within reach of two controls |
 | `PALETTE_DISC` / `PALETTE_DISC_BOX` | 20 / 28 logical px at 100% | a colour disc, and the box it draws in — the box carries the white gap and the ring that marks the keyboard's place, so a placement is measured in the box rather than in the disc |
 | `PALETTE_DISC_PAD` / `PALETTE_DISC_RING` | 2 / 2 logical px | the white gap between a disc and its selection ring, and the ring itself: the gap follows the interface scale with the disc, the ring is a mark and stays two pixels |
@@ -1158,11 +1118,11 @@ spelled in pixels: the bar's control names, the status pill and the title chip.
 | `CHECKPOINT_QUIET_INTERVAL` / `CHECKPOINT_INTERVAL` | 5 s / 5 min | when the write-ahead log may be folded back into the note file, and how rarely |
 | `PAGE_SHADOW` | three steps | the spread, the offset beyond the spread, and the colour of each of the three rectangles a sheet's shadow is made of, widest and faintest first |
 | `FACET` | 2.0 window px | how long a straight piece of a stroke may be: the chord error at a pen's tightest turn is 0.17 px, under the quarter-of-a-pixel grid four samples a pixel resolve, so the curve cannot be seen through it. Raising it from 1 to 2 halved the geometry (6.98 M vertices to 3.49 M on a traced page) and the buffer with it — worth having, but it is not where a dropped frame comes from (§11) |
-| `SAMPLES` | 4 | what a pixel's colour is sampled at, and the one rendering constant that would matter if a frame ever did drop: multisampling is the frame's real cost, and it is 4 because Metal has no analytic antialiasing to give a polygon (Windows fills with coverage instead) |
+| `SAMPLES` | 4 | Metal multisampling for ink edges |
 | `DETAIL_SETTLE_INTERVAL` | 32 ms | how long a zoom must be quiet before the detail rung it asked for is built: two frames at any pointer rate, and the pause that keeps a 23.7 ms rebuild out of the frame that crossed the rung (§11) |
 | `RUNG` (`detail_zoom`) | 1.5 | the factor between detail rungs. Crossing one re-derives every stroke on the page, so the step size is a trade between how often that happens and how far the drawn detail can lag the zoom — and at 1.5 the lag is under a quarter of a pixel |
 | `FrameCap` (`frame_cap`) | `Unlimited` | the most frames a second the canvas draws, whatever the display can show: `60`, `144`, `180`, `240`, `360` or none. A ceiling on the canvas's own work, checked against the time since the last frame was handed over, and not a display mode — a display slower than the chosen rate simply draws at its own |
-| `vsync` | on | whether a frame waits for the display's clock before it is shown: `CAMetalLayer.displaySyncEnabled` on macOS, nothing on Windows, which presents at a sync interval of zero always. With no `frame_cap` of its own, the switch moves the rate by about forty percent — 177 draws/s off against 124 on, on a 144 Hz display — so it is a real pacer and not a cosmetic flag. A cap tighter than the display's rate binds first and hides it (§11) |
+| `vsync` | on | Wait for the display clock through `CAMetalLayer.displaySyncEnabled` |
 
 Every `PALETTE_*` length above is a *design* number, in the logical pixels the interface is laid out
 in. The palette is drawn at those numbers at the frame's `ScaleStep` (`PaletteGeometry`), the same step
@@ -1191,6 +1151,4 @@ that is a decision:
 
 It is a *seam* answer ([`SystemStats`](../crates/note-ui/src/platform.rs)) rather than a crate the view
 depends on, because the counters are an operating system's to give and `note-ui` may not name one
-([MACOS.md](MACOS.md) §6). Both platforms answer with the same `Option<Vitals>`, so the two lines are
-comparable — which is the point, since the question "why does this feel different on Windows" is answered
-by numbers from both.
+([macOS](MACOS.md) §6). The view receives an optional `Vitals` sample.

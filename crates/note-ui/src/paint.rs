@@ -23,7 +23,7 @@
 //!
 //! Its inverse pair, [`InkTransform::drawn_point`] and [`InkTransform::sheet_point`], is what makes a
 //! renderer's geometry derivable: a layer asks for the paper's origin and its two unit steps, and the
-//! whole matrix follows (see `ink_matrix` on Windows and `Mapping` on macOS). Nothing else should be
+//! whole matrix follows (see `Mapping` on macOS). Nothing else should be
 //! subtracting an origin or dividing by a zoom — a second copy of that arithmetic is a second answer to
 //! which way up a page is, and the way it shows is ink off the page it was written on.
 

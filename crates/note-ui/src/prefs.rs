@@ -5,7 +5,6 @@
 //! Every setting a *note* has travels with the note (see [`crate::settings`]). The size of the
 //! interface is not about a note: it is about the person reading on this machine, and it has to be
 //! the same before a note is open. The app therefore keeps one small file beside the notes —
-//! `%LOCALAPPDATA%\cheap-note\prefs.json` on Windows,
 //! `~/Library/Application Support/cheap-note/prefs.json` on macOS — the same sibling of the `notes`
 //! folder as `recent.json` and `status.log`.
 //!

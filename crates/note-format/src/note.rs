@@ -93,7 +93,6 @@ static EXPORT_TICKET: AtomicU64 = AtomicU64::new(0);
 ///
 /// | Platform | Where |
 /// |---|---|
-/// | Windows | `%LOCALAPPDATA%\cheap-note\notes` |
 /// | macOS | `~/Library/Application Support/cheap-note/notes` |
 /// | Everything else | `$XDG_DATA_HOME/cheap-note/notes`, or `~/.local/share/cheap-note/notes` |
 ///
@@ -109,11 +108,6 @@ pub fn root() -> PathBuf {
 /// branch here answers the same question, and the last line is the answer when a platform tells us
 /// nothing at all.
 fn user_data() -> PathBuf {
-    #[cfg(windows)]
-    if let Some(path) = std::env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(path);
-    }
-
     // The directory a bundled application's data belongs in, and the one Time Machine already
     // knows to back up.
     #[cfg(target_os = "macos")]
@@ -124,7 +118,7 @@ fn user_data() -> PathBuf {
     }
 
     // The XDG base directory specification, which is what a Linux desktop reads.
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     {
         if let Some(data) = std::env::var_os("XDG_DATA_HOME") {
             return PathBuf::from(data);
@@ -188,8 +182,7 @@ pub fn folder_name(source: &Path) -> String {
 
     // A name with no ASCII letters at all — a Korean title, an emoji, a file called `한글.pdf` — is
     // named for what it is instead of for its stem, because the digest already makes it unique.
-    // Empty would be a folder called `-9f2a1c44`, and a leading dash is a name a shell — and one
-    // Windows API — read as an option rather than a file.
+    // A leading dash could make a shell interpret the name as an option.
     if cleaned.is_empty() {
         cleaned = String::from("note");
     }
@@ -538,11 +531,7 @@ impl Note {
 
     /// Writes a document into the note, and records the name it had.
     ///
-    /// A caller still holding a [`MappedBytes`] from [`Self::document`] must drop it first on Windows:
-    /// the operating system will not truncate a file while a view of it is mapped
-    /// (`ERROR_USER_MAPPED_FILE`), and the error this returns would be that refusal rather than a
-    /// failure of the write. The app's document view is dropped before a note's document is replaced;
-    /// nothing reads a note's document while it is being written.
+    /// Drop any mapped document view before replacing the underlying file.
     pub fn put_document(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
         let path = self.dir.join(NOTE_PDF);
         std::fs::write(&path, bytes).map_err(|error| {
@@ -1203,7 +1192,7 @@ fn with_unicode_path(
         .add_extra_field(UNICODE_PATH_FIELD, payload, false)
         .map_err(|error| {
             Error::Note(format!(
-                "the note could not be written: {name} could not be recorded for a Windows reader: {error}"
+                "the note could not be written: {name} could not be recorded in the archive: {error}"
             ))
         })?;
 

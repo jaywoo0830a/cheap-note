@@ -32,6 +32,7 @@ const HOVER: f32 = 9.0;
 const TRAVEL: f32 = 1.55;
 const GRIP: f32 = 4.6;
 /// Bounds both the projected barrel and the penumbra for any bearing.
+#[cfg(test)]
 pub(super) const MAX_REACH: f32 = BODY_LENGTH * 1.10 + GRIP + 7.0;
 
 /// Projected axis, force and lift for one physical pose.

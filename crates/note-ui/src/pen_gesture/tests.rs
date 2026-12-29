@@ -194,7 +194,7 @@ fn the_option_key_is_the_one_the_platform_reports() {
         assert!(is_option(key), "{key:?} is what macOS calls the option key");
     }
 
-    // The names Windows and Linux produce, for the same source to be right there too.
+    // The names other platforms produce, for the same source to be right there too.
     let elsewhere = [Keycode::LAlt, Keycode::RAlt];
     for key in elsewhere {
         assert!(is_option(key), "{key:?} is the option key off macOS");

@@ -1,13 +1,8 @@
-//! CPU rasterisation shared by the Windows overlay and macOS pointer images.
+//! CPU rasterisation for AppKit cursor images.
 
 use super::{Mark, StylusVertex};
 
 /// A premultiplied `0xAARRGGBB` surface for native cursor images.
-///
-/// The buffers are kept rather than allocated per reading — a pen reports at up to a few hundred
-/// hertz, and a `Vec` per reading would be a malloc and a free in the middle of a stroke — and the
-/// drawing is a pure function of the shape it is given, so the whole of it can be tested by
-/// looking at pixels.
 pub struct Surface {
     /// The surface's size in physical pixels.
     width: usize,
@@ -46,28 +41,8 @@ impl Surface {
         self.height
     }
 
-    /// Empties the surface: every pixel transparent, so that a reading draws only what it draws.
-    pub fn clear(&mut self) {
-        self.pixels.fill(0);
-    }
-
-    /// Erase an overlay control's bounds in surface pixels.
-    pub fn clear_rect(&mut self, left: f32, top: f32, right: f32, bottom: f32) {
-        let left = left.floor().max(0.0) as usize;
-        let right = (right.ceil().max(0.0) as usize).min(self.width);
-        if left >= right {
-            return;
-        }
-        let top = top.floor().max(0.0) as usize;
-        let bottom = (bottom.ceil().max(0.0) as usize).min(self.height);
-        for row in top..bottom {
-            let start = row * self.width;
-            self.pixels[start + left..start + right].fill(0);
-        }
-    }
-
-    pub fn draw(&mut self, mark: &Mark, scale: f32, nib: [f32; 2], band: Band) {
-        mark.paint(nib, scale, |triangle| self.triangle(triangle, band));
+    pub fn draw(&mut self, mark: &Mark, scale: f32, nib: [f32; 2]) {
+        mark.paint(nib, scale, |triangle| self.triangle(triangle));
         for i in self.touched.drain(..) {
             let samples = std::mem::take(&mut self.samples[i]);
             let channel = |shift: u32| {
@@ -80,13 +55,13 @@ impl Surface {
 
     /// Interpolate RGBA at the same four subpixel positions for every
     /// triangle. Half-open spans assign each shared edge to one face only.
-    fn triangle(&mut self, mut triangle: [StylusVertex; 3], band: Band) {
+    fn triangle(&mut self, mut triangle: [StylusVertex; 3]) {
         triangle.sort_unstable_by(|a, b| a.position[1].total_cmp(&b.position[1]));
         let [a, b, c] = triangle;
         let sample = |v: f32| (v * 2.0 - 0.5).ceil().max(0.0) as usize;
         let centre = |i: usize| (i as f32 + 0.5) * 0.5;
-        let first = sample(a.position[1].max(band.top));
-        let last = sample(c.position[1].min(band.bottom)).min(self.height * 2);
+        let first = sample(a.position[1]);
+        let last = sample(c.position[1]).min(self.height * 2);
         for row in first..last {
             let y = centre(row);
             let intersect = |p: StylusVertex, q: StylusVertex| {
@@ -125,14 +100,7 @@ impl Surface {
     }
 }
 
-/// Vertical clipping in surface pixels, sampled at each sub-row.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Band {
-    pub top: f32,
-    pub bottom: f32,
-}
-
-/// Composite one sample into a premultiplied pixel for UpdateLayeredWindow.
+/// Composite one sample into a premultiplied pixel.
 fn over(destination: u32, colour: [u8; 3], opacity: f32) -> u32 {
     let opacity = opacity.clamp(0.0, 1.0);
     if opacity <= 0.0 {
@@ -149,8 +117,6 @@ fn over(destination: u32, colour: [u8; 3], opacity: f32) -> u32 {
         | channel(colour[2] as f32 * opacity + existing(0))
 }
 
-/// The blend is what `UpdateLayeredWindow` asks for: premultiplied, so no channel outruns its
-/// own alpha, and half of a colour is half of the colour rather than all of it at half alpha.
 #[test]
 fn translucent_samples_are_premultiplied() {
     assert_eq!(over(0, [255, 0, 0], 0.5), 0x80_80_00_00);
@@ -166,5 +132,133 @@ fn translucent_samples_are_premultiplied() {
             (pixel >> shift) & 0xFF <= alpha,
             "a channel is at most the alpha it was premultiplied by: {pixel:#010x}"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cursor::{nib_radius_for_width, PenCursor};
+    use crate::ink::Tool;
+    use crate::input::{Phase, Point, Reading, Tilt};
+    use crate::platform::Screen;
+
+    fn screen() -> Screen {
+        Screen {
+            nib_radius: nib_radius_for_width(4.5),
+            suppressed: false,
+            ..Screen::default()
+        }
+    }
+
+    fn render(screen: Screen, phase: Phase) -> Surface {
+        let mut surface = Surface::new(121, 121);
+        // An upright pen isolates the tip from the projected barrel.
+        let sample = Reading {
+            tilt: Some(Tilt::default()),
+            ..Reading::at(phase, Point::new(60.5, 60.5))
+        };
+        let cursor = PenCursor::from_sample(sample, 1.).unwrap();
+        surface.draw(&Mark::new(cursor, &screen), 1., cursor.position());
+        surface
+    }
+
+    #[test]
+    fn upright_pen_has_only_a_filled_ink_point_in_every_phase() {
+        for dark_paper in [false, true] {
+            let screen = Screen {
+                dark_paper,
+                colour: 0xFF4000,
+                ..screen()
+            };
+            for phase in [
+                Phase::Enter,
+                Phase::Hover,
+                Phase::Down,
+                Phase::Move,
+                Phase::Up,
+            ] {
+                let surface = render(screen, phase);
+                assert_eq!(drawn(&surface), Some((58, 58, 62, 62)));
+                let centre = surface.pixels()[60 * 121 + 60];
+                assert!((centre >> 16) & 255 > 220);
+                // Any non-ink backing stroke would introduce blue.
+                assert!(surface.pixels().iter().all(|p| p & 255 == 0));
+            }
+        }
+    }
+
+    #[test]
+    fn wider_ink_keeps_the_same_centre() {
+        let bounds = |nib_radius| {
+            let s = render(
+                Screen {
+                    nib_radius,
+                    ..screen()
+                },
+                Phase::Down,
+            );
+            drawn(&s).unwrap()
+        };
+        let narrow = bounds(2.25);
+        let wide = bounds(8.0);
+        assert_eq!(narrow.0 + narrow.2, 120);
+        assert_eq!(wide.0 + wide.2, 120);
+        assert!(wide.2 > narrow.2 + 4);
+    }
+
+    #[test]
+    fn highlighter_has_one_flat_preview_and_a_small_contact_point() {
+        let marker = Screen {
+            tool: Tool::Highlighter,
+            nib_radius: 18.,
+            ..screen()
+        };
+        let hover = render(marker, Phase::Hover);
+        let down = render(marker, Phase::Move);
+        let centre = 60 * 121 + 60;
+        assert_eq!(hover.pixels()[centre] >> 24, 89);
+        assert_eq!(hover.pixels()[centre + 17], hover.pixels()[centre]);
+        assert_eq!(drawn(&hover), Some((42, 59, 78, 61)));
+        assert_eq!(drawn(&down), Some((58, 59, 62, 61)));
+    }
+
+    #[test]
+    fn eraser_and_lasso_have_no_surrounding_marks() {
+        for phase in [
+            Phase::Enter,
+            Phase::Hover,
+            Phase::Down,
+            Phase::Move,
+            Phase::Up,
+        ] {
+            for (tool, bounds) in [
+                (Tool::Eraser, (57, 59, 63, 61)),
+                (Tool::Lasso, (59, 59, 61, 61)),
+            ] {
+                let surface = render(Screen { tool, ..screen() }, phase);
+                assert_eq!(drawn(&surface), Some(bounds));
+                assert_ne!(surface.pixels()[60 * 121 + 60], 0);
+            }
+        }
+    }
+
+    /// The bounding box of everything drawn on a surface, or `None` when nothing was.
+    fn drawn(surface: &Surface) -> Option<(usize, usize, usize, usize)> {
+        let (mut left, mut top, mut right, mut bottom) = (usize::MAX, usize::MAX, 0, 0);
+
+        for (index, pixel) in surface.pixels().iter().enumerate() {
+            if *pixel == 0 {
+                continue;
+            }
+
+            let (x, y) = (index % surface.width(), index / surface.width());
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x);
+            bottom = bottom.max(y);
+        }
+
+        (left != usize::MAX).then_some((left, top, right, bottom))
     }
 }

@@ -1,6 +1,6 @@
 [workspace]
-# Two portable crates, two native apps and the macOS pen capture library.
-members = ["crates/note-format", "crates/note-ui", "apps/windows", "apps/macos", "apps/macos/pen-macos"]
+# Two portable crates, the macOS app and the macOS pen capture library.
+members = ["crates/note-format", "crates/note-ui", "apps/macos", "apps/macos/pen-macos"]
 resolver = "2"
 
 # The apps' and the crates' own dependencies live in their manifests. What is left here is what
@@ -47,8 +47,3 @@ inherits = "release"
 debug = 1
 # Undoes the release profile's strip: a profile of a binary with no names in it names nothing.
 strip = "none"
-
-# GPUI owns the topmost visual and our Direct2D canvas owns the lower one.
-# See third_party/gpui_renderer_d3d11/README.md.
-[patch.crates-io]
-gpui_renderer_d3d11 = { path = "third_party/gpui_renderer_d3d11" }

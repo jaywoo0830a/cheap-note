@@ -22,20 +22,16 @@ A note is one folder in the app's own state directory, and the same three names 
 a person carries — this is what saving writes, from the home screen's list:
 
 ```text
-%LOCALAPPDATA%\cheap-note\notes\chapter-3-9f2a1c44\
+~/Library/Application Support/cheap-note/notes/chapter-3-9f2a1c44/
     note.db                  the SQLite database: all of the ink and the note's own facts
     source.pdf               the PDF the note was written on, byte for byte (optional)
-    attachments\             anything else the note carries (nothing writes here yet)
+    attachments/             anything else the note carries (optional)
 
 chapter-3.zip                the carried form: a standalone copy of note.db, plus the two above
 ```
 
-The three names *inside* a note are the format, and they are the same on every platform. The folder
-above them is the platform's: Windows uses `%LOCALAPPDATA%`, macOS
-`~/Library/Application Support/cheap-note/notes`, and a Linux desktop `$XDG_DATA_HOME/cheap-note/notes`
-(see `note::root`). So a note can be read on a machine the app was never built for, which is the reason
-the format is a crate rather than a set of modules — see [`crates/note-format`](../crates/note-format)
-and `README.md`.
+The three names inside a note are part of the file format. The location of the containing
+folder is determined by `note::root` in [note-format](../crates/note-format).
 
 While it is open, `note.db-wal` and `note.db-shm` sit beside it. That is the write-ahead log, it is
 normal, and it is the whole reason a write does not stop a read (§6): it is folded back into `note.db`
@@ -52,7 +48,7 @@ path, and that name *is* the note's identity: it is what makes importing the sam
 same note rather than a second copy of it. What a note is *called* — the name on the bar, and in the
 list — is a `meta` row, so a note carried to another machine arrives already named (§3).
 
-Beside the notes folder are two small files. `%LOCALAPPDATA%\cheap-note\recent.json` is the list of
+Beside the notes folder are two small files. `recent.json` is the list of
 what has been opened: a **cache of the notes folder, not a note** — deleting it costs the order of a
 list, and a folder it has never heard of is adopted by being there. `prefs.json` is the interface
 scale's index: the one preference that belongs to the machine rather than to a note, because it has to

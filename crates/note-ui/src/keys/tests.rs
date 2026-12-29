@@ -91,7 +91,7 @@ fn a_tooltip_is_a_sentence_with_a_key_in_it() {
 /// The words are the platform's: words joined with `+` where Ctrl is the command key.
 #[cfg(not(target_os = "macos"))]
 #[test]
-fn a_chord_is_written_the_windows_way() {
+fn a_chord_with_control_uses_plus_separators() {
     assert_eq!(label(chord::UNDO), "Ctrl+Z");
     assert_eq!(label(chord::PALETTE), "Ctrl+Shift+C");
     assert_eq!(label(chord::TURN_PAGES_CCW), "Ctrl+Alt+Shift+R");

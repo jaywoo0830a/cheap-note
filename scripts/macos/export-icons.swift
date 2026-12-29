@@ -22,31 +22,6 @@ func png(_ size: Int, inset: Int = 0) -> Data {
     return image.representation(using: .png, properties: [:])!
 }
 
-// ICO stores a little-endian directory followed by one PNG per display size.
-// A width or height byte of zero represents 256 pixels.
-func windowsIcon(_ images: [(size: Int, png: Data)]) -> Data {
-    var result = Data()
-    func append<T: FixedWidthInteger>(_ value: T) {
-        withUnsafeBytes(of: value.littleEndian) { result.append(contentsOf: $0) }
-    }
-
-    append(UInt16(0))
-    append(UInt16(1))
-    append(UInt16(images.count))
-    var offset = 6 + 16 * images.count
-    for (size, bytes) in images {
-        let dimension = UInt8(size == 256 ? 0 : size)
-        result.append(contentsOf: [dimension, dimension, 0, 0])
-        append(UInt16(1))
-        append(UInt16(32))
-        append(UInt32(bytes.count))
-        append(UInt32(offset))
-        offset += bytes.count
-    }
-    for image in images { result.append(image.png) }
-    return result
-}
-
 let temporary = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 let iconset = temporary.appendingPathComponent("AppIcon.iconset")
 try files.createDirectory(at: iconset, withIntermediateDirectories: true)
@@ -69,10 +44,7 @@ let tool = try Process.run(URL(fileURLWithPath: "/usr/bin/iconutil"),
 tool.waitUntilExit()
 guard tool.terminationStatus == 0 else { exit(1) }
 
-let sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
-let ico = windowsIcon(sizes.map { ($0, png($0)) })
 let mac = URL(fileURLWithPath: "apps/macos/assets/AppIcon.icns")
 try files.createDirectory(at: mac.deletingLastPathComponent(), withIntermediateDirectories: true)
 try Data(contentsOf: icns).write(to: mac, options: .atomic)
-try ico.write(to: URL(fileURLWithPath: "apps/windows/assets/app.ico"), options: .atomic)
 try png(128).write(to: URL(fileURLWithPath: "crates/note-ui/assets/app-icon.png"), options: .atomic)

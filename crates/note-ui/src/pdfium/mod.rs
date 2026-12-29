@@ -68,7 +68,7 @@
 //! ## Where the library comes from
 //!
 //! The repository does not carry Pdfium: it is downloaded into `vendor/` (see `vendor/README.md`),
-//! and `/vendor` is ignored by git. A build copies `vendor/lib/*.dll` next to the executable it
+//! and `/vendor` is ignored by git. A build copies `vendor/lib/libpdfium.dylib` next to the executable it
 //! produces (`build.rs`), and that is the first place this module looks — so a release build is a
 //! *pair* of files that can be started from anywhere, or carried to another machine, and PDFs
 //! open. See [`api`] for the rest of the search and what happens when nothing is found.

@@ -843,10 +843,8 @@ impl Surface {
 
     /// The multisampled target, made once per size.
     ///
-    /// Four samples a pixel, because the ink is a polygon and Metal has no analytic antialiasing to give it
-    /// — where Direct2D, on Windows, fills each stroke with *coverage* rather than samples
-    /// (`D2D1_ANTIALIAS_MODE_PER_PRIMITIVE`). Only the resolved drawable survives the pass. Apple GPUs can keep the
-    /// multisample attachment in tile memory.
+    /// Four samples per pixel smooth the polygon edges. Only the resolved drawable
+    /// survives the pass, so Apple GPUs can keep the attachment in tile memory.
     fn multisample(&mut self) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
         if let Some(texture) = &self.msaa {
             return Some(texture.clone());
@@ -1411,10 +1409,7 @@ impl Vertex {
 
 /// A finished stroke, filled exactly: its ribbon, triangulated once and kept.
 ///
-/// The outline is the ribbon's edge, and it is a polygon — one Direct2D fills in a single primitive on
-/// Windows, which is why a stroke that crosses itself there is ink and not a hole. Metal has no such fill,
-/// so the band is cut into triangles here, once per stroke, and the triangles are cached with the rest of
-/// the ink (see [`InkKey`]).
+/// Triangulate the ribbon once per stroke and cache the triangles with the ink.
 fn fill(
     vertices: &mut Vec<Vertex>,
     scratch: &mut Vec<(f32, f32)>,
@@ -1547,7 +1542,7 @@ fn pieces(
 ///
 /// Nonzero, and not even-odd: a stroke that crosses itself has a region the pen passed through twice, and
 /// that region is ink. Filled even-odd it would be a hole — a highlighter would show the page through the
-/// wrong places — and the rule Direct2D fills with on Windows is nonzero too.
+/// wrong places.
 ///
 /// The polygon is swept as a stack of trapezoids: every height where it has a vertex bounds a band, no edge
 /// crosses a band's top or bottom inside it, and a band's fill is the run of x-intervals where the winding
@@ -1769,8 +1764,7 @@ fn cursor_vertices(vertices: &mut Vec<Vertex>, mark: &Mark, scale: f32) {
 
 /// Samples per pixel: the ink is a polygon, and a polygon's edge is a staircase without them.
 ///
-/// Four, resolved into the drawable. This is the Mac's answer to what Direct2D does analytically on
-/// Windows: Metal has no per-primitive coverage, so the edge is sampled instead.
+/// Four samples per pixel, resolved into the drawable.
 const SAMPLES: usize = 4;
 
 /// The stencil the ink's two passes share: eight bits, and no depth at all.

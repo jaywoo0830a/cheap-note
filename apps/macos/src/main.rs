@@ -49,8 +49,7 @@ fn main() {
     // job should see rather than a pass it did not earn.
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    // `--bench`: what a frame of this canvas costs, measured rather than guessed. The same command line
-    // the Windows build answers, so the two numbers can be put in one table — see `doc/CLI.md`.
+    // Measure the Metal renderer with the flags in doc/CLI.md.
     if args.first().map(String::as_str) == Some("--bench") {
         // The shared flags are taken off here, so the benchmark is handed only what it owns — the same
         // split `--memory-report` makes, and the reason `--format` means one thing on both.

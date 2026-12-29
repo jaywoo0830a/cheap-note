@@ -10,10 +10,7 @@
 //! to run it is a convention with extra steps.
 //!
 //! So this is the check instead: a plain scan of the source tree, runnable anywhere, that fails when
-//! an `unsafe` block has no `// SAFETY:` comment above it. The macOS half of this project was
-//! already fully commented when the scan was written and the Windows half was not — which is the
-//! argument for having it, since the difference was not a difference in care but in whether anyone
-//! had looked.
+//! an `unsafe` block has no `// SAFETY:` comment above it.
 //!
 //! ## What counts, and what does not
 //!
@@ -46,7 +43,6 @@ fn sources() -> Vec<PathBuf> {
         "crates/note-format/src",
         "crates/note-ui/src",
         "apps/macos/src",
-        "apps/windows/src",
         "apps/macos/pen-macos/src",
     ];
 
@@ -61,8 +57,6 @@ fn sources() -> Vec<PathBuf> {
 /// Adds every `.rs` file under `dir`, depth first.
 fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        // A crate that is not in this checkout — the Windows app on a Mac, say — has nothing to
-        // check, which is not a failure.
         return;
     };
 

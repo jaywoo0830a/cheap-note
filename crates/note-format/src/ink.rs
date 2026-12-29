@@ -337,7 +337,7 @@ pub struct Stroke {
     /// them from `points` at `detailed_at` before it can fill this stroke, or fall back to drawing
     /// `outline`, which is what the platform layers already know how to do. `outline` is deliberately
     /// **not** dropped with them: it is a seventh of their size and it is what the hit test, the frame's
-    /// vertex count, and the Windows renderer read.
+    /// vertex count and the renderer read.
     #[serde(skip)]
     pub pieces: Option<Arc<Vec<crate::ink::Piece>>>,
     /// The axis-aligned box the ink covers, for culling and hit-testing.
@@ -492,7 +492,7 @@ impl Stroke {
     /// again exactly as it was.
     ///
     /// What is *not* given up is deliberate: `outline` is a seventh of the size, it is what the platform
-    /// layers cull against and what Windows draws from, and `bounds` and `points` are the ink itself.
+    /// layers cull against, and the bounds and points are the ink itself.
     /// Undoing this is [`Self::freeze`] at [`Self::detailed_at`] — the same detail, so the outline it
     /// rebuilds is the one that is already there.
     ///

@@ -7,8 +7,8 @@ const ROOT: &str = "C:/projects/cheap-note";
 /// A release executable finds the repository's own library — which is where a release build is
 /// normally started from, and what it used to fail to find.
 ///
-/// The regression in full: `target/release/cheap-note.exe`, double-clicked, is started *by* its own
-/// directory and has the project root two directories above it, with `pdfium.dll` in `vendor/lib`
+/// The regression in full: `target/release/cheap-note`, double-clicked, is started *by* its own
+/// directory and has the project root two directories above it, with `libpdfium.dylib` in `vendor/lib`
 /// there. The search looked next to the executable and in the working directory — which for that
 /// launch *is* the executable's directory — so the one arrangement a release build is used in was
 /// the one arrangement that could not find the library.
@@ -16,7 +16,7 @@ const ROOT: &str = "C:/projects/cheap-note";
 fn a_release_executable_finds_the_repositorys_library() {
     let root = Path::new(ROOT);
     let release = root.join("target").join("release");
-    let candidates = candidates_for(Some(&release.join("cheap-note.exe")), None);
+    let candidates = candidates_for(Some(&release.join("cheap-note")), None);
 
     assert_eq!(
         candidates.first(),
@@ -37,11 +37,11 @@ fn a_debug_executable_and_a_test_executable_find_it_too() {
     let wanted = root.join("vendor").join("lib");
 
     for executable in [
-        root.join("target").join("debug").join("cheap-note.exe"),
+        root.join("target").join("debug").join("cheap-note"),
         root.join("target")
             .join("debug")
             .join("deps")
-            .join("cheap_note-1a2b3c4d.exe"),
+            .join("cheap_note-1a2b3c4d"),
     ] {
         let candidates = candidates_for(Some(&executable), None);
 
@@ -76,7 +76,7 @@ fn the_working_directory_is_searched_with_nothing_better_to_go_on() {
 
 /// The C layouts are part of the ABI, and nothing else checks them: a field inserted in the
 /// wrong place would still compile and then be read by Pdfium as a different value. These are
-/// the layouts `vendor/include` declares on the x64 Windows build this app ships.
+/// the layouts `vendor/include` declares for 64-bit macOS.
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn the_c_types_have_the_layout_the_vendored_header_declares() {
@@ -106,7 +106,7 @@ fn the_c_types_have_the_layout_the_vendored_header_declares() {
     );
 
     // `FPDF_DWORD` is `unsigned long`, and the fill colour is declared as one: the same width as
-    // `c_ulong` on every platform this ships for (32 bits on Windows, 64 on macOS), and the width
+    // `c_ulong` on every platform this ships for (64 bits on macOS), and the width
     // the header names. A `c_uint` here would be right only where `unsigned long` happens to be
     // 32 bits, which is why the declaration is checked rather than assumed.
     assert_eq!(

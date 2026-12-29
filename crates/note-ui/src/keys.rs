@@ -1,35 +1,5 @@
-//! The chords this application owns: one spelling for a binding, one for the person pressing it.
-//!
-//! ## The command modifier belongs to the platform
-//!
-//! Every chord here is on the modifier a platform uses for its own commands: `Ctrl` on Windows and
-//! Linux, `⌘` on macOS. Writing `"ctrl-z"` would therefore be a Windows-only binding, so the specs in
-//! [`chord`] say `"secondary-z"`, and the handlers ask [`is_primary`].
-//!
-//! Both mean the same thing on every platform, but *how* that is answered has one wrinkle worth knowing.
-//! [`is_primary`] asks `gpui` (`Modifiers::secondary(cx)`), which is the right way: it is told the platform
-//! by the app, so it has nothing to guess. [`label`] cannot ask, because the tooltip texts are `LazyLock`s
-//! built once with no app in reach — and since gpui-pre 0.3.10 `Keystroke::parse` refuses `secondary-…`
-//! outright, needing an `OperatingSystem` that `gpui-kit` does not re-export. So `label` takes `secondary`
-//! off the spec and answers it from the target it was *compiled* for (`cfg!`), which is the same answer
-//! `gpui` gives: `platform` on macOS, `control` everywhere else.
-//!
-//! That one `cfg!` in [`command_is_glyph`] is the whole of this crate's platform knowledge, and it decides
-//! something this crate genuinely owns: which glyphs a Mac writes and which words Windows does. Everything
-//! else — the bindings, the handlers — goes through `gpui` and stays blind to the machine.
-//!
-//! *(A global-hook crate such as `rdev` was considered and rejected for this: its `listen` is a
-//! system-wide tap, not a window's keyboard — it would fire while another application is in front and
-//! while a note's name is being typed, and on macOS it needs the Accessibility permission and fails
-//! silently without it. It is the right tool for a *global* hotkey, and this is not one.)*
-//!
-//! ## Labels are computed, never typed by hand
-//!
-//! The interface names a chord in a tooltip, a hint or the status line, and the words are the
-//! platform's: `Ctrl+Shift+C` on Windows, `⇧⌘C` on macOS. Typing "Ctrl" into a string is a lie on a
-//! Mac about which key to press, and typing "⌘" into one is a lie on Windows about which key exists.
-//! So nothing here spells a chord out: it names the *spec*, and [`label`] writes it in the
-//! convention that spec resolves to.
+//! GPUI resolves the secondary modifier to Command on macOS. The bindings
+//! and their labels share the same chord specifications.
 
 use gpui_kit::{App, Keystroke, Modifiers};
 
@@ -41,9 +11,9 @@ use gpui_kit::{App, Keystroke, Modifiers};
 pub mod chord {
     /// Undo the last stroke or edit.
     pub const UNDO: &str = "secondary-z";
-    /// Redo, the way Windows spells it (see [`REDO_ALT`] for everywhere else).
+    /// Alternate redo shortcut, ⌘Y.
     pub const REDO: &str = "secondary-y";
-    /// Redo, the way everything except Windows spells it.
+    /// Standard redo shortcut, ⇧⌘Z.
     pub const REDO_ALT: &str = "secondary-shift-z";
     /// Start or stop a measurement session.
     pub const MEASURE: &str = "secondary-m";
@@ -64,16 +34,6 @@ pub mod chord {
     /// The document's own table of contents.
     pub const CONTENTS: &str = "secondary-shift-o";
     /// Show or hide the bar across the top of the window.
-    ///
-    /// **`⌘\` on macOS and `Ctrl+\` on Windows**, which is the same chord on both because the two platforms
-    /// already agree on it: it is the panel-and-sidebar toggle in Xcode, VS Code, Photoshop and Illustrator.
-    /// A key that already means "show or hide a strip of the interface" everywhere else is one this app does
-    /// not have to teach — which is the whole reason not to reach for a letter here. Every letter worth having
-    /// is taken (`B` marks, `R` turns, `O` opens, `S` saves, `M` measures), and `T`, the obvious one for
-    /// toolbar, is `Ctrl+Shift+T` on every browser there is.
-    ///
-    /// It is spelled `secondary` like every other chord, so `label` writes `⌘\` on a Mac and `Ctrl+\`
-    /// elsewhere from this one spec (see [`super::label`]).
     pub const BAR: &str = "secondary-\\";
 
     /// Every chord above, for the test that none of them is misspelled.
@@ -98,7 +58,7 @@ pub mod chord {
     ];
 }
 
-/// Whether the platform's command modifier is down: `⌘` on macOS, `Ctrl` on Windows and Linux.
+/// Whether the platform's command modifier is down.
 ///
 /// `gpui`'s own answer, not this crate's (see the module docs): a handler that asked `control`
 /// directly would stop working the day this was built for a Mac. It is asked of the app rather than
@@ -122,7 +82,7 @@ fn command_is_glyph() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// The chord as the platform writes it: `Ctrl+Shift+C` on Windows, `⇧⌘C` on macOS.
+/// The shortcut label used in tooltips.
 ///
 /// The spec is the same string a binding takes, so a chord is spelled once in this program and
 /// *named* wherever it is shown. An unparseable spec comes back as it was written: a label is not
@@ -161,8 +121,7 @@ pub fn label(spec: &'static str) -> String {
 
     let mut words: Vec<&str> = Vec::with_capacity(5);
 
-    // Each platform's own order: `⌃⌥⇧⌘` on macOS, `Ctrl+Alt+Shift` on Windows and Linux. `secondary` sits
-    // where its key sits — `⌘` last on a Mac, `Ctrl` first everywhere else.
+    // Modifier order follows the platform convention.
     if keystroke.modifiers.control || (secondary && !macos) {
         words.push(if macos { "⌃" } else { "Ctrl" });
     }
@@ -229,14 +188,6 @@ pub mod tooltip {
     pub static BAR: LazyLock<String> = LazyLock::new(|| named("Show or hide the bar", chord::BAR));
 
     /// The chord this platform spells redo with: `⇧⌘Z` on a Mac, `Ctrl+Y` everywhere else.
-    ///
-    /// The same distinction the bindings make by binding both: Windows applications teach `Ctrl+Y`,
-    /// and no other platform has ever used it for anything.
-    ///
-    /// Which convention this platform writes in is read off a *parsed chord* rather than asked of the
-    /// app: `secondary` resolves to `platform` on macOS and to `control` everywhere else, so a parsed
-    /// `secondary-…` chord already carries the platform's answer (see [`label`] and the module docs).
-    /// That matters here because this runs inside a `LazyLock`, where there is no `App` to ask.
     fn redo() -> &'static str {
         if command_is_glyph() {
             chord::REDO_ALT

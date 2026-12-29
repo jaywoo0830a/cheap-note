@@ -134,7 +134,7 @@ reader notices — a page that softens as they zoom past 150%, and a `MiB` figur
 ### `measuring: <key> stops it`
 
 **Only while a measurement session is running.** A session is a stopwatch: it is started and stopped by hand
-with the same key (`secondary-m`, which is `Ctrl+M` on Windows and `Cmd+M` on the Mac), because starting and
+with the same key (`secondary-m`, displayed as ⌘M), because starting and
 stopping are the same gesture a moment apart. While it runs the line says only *that* it is running.
 
 ### `measured <seconds> s: frames <n> · <fps> fps · <last> (<worst>) · pen→app <ms> · <n> · <last> (<worst>)`
@@ -216,7 +216,6 @@ variable, and why the line is otherwise the same sentence on every OS.
 The same line is appended to a file beside the notes, with a UTC timestamp and a session header:
 
 - **macOS** — `~/Library/Application Support/cheap-note/status.log`
-- **Windows** — `%LOCALAPPDATA%\cheap-note\status.log`
 
 A file past 8 MB is rotated to `status.log.1` on the next launch. There is no copy button: the log is how a
 measurement leaves the app.

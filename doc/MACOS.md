@@ -13,10 +13,9 @@ give context for past decisions.
 [The macOS app](../apps/macos) connects AppKit input and Metal drawing to the
 [shared UI](../crates/note-ui). [pen-macos](../apps/macos/pen-macos) translates tablet events.
 AppKit moves the custom mouse and trackpad cursor. Metal draws the tablet pen with the ink.
-[Windows](WINDOWS.md) draws the pen in a separate window.
 
 See the [workspace map](../README.md#workspace-members) for shared packages and the
-[storage guide](STORE.md) for the file format both platforms use.
+[storage guide](STORE.md) for the note format.
 
 ## 2. Build and run on the Mac
 
@@ -29,13 +28,11 @@ cargo run -p cheap-note-macos --bin cheap-note  # the app: it opens on the home 
 cargo test --workspace
 ```
 
-`rust-toolchain.toml` pins Rust 1.100.1. The UI and both applications require at least
+`rust-toolchain.toml` pins Rust 1.100.1. The UI and app require
 Rust 1.100 because GPUI 0.3.0 macros call `str::trim_prefix`. The standalone format and
 pen crates retain their own minimum versions.
 
-`cargo test --workspace` now works on a Mac: `apps/windows` compiles to a stub off Windows (its platform
-modules are `#[cfg(windows)]`, and `pen-windows` is a `cfg(windows)` dependency), so it builds with no
-tests and the whole workspace goes green. If you only want one crate, name it:
+Run `cargo test --workspace` to test all packages. To test one package, use
 `cargo test -p note-format`, `-p note-ui`, `-p cheap-note-macos`, or `-p pen-macos`.
 
 The package contains two binaries. Select `cheap-note` for the app and `cheap-note-adapter`
@@ -99,24 +96,16 @@ checks SHA-256 before extraction and caches the library, headers and notices und
 The first download needs network access. A failed download or checksum check stops installation
 before the existing app is replaced. Without the flag, the installer never downloads PDFium.
 
-`apps/macos/build.rs` puts the dylib *next to the executable* a build produces (the same file as
-`apps/windows/build.rs` with the extension filter changed to `.dylib` and the `.ico` step removed), so a
-release build is a pair of files that work from anywhere. A build with no library is not an error — the
-app starts, and refuses to open a PDF while naming the file it looked for.
+`apps/macos/build.rs` stages `libpdfium.dylib` next to the executable. The app can
+still open blank notes when the library is missing.
 
-## 3. What the seam gave the port for free
-
-These are the things the Windows side settled, and the Mac build inherits unchanged:
+## 3. Shared crates and native dependencies
 
 * **The data lives where a Mac keeps it.** `note_format::note::root` answers
   `~/Library/Application Support/cheap-note/notes` on macOS (and `$XDG_DATA_HOME` on Linux), with the
   temp directory as the last resort. The note's three names — `note.db`, `source.pdf`,
   `attachments/` — are the same on every platform, which is the point of the format crate.
-* **The view has no platform API in it.** `crates/note-ui/Cargo.toml` has no `[target.…]` section at
-  all — no `windows`, no `objc2`, no `cfg` on a dependency. `cargo tree -p note-ui --target
-  aarch64-apple-darwin` still prints `windows-sys`/`windows-link`, but those are reached only through a
-  **proc-macro** graph (gpui-kit's `rust-embed`/`rust-i18n` and their `dirs`/`ignore`), which builds for
-  the *host*; on a Mac they are not in the graph at all. Nothing the view depends on names a Windows API.
+* **Native dependencies** live in `apps/macos`. The UI describes the canvas through `InkSurface`.
 * **The toolkit has a mac backend.** `gpui-kit` `1.1.0` → `gpui_platform` (GPUI 0.3.0), which selects
   `gpui_platform_macos` + `gpui_platform_apple` for macOS (both published, 0.3.x).
 * **The chords are the platform's.** Bindings are `secondary-z`/`secondary-shift-c`/… and handlers ask
@@ -126,10 +115,7 @@ These are the things the Windows side settled, and the Mac build inherits unchan
   rather than `KeyBinding::new`, because only `load` is handed the platform's keyboard mapper and
   `parse_with_os` — `new` parses `secondary-z` with a dummy mapper and panics.
   Labels are computed from the chord (`⌘Z`, `⇧⌘C`) instead of being typed into strings.
-* **Pdfium is loaded the same way on all three.** `libloading` replaced the `LoadLibraryW` path;
-  `LIBRARY_NAME` is `pdfium.dll` / `libpdfium.dylib` / `libpdfium.so`, and the search is the
-  executable's directory → the four directories above it (`vendor/lib`, `vendor`) → the working
-  directory. The handle is owned by `Api`, so the mapping is never released under a live document.
+* **PDFium** loads through `libloading`. The API owns the library handle for the lifetime of the process.
 
 
 ## 4. The platform services, one each
@@ -139,7 +125,7 @@ These are the things the Windows side settled, and the Mac build inherits unchan
 be lost) and calls `note_ui::run(platform::INSTALLER)`. Everything else is `platform::`, one module per
 service the view asks for.
 
-`platform::mod.rs` is the assembly, and **the order matters** (it is the order the Windows one uses):
+`platform/mod.rs` installs the services in this order.
 
 1. **the ghost** — so the pen's tap exists before the capture starts;
 2. **the pen** — attached on the thread that owns the window;
@@ -168,12 +154,8 @@ and offers each reading to a tap on the main thread; the mapping is:
 | `delay_ms` | `0` — macOS does not stamp the digitizer, and the pump's own `waited` still measures the app's half |
 | `id` | a constant per device, or the event's own device id where one is available |
 
-Two things about the *shape* of the mac capture, and they are not the Windows shape:
-
-* **Tablet events arrive on the main thread.** `pen-windows` needed a thread parked on a ring because
-  `PenStream::read` blocks; AppKit does not, so the mac `PenSource` pushes straight into `PenInbox`
-  (its `push` is public for exactly this) and the view's pump wakes as it already does. There is no
-  worker thread of ours — between the event and the ink there is nothing but the inbox.
+* **Tablet events arrive on the main thread.** The local monitor delivers each reading to
+  the cursor feed and publishes it unchanged to the ink queue.
 * **A *local* event monitor** (`NSEvent.addLocalMonitorForEvents(matching:handler:)`) sees this
   application's events only and needs no permission. A *global* monitor would need Accessibility — the
   trap `rdev` was rejected for.
@@ -200,6 +182,11 @@ A mouse uses device ID zero and has no pressure, tilt or eraser sensor. Tablet s
 retain their fractional position in Metal. `pen.rs` negates the AppKit tilt's vertical
 component to match the shared convention of positive y towards the bottom of the window.
 
+`ghost/tilt.rs` eases the displayed bearing along the shortest arc. Large changes turn at up
+to 600°/s. Small changes ease with a 45 ms time constant for bearing and 30 ms for lean.
+The nib, force and contact state use the latest sample. After the last event the display pump
+finishes the turn under the normal frame cap, then stops requesting cursor frames.
+
 `cursor_vertices` submits the shared `note_ui::cursor::Mark` in the existing solid
 pass. Metal interpolates the stylus lighting and cast shadow across the triangles.
 The last triangles form a single filled tip at the input position.
@@ -215,9 +202,8 @@ a fill is two triangles, a page is a textured quad, a stroke is a triangle fan o
 model already computed. Four draw calls: desk and paper, the page's texture, the finished ink, the open
 stroke.
 
-The design choice made here is **a `CAMetalLayer` of the app's own under GPUI's view**, not painting the
-ink with gpui's own primitives: the latter would make the ink reach the screen at the *frame* rate rather
-than per pen batch, which is the whole reason the Windows canvas left the frame.
+The app's `CAMetalLayer` sits under GPUI's view, so a batch of pen events can submit
+ink independently of the interface frame.
 
 #### What that renderer must not do: rebuild the ink to scroll
 
@@ -255,31 +241,19 @@ The same rule applies above the seam: `note-ui` collects a frame's worth of scro
 them once (`NoteApp::spend_scroll`), and holds the pan inside the layout's bounds (`Viewport::hold_pan`),
 so a scroll taken past the end of a sheet leaves no invisible offset for the next one to pay off.
 
-## 5. The seam change the port needed
+## 5. Interface scale and rendering
 
-One addition above the seam was needed for a while, and is now gone:
-
-* **`Platform::unit_scale`** was a per-platform factor that scaled the palette down by three quarters
-  on the Mac, so that a point and a Windows logical pixel produced the same physical size. It has been
-  removed: the design module ([DESIGN.md](DESIGN.md)) now owns one interface scale for every length, so
-  the two platforms lay out the same *logical* interface, and the different physical size of a point
-  and a 96-DPI logical pixel is left to the operating system's own density. `PaletteGeometry` reads the
-  frame's `ScaleStep`, exactly like the bar beside it.
-
-The change the earlier draft anticipated — an `InkSurface::paints_in_frame` default, to let the frame
-paint a canvas that lived *inside* it — was **not needed**: the Mac chose the `CAMetalLayer` (option B in
-the old plan), whose canvas lives *outside* the frame exactly as Windows' does. So the frame paints only
-the interface on both platforms, the ink is presented per pen batch on both, and no trait grew that
-method.
+The [design module](DESIGN.md) supplies one scale for the toolbar and palette.
+The view describes the canvas in logical coordinates. Metal uses the backing scale
+to project the ink and cursor onto the display.
 
 ## 6. What must not change
 
-* **The format.** A note written on the Mac must open on Windows, and the reverse — that is the whole
-  reason `note-format` exists. Its 76 black-box tests are the contract.
+* **The format.** Exported notes must open with their original ink and attachments.
 * **`note-ui` stays free of platform APIs.** If a mac module wants something from the view, the answer
   is a trait method or `paint.rs`, never a `cfg(target_os)` inside `note-ui`. The check is that the view's
   manifest keeps no `[target.…]` section, and that no crate on its *own* dependency edges needs one.
-* **The chords stay `secondary`** (`⌘` on the Mac, `Ctrl` on Windows), and their labels stay computed.
+* **The chords stay `secondary`.** Labels display the resolved Command shortcuts.
 * **`Reading` conversions live in the platform crate** (`apps/macos/src/platform/pen.rs`). The view never
   learns what an `NSEvent` is.
 
@@ -301,17 +275,15 @@ pen, and stay unchecked in the repository because they need the hardware in hand
 - [x] the ghost follows the nib and leans, above the ink and below the interface; the system pointer is
       hidden exactly while it is on screen
 - [ ] ink reaches the disk while writing; killing the app mid-stroke loses at most half a second
-- [ ] *Save* writes a zip, and **that zip opens on Windows** with the same ink — and a Windows zip
-      opens on the Mac
+- [ ] Save a note as a zip and reopen it with the same ink.
 - [ ] zoom, pan, page turn, bookmark, outline, and the palette (`⌘⇧C`)
 
 ## 8. Known snags (found on the Mac)
 
 | Snag | What it is | The fix |
 |---|---|---|
-| `cargo build` / `--workspace` on the Mac | `apps/windows` used to be a workspace member that could not build there (its `pen-windows` is Windows-only) | **fixed**: `pen-windows` is now a `cfg(windows)` dependency and `apps/windows` compiles to a stub off Windows, so `--workspace` builds and tests on both platforms |
 | bundled SQLite | `libsqlite3-sys` compiles C | `xcode-select --install` |
-| `vendor/` | a tree holds one platform's build — this one has macOS arm64 (`libpdfium.dylib`, 160.0.8179.0); a Windows tree has `pdfium.dll` from the same release | download the other platform's archive from `pdfium-binaries` and replace `vendor/lib/` and `vendor/include/` together |
+| `vendor/` | The arm64 app needs `libpdfium.dylib` | Keep the library and headers from the same [release](../vendor/README.md) |
 | `apps/macos/build.rs` | filters `.dylib`, no icon step | a release build now carries its Pdfium beside it |
 | AppKit's "valid only for this event kind" properties | `-[NSEvent subtype]` and `isEnteringProximity` raise `NSInternalInconsistencyException` for kinds that have no such field — a `MouseEntered` did it | ask them only of the kinds that carry one (`subtype_of` in `pen-macos`) |
 | a release crash says nothing | `panic = "abort"` drops the message of a panic inside an AppKit callback | `std::panic::set_hook` in `main` prints it before the abort (and a backtrace with `RUST_BACKTRACE`) |
@@ -360,14 +332,10 @@ by what the stack is doing rather than by a symbol.
    the settings, the zip — no window, no pen, no GPU, no PDF renderer. 154 tests, including a black-box
    suite that opens the files with SQLite, a zip reader and a JSON parser rather than with the crate
    itself.
-2. **The view became a crate, and the platform a seam** (`crates/note-ui` + `apps/windows`): everything
-   the application does moved above the seam, the Windows services moved behind it, and the `pen-windows`
-   reading type stopped leaking into the model (`Reading`). Its `store`, `note`, `pages`, `settings` and
-   `history` modules now come directly from `note_format`.
+2. **The view became a crate** (`crates/note-ui`). Native input is converted to `Reading` before
+   the model sees it. Storage and history live in `note_format`.
 3. **The chords became the platform's** (`⌘` vs `Ctrl`), computed from the binding rather than typed into
    strings — `keys.rs`.
 4. **Pdfium's loader became cross-platform** (`libloading`), which removed the last platform crate from
    the view's manifest.
-5. **The mac app was written** (`apps/macos` + `apps/macos/pen-macos`): the six platform services behind
-   the seam, with a Metal canvas, a local-monitor pen, a transparent cursor, and the ghost folded into the
-   canvas pass. It builds, runs, and its 15 tests pass on a Mac.
+5. **The Mac app** combines AppKit input, a native mouse cursor and a Metal canvas with tablet poses.

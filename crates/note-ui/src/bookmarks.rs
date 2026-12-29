@@ -20,7 +20,7 @@
 //! The list could have been a panel floating over the sheet, and it is a screen instead for a reason
 //! that is not aesthetic: the pen is refused by the app's own rule, not by the interface toolkit (see
 //! [`crate::ink::InkTransform`] and [`crate::app::NoteApp::consume_ink`]) — the pen is a raw
-//! `WM_POINTER` stream and nothing in the drawing layer can stand between it and the page. The bar is
+//! event stream and nothing in the drawing layer can stand between it and the page. The bar is
 //! therefore refused by a *line* and a screen by a *state*; a panel would have had to add a rectangle
 //! to the ink rule, and a rectangle that is wrong by a frame is ink drawn under a control.
 //!

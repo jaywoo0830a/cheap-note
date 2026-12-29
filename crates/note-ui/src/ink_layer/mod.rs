@@ -1,11 +1,7 @@
 //! What the canvas is asked to paint: the desk, the paper, the page's picture, and the ink.
 //!
-//! This module is the *description* and nothing else — a list of rectangles and one list of strokes,
-//! built by the view every frame and handed to whatever surface the platform installed (see
-//! [`crate::platform::InkSurface`]). Painting it is the platform's job, and the reason the split is
-//! here rather than further up is that a description is portable and a renderer is not: Windows
-//! draws it with Direct2D under GPUI's surface, and a macOS build would draw the same description onto
-//! a texture — with no change to the view that filled it in.
+//! The view builds a canvas description each frame. The installed ink surface
+//! paints it on a Metal layer underneath the interface.
 //!
 //! The colours are [`Hsla`](gpui_kit::Hsla) because the view computes them from the theme; they are
 //! converted to whatever the renderer wants at the far end of the seam.

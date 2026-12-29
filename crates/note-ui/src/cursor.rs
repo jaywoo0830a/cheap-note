@@ -1,13 +1,10 @@
 //! The on-screen cursor: where the pen is, and the way it leans.
 //!
-//! The UI resolves the tool and geometry once for both native backends.
-//! macOS uses a native mouse cursor and draws tablet poses in Metal.
-//! Windows rasterises to a layered window.
-//! Neither backend needs to infer which tool the pen represents.
+//! AppKit mouse images and Metal tablet cursors use the same tool and geometry.
 //!
 //! ## The convention, which is the whole design
 //!
-//! `pen-windows` says what each axis means: `tilt_x` is positive to the right and `tilt_y` is
+//! In the captured sample, `tilt_x` is positive to the right and `tilt_y` is
 //! positive toward the user, and the pen's axis is `(tan tilt_x, tan tilt_y, 1)`. So the body of
 //! the pen extends from the nib along
 //!
@@ -39,7 +36,7 @@ pub const BODY_LENGTH: f32 = 60.0;
 ///
 /// Below this the direction is dominated by the digitizer's own noise, and a stub of a pen that swings around the nib is
 /// worse than no body at all: the nib mark already says where the ink is.
-const MIN_LEAN_DEGREES: f32 = 2.0;
+pub const MIN_LEAN_DEGREES: f32 = 2.0;
 
 /// The lean at which the body is drawn at full strength, in degrees.
 ///
@@ -89,7 +86,7 @@ pub struct PenCursor {
 impl PenCursor {
     /// The cursor a reading asks for, or `None` when there is no pen to draw one for.
     ///
-    /// `scale` is the window's DPI scale factor, because `pen-windows` reports **physical** client
+    /// `scale` is the window's DPI scale factor, because pen capture reports **physical** client
     /// pixels and GPUI paints in **logical** ones. This is the same division ink does in
     /// `InkDocument::consume`, and for the same reason: if the two ever differed, the ghost would
     /// float away from the ink it is meant to describe.

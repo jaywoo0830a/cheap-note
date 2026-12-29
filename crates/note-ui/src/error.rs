@@ -1,7 +1,7 @@
 //! The application's error types.
 //!
 //! Every fallible boundary in the app names the thing that failed, because a single opaque
-//! string ("something went wrong") hides the difference between a missing `pdfium.dll`, a PDF
+//! string ("something went wrong") hides the difference between a missing `libpdfium.dylib`, a PDF
 //! that is encrypted, and a note whose rows cannot be read. `thiserror` builds the
 //! `Display`/`Error` implementations from those names, and `anyhow` carries them to the
 //! boundary where the app decides what to show.

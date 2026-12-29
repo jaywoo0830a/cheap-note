@@ -1,7 +1,7 @@
 //! Static mouse poses use the same triangles as the tablet. Build the two
 //! display densities once, with the nib at the same hot spot in points.
 
-use note_ui::cursor::raster::{Band, Surface};
+use note_ui::cursor::raster::Surface;
 use note_ui::cursor::Mark;
 use objc2::rc::Retained;
 use objc2::AnyThread;
@@ -53,15 +53,7 @@ fn raster(mark: &Mark, size: NSSize, tip: NSPoint, density: usize) -> Surface {
     let width = size.width as usize * density;
     let height = size.height as usize * density;
     let mut surface = Surface::new(width, height);
-    surface.draw(
-        mark,
-        scale,
-        nib,
-        Band {
-            top: 0.,
-            bottom: height as f32,
-        },
-    );
+    surface.draw(mark, scale, nib);
     surface
 }
 

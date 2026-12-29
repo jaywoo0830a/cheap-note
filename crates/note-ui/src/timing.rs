@@ -414,8 +414,7 @@ impl Measurement {
 ///
 /// Because a number that is *read* and a number that is *gathered* are two different jobs, and the seam
 /// between them is where this project already draws it everywhere else. Gathering these three figures
-/// needs an operating system (`task_info` on macOS, `GetProcessMemoryInfo` on Windows, or a crate that
-/// wraps both); formatting them, deciding when to sample, and deciding whether to show them at all are
+/// needs native process counters. Formatting them, deciding when to sample and whether to show them are
 /// decisions about the *view*. So the platform answers `Option<Vitals>` and nothing more, and every
 /// judgement about what the numbers mean lives here — which is what keeps `note-ui` free of platform
 /// API while still owning the sentence on screen.

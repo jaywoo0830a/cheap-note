@@ -4,15 +4,14 @@ use super::{
     bar_line, confirmed, file_label, file_stem, held_by_cap, nib_owner, page_after_insert,
     page_of_write, page_owes_a_rewrite, palette_at, palette_centre, palette_colours, palette_id,
     palette_in_hand, palette_pick_answers, palette_point, parse_zoom, pdf_render_due,
-    pen_cursor_shows, pinch_zoom_factor, quantise_width, scale_label, screen_in_front, scroll_of,
-    sheet_is_front, sheet_matches, spun, tool_face, touches_paper, vitals_clause, window_px,
-    write_due, zoom_text, BoxRect, Confirmation, ControlPlace, Controls, Edge, EdgeSwipe, NibOwner,
-    PaletteGeometry, PalettePart, PenGesture, SaveTrigger, Screens, SwatchGeometry, Swipe, Turn,
-    WeightControl, BATCH_STROKES, EDGE_SWIPE_BAND, EDGE_SWIPE_TRAVEL, PALETTE_DISC,
-    PALETTE_DISC_BOX, PALETTE_DISC_PAD, PALETTE_DISC_RING, PALETTE_HUB, PALETTE_HUB_RING,
-    PALETTE_MARGIN, PALETTE_RADIUS, PALETTE_REACH, PALETTE_RING_RADIUS, PALETTE_TOOLS,
-    PALETTE_TOOL_DISC, PALETTE_TOOL_RADIUS, PALETTE_WELL, PALETTE_WELL_PAD, PDF_QUIET_INTERVAL,
-    WHEEL_PAN_PER_LINE,
+    pinch_zoom_factor, quantise_width, scale_label, screen_in_front, scroll_of, sheet_is_front,
+    sheet_matches, spun, tool_face, touches_paper, vitals_clause, window_px, write_due, zoom_text,
+    BoxRect, Confirmation, ControlPlace, Controls, Edge, EdgeSwipe, NibOwner, PaletteGeometry,
+    PalettePart, PenGesture, SaveTrigger, Screens, SwatchGeometry, Swipe, Turn, WeightControl,
+    BATCH_STROKES, EDGE_SWIPE_BAND, EDGE_SWIPE_TRAVEL, PALETTE_DISC, PALETTE_DISC_BOX,
+    PALETTE_DISC_PAD, PALETTE_DISC_RING, PALETTE_HUB, PALETTE_HUB_RING, PALETTE_MARGIN,
+    PALETTE_RADIUS, PALETTE_REACH, PALETTE_RING_RADIUS, PALETTE_TOOLS, PALETTE_TOOL_DISC,
+    PALETTE_TOOL_RADIUS, PALETTE_WELL, PALETTE_WELL_PAD, PDF_QUIET_INTERVAL,
 };
 use crate::canvas::{HIGHLIGHTER_COLORS, INK_COLORS};
 use crate::design::{LayoutMetrics, ScaleStep};
@@ -294,17 +293,14 @@ fn a_note_on_the_same_sheet_matches() {
 /// A message about a file names the file, not its whole path.
 #[test]
 fn a_file_is_labelled_by_its_name() {
-    // A Windows path is only a path on Windows: on the Mac a backslash is an ordinary character, and
-    // the whole string is the name — which is the platform's answer, not a bug in `file_label`.
-    #[cfg(windows)]
     assert_eq!(
-        file_label(std::path::Path::new(r"C:\notes\chapter-3.zip")),
+        file_label(std::path::Path::new("/notes/chapter-3.zip")),
         "chapter-3.zip"
     );
     assert_eq!(file_label(std::path::Path::new("note.zip")), "note.zip");
 }
 
-/// A name a person gave a note becomes a file name, with what Windows refuses turned into dashes.
+/// A name a person gave a note becomes a file name, with reserved characters turned into dashes.
 #[test]
 fn a_note_s_name_becomes_a_file_name() {
     assert_eq!(
@@ -430,7 +426,7 @@ fn the_foot_refuses_the_pills_and_not_the_row() {
     let slack = LayoutMetrics::default().foot_slack;
 
     // The one judgement the ink, the pen's gestures and the ghost's rule all ask (see `NoteApp::ui_at`
-    // and [`pen_cursor_shows`]): the frame's boxes, grown by the slack, and a point inside one.
+    // and [`NoteApp::publish_screen`]): the frame's boxes, grown by the slack, and a point inside one.
     let ui = |x: f32, y: f32| controls.boxes(slack).held((x, y));
 
     assert!(ui(500.0, 950.0), "the middle of the page pill");
@@ -574,7 +570,7 @@ fn the_arrow_is_the_cursor_over_the_bar_and_the_pills() {
         )
         .measured(ControlPlace::Page, BoxRect::new(400.0, 930.0, 600.0, 980.0))
         .measured(ControlPlace::Zoom, BoxRect::new(700.0, 930.0, 900.0, 980.0));
-    let shows = |x: f32, y: f32| pen_cursor_shows((x, y), controls, slack);
+    let shows = |x: f32, y: f32| !controls.boxes(slack).held((x, y));
 
     assert!(!shows(500.0, 50.0), "on the bar, the arrow is the cursor");
     assert!(!shows(500.0, 100.0), "and on the bar's own last pixel");
@@ -591,7 +587,7 @@ fn the_arrow_is_the_cursor_over_the_bar_and_the_pills() {
         ..controls
     };
     assert!(
-        pen_cursor_shows((500.0, 50.0), hidden, slack),
+        !hidden.boxes(slack).held((500.0, 50.0)),
         "with no bar measured the strip is page, and the ghost is the pen's there"
     );
 }
@@ -604,11 +600,11 @@ fn the_two_edges_answer_on_their_own() {
     let none = Controls::default();
 
     assert!(
-        pen_cursor_shows((500.0, 500.0), none, slack),
+        !none.boxes(slack).held((500.0, 500.0)),
         "no bar and no pills leaves the page the ghost's"
     );
     assert!(
-        pen_cursor_shows((500.0, 990.0), none, slack),
+        !none.boxes(slack).held((500.0, 990.0)),
         "and an unmeasured foot refuses nothing"
     );
 
@@ -616,11 +612,11 @@ fn the_two_edges_answer_on_their_own() {
         Controls::default().measured(ControlPlace::Toolbar, BoxRect::new(0.0, 0.0, 1000.0, 100.0));
 
     assert!(
-        !pen_cursor_shows((500.0, 0.0), bar_only, slack),
+        bar_only.boxes(slack).held((500.0, 0.0)),
         "the window's top pixel belongs to the bar, and the bar is a box"
     );
     assert!(
-        pen_cursor_shows((500.0, 990.0), bar_only, slack),
+        !bar_only.boxes(slack).held((500.0, 990.0)),
         "while the desk below a bar with no pills measured is page"
     );
 }
@@ -1379,34 +1375,12 @@ fn the_palettes_discs_are_not_the_bars_swatches() {
     }
 }
 
-/// A scroll only pans, and only when the platform says what it is.
-///
-/// Pixels are a trackpad's and are always read: they are already the units the view pans in. A
-/// line-based delta is a wheel's; whether it is read is the platform's answer
-/// ([`crate::platform::Platform::wheel_pans`]), and a line is converted at
-/// [`WHEEL_PAN_PER_LINE`]. A wheel is never a gesture that can turn a page.
 #[test]
-fn a_scroll_is_a_trackpad_or_a_wheel_the_platform_reads() {
+fn only_trackpad_pixels_are_read_as_scroll_gestures() {
     use gpui_kit::{point, px, ScrollDelta};
-
     let pixels = ScrollDelta::Pixels(point(px(1.5), px(-4.0)));
-    let read = scroll_of(&pixels, false).expect("pixels are read everywhere");
-    assert_eq!(read.distance, (1.5, -4.0), "pixels are already the units");
-    assert!(read.gesture, "a trackpad reading may become an edge swipe");
-
-    let wheel = ScrollDelta::Lines(point(0.0, 3.0));
-    let read = scroll_of(&wheel, true).expect("a wheel is read where it scrolls");
-    assert_eq!(
-        read.distance,
-        (0.0, 3.0 * WHEEL_PAN_PER_LINE),
-        "three lines are three line heights"
-    );
-    assert!(!read.gesture, "a wheel is never an edge swipe");
-
-    assert!(
-        scroll_of(&wheel, false).is_none(),
-        "a platform whose pointer is a trackpad leaves a wheel unread"
-    );
+    assert_eq!(scroll_of(&pixels), Some((1.5, -4.0)));
+    assert_eq!(scroll_of(&ScrollDelta::Lines(point(0.0, 3.0))), None);
 }
 
 /// A pen in the air is not a pen on the paper, and the gestures are the difference.
@@ -1800,22 +1774,19 @@ impl crate::platform::SystemStats for PoisonedSampler {
 
 #[test]
 fn cursor_handoffs_bypass_the_cap_only_until_submitted() {
-    assert!(!super::cursor_handoff(true, Some(true))); // page turn
-    assert!(super::cursor_handoff(true, Some(false))); // palette opens
-    assert!(super::cursor_handoff(true, Some(false))); // no drawable yet
-    assert!(!super::cursor_handoff(false, Some(false)));
-    assert!(super::cursor_handoff(false, Some(true))); // palette closes
-    assert!(!super::cursor_handoff(false, None)); // separate overlay
+    assert!(!super::cursor_handoff(true, true)); // page turn
+    assert!(super::cursor_handoff(true, false)); // palette opens
+    assert!(super::cursor_handoff(true, false)); // no drawable yet
+    assert!(!super::cursor_handoff(false, false));
+    assert!(super::cursor_handoff(false, true)); // palette closes
 }
 
 #[test]
 fn independent_cursor_motion_skips_the_canvas_but_never_loses_ink_or_a_tablet_handoff() {
     use super::needs_pen_frame;
-    for independent in [None, Some(false)] {
-        assert!(!needs_pen_frame(false, false, independent));
-        assert!(needs_pen_frame(true, false, independent));
-    }
-    assert!(needs_pen_frame(false, false, Some(true))); // tablet enters
-    assert!(needs_pen_frame(false, true, Some(true))); // tablet hovers
-    assert!(needs_pen_frame(false, true, Some(false))); // clear last tablet pose
+    assert!(!needs_pen_frame(false, false, false));
+    assert!(needs_pen_frame(true, false, false));
+    assert!(needs_pen_frame(false, false, true)); // tablet enters
+    assert!(needs_pen_frame(false, true, true)); // tablet hovers
+    assert!(needs_pen_frame(false, true, false)); // clear last tablet pose
 }

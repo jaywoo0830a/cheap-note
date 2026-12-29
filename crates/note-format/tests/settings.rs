@@ -55,9 +55,7 @@ fn the_defaults_are_a_note_that_has_never_been_told_anything() {
 ///
 /// On is the default because it is the answer a pen is judged by: a frame the compositor may show
 /// whenever it likes can be shown half-written, and a torn stroke under a moving nib is the artefact a
-/// reader notices. The switch exists for the platform that can honour it (macOS's `CAMetalLayer`);
-/// Windows presents at a sync interval of zero regardless, which is why nothing here asserts that the
-/// setting *does* anything — only that it survives a note.
+/// reader notices. This test checks the setting stored with the note.
 #[test]
 fn vertical_sync_is_on_by_default() {
     assert!(

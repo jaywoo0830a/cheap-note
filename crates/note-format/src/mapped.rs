@@ -22,10 +22,7 @@
 //! that page in. What is saved is the *allocator's* copy keeping its pages after the free, not the
 //! reading of the file.
 //!
-//! **Not portable for free.** The call that makes the mapping differs: `mmap`/`munmap` on Unix, and
-//! `CreateFileMappingW`/`MapViewOfFile`/`UnmapViewOfFile` on Windows. A platform with neither falls back
-//! to copying, which is what this app did before and is correct everywhere — so a build without a mapping
-//! call keeps working and loses the saving rather than losing the feature.
+//! Unix uses mmap and munmap. When mapping is unavailable we copy the file instead.
 
 use std::ops::Deref;
 
@@ -39,7 +36,7 @@ pub struct MappedBytes {
 
 enum Storage {
     /// A read-only mapping of the file, unmapped when this is dropped.
-    #[cfg(any(unix, windows))]
+    #[cfg(unix)]
     Mapped(Mapping),
     /// An owned copy, for a platform with no mapping call and for a file that could not be mapped.
     Copied(Vec<u8>),
@@ -52,7 +49,7 @@ impl MappedBytes {
     /// mapping call, because a document that opens is worth more than the memory it saves. The caller
     /// cannot tell which happened — both deref to the same bytes, and that is the point of the type.
     pub fn open(path: &std::path::Path) -> std::io::Result<Self> {
-        #[cfg(any(unix, windows))]
+        #[cfg(unix)]
         if let Ok(mapping) = Mapping::open(path) {
             return Ok(MappedBytes {
                 storage: Storage::Mapped(mapping),
@@ -79,9 +76,9 @@ impl MappedBytes {
     /// Read by the tests that check a note takes the mapped path, and by nothing in the app: which one
     /// it is has no bearing on what a caller does with the bytes.
     pub fn is_mapped(&self) -> bool {
-        #[cfg(any(unix, windows))]
+        #[cfg(unix)]
         let mapped = matches!(self.storage, Storage::Mapped(_));
-        #[cfg(not(any(unix, windows)))]
+        #[cfg(not(unix))]
         let mapped = false;
 
         mapped
@@ -93,7 +90,7 @@ impl Deref for MappedBytes {
 
     fn deref(&self) -> &[u8] {
         match &self.storage {
-            #[cfg(any(unix, windows))]
+            #[cfg(unix)]
             Storage::Mapped(mapping) => mapping.bytes(),
             Storage::Copied(bytes) => bytes,
         }
@@ -157,13 +154,13 @@ impl std::fmt::Debug for MappedBytes {
 /// One type rather than two fields of [`Storage`] so that the unmap runs in a `Drop` that cannot be
 /// reached without the pointer and the length being together. The platform supplies the mapping call;
 /// `bytes` and the address/length pair are the same on both.
-#[cfg(any(unix, windows))]
+#[cfg(unix)]
 struct Mapping {
     pointer: *mut std::ffi::c_void,
     length: usize,
 }
 
-#[cfg(any(unix, windows))]
+#[cfg(unix)]
 impl Mapping {
     /// The mapped region as a slice.
     fn bytes(&self) -> &[u8] {
@@ -238,131 +235,6 @@ impl Drop for Mapping {
     }
 }
 
-/// Windows' own mapping calls, declared here rather than pulled in as a dependency: `note-format` is the
-/// crate both platforms link, and a `windows` dependency in its manifest would be a platform in the
-/// format. The functions are the documented kernel32 entry points; `MapViewOfFile` is the read-only view
-/// of a `PAGE_READONLY` section.
-#[cfg(windows)]
-mod win {
-    use std::ffi::c_void;
-
-    /// A Windows `HANDLE`.
-    pub type Handle = *mut c_void;
-
-    /// `PAGE_READONLY`: the section may be read, not written.
-    pub const PAGE_READONLY: u32 = 0x02;
-    /// `FILE_MAP_READ`: the view may be read, not written.
-    pub const FILE_MAP_READ: u32 = 0x0004;
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        #[link_name = "CreateFileMappingW"]
-        pub fn create_file_mapping(
-            file: Handle,
-            attributes: *const c_void,
-            protect: u32,
-            maximum_size_high: u32,
-            maximum_size_low: u32,
-            name: *const u16,
-        ) -> Handle;
-
-        #[link_name = "MapViewOfFile"]
-        pub fn map_view_of_file(
-            mapping: Handle,
-            access: u32,
-            offset_high: u32,
-            offset_low: u32,
-            bytes: usize,
-        ) -> *mut c_void;
-
-        #[link_name = "UnmapViewOfFile"]
-        pub fn unmap_view_of_file(address: *const c_void) -> i32;
-
-        #[link_name = "CloseHandle"]
-        pub fn close_handle(handle: Handle) -> i32;
-    }
-}
-
-#[cfg(windows)]
-impl Mapping {
-    /// Maps `path` read-only through `CreateFileMappingW`/`MapViewOfFile`, or fails with the operating
-    /// system's own error.
-    fn open(path: &std::path::Path) -> std::io::Result<Self> {
-        use std::os::windows::io::AsRawHandle;
-
-        let file = std::fs::File::open(path)?;
-
-        let length = usize::try_from(file.metadata()?.len()).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "the document is larger than this machine can map",
-            )
-        })?;
-
-        // A zero-length file has nothing to map and `CreateFileMappingW` refuses it. The caller's copy
-        // fallback produces an empty buffer, which `Document::open` already rejects by name.
-        if length == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "the document is empty",
-            ));
-        }
-
-        let handle: win::Handle = file.as_raw_handle();
-
-        // SAFETY: the handle is the file `File::open` just opened and kept alive for this call; null
-        // attributes and name are the documented defaults; `PAGE_READONLY` matches the read-only file;
-        // and a zero maximum size means "the file's current size".
-        let mapping = unsafe {
-            win::create_file_mapping(
-                handle,
-                std::ptr::null(),
-                win::PAGE_READONLY,
-                0,
-                0,
-                std::ptr::null(),
-            )
-        };
-
-        if mapping.is_null() {
-            return Err(std::io::Error::last_os_error());
-        }
-
-        // SAFETY: `mapping` is the section handle just made, `FILE_MAP_READ` is the read access
-        // `PAGE_READONLY` allows, the offset is zero, and a zero length maps the whole section. The
-        // error is read before `close_handle`, which would overwrite it.
-        let pointer = unsafe { win::map_view_of_file(mapping, win::FILE_MAP_READ, 0, 0, 0) };
-        let map_error = std::io::Error::last_os_error();
-
-        // The view keeps the section alive by itself; the handle is not needed after the map and is
-        // closed here so that a long-lived document does not hold a second kernel handle open.
-        //
-        // SAFETY: `mapping` is the open section handle from this function — it has not been closed
-        // before this line, and after it the handle is not used again. Closing it is exactly what
-        // the documentation for `MapViewOfFile` requires once the view exists, because the view
-        // holds its own reference to the section.
-        let _ = unsafe { win::close_handle(mapping) };
-
-        if pointer.is_null() {
-            return Err(map_error);
-        }
-
-        Ok(Mapping { pointer, length })
-    }
-}
-
-#[cfg(windows)]
-impl Drop for Mapping {
-    fn drop(&mut self) {
-        // SAFETY: the pointer is exactly what `MapViewOfFile` returned and has not been unmapped since —
-        // `Drop` runs once. The return value is deliberately ignored: an unmap that failed would leave
-        // the view to be reclaimed with the process, and there is nothing a caller could do about it.
-        unsafe {
-            win::unmap_view_of_file(self.pointer.cast_const());
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,12 +243,12 @@ mod tests {
     ///
     /// The tests that use it run only where `MappedBytes::open` maps, so the fixture is gated with them
     /// rather than compiled into a test binary on a platform whose `MappedBytes::open` copies the file.
-    #[cfg(any(unix, windows))]
+    #[cfg(unix)]
     struct TempFile {
         path: std::path::PathBuf,
     }
 
-    #[cfg(any(unix, windows))]
+    #[cfg(unix)]
     impl TempFile {
         fn with(contents: &[u8]) -> Self {
             // Named by a counter that is global rather than per-thread, and by the process, because two
@@ -393,7 +265,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(unix, windows))]
+    #[cfg(unix)]
     impl Drop for TempFile {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.path);
@@ -404,7 +276,7 @@ mod tests {
     ///
     /// The whole point of the type: Pdfium is handed these bytes and must see the document, not a
     /// truncated or shifted copy of it.
-    #[cfg(any(unix, windows))]
+    #[cfg(unix)]
     #[test]
     fn a_mapped_file_is_the_file() {
         let file = TempFile::with(b"%PDF-1.4 a whole document");
@@ -422,7 +294,7 @@ mod tests {
     /// This is the safety property the whole type exists for: the unmap must happen exactly when the
     /// `MappedBytes` goes, because Pdfium reads the region through a raw pointer for as long as the
     /// document handle is open.
-    #[cfg(any(unix, windows))]
+    #[cfg(unix)]
     #[test]
     fn the_bytes_live_as_long_as_the_value() {
         let file = TempFile::with(b"%PDF-1.7 still here");
@@ -465,7 +337,7 @@ mod tests {
     ///
     /// The copy is empty, which `Document::open` rejects by name — so this pins that the fallback
     /// happens rather than that an empty document is usable.
-    #[cfg(any(unix, windows))]
+    #[cfg(unix)]
     #[test]
     fn an_empty_file_falls_back_rather_than_failing() {
         let file = TempFile::with(b"");
@@ -485,7 +357,7 @@ mod tests {
     }
 
     /// Two mappings with the same contents are equal, and two with different contents are not.
-    #[cfg(any(unix, windows))]
+    #[cfg(unix)]
     #[test]
     fn contents_decide_equality() {
         let one = TempFile::with(b"same");

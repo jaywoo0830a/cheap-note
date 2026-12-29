@@ -47,8 +47,8 @@ impl Mark {
         }
     }
 
-    /// The overlay can be reused across tools, page zoom and tilt changes.
-    pub fn reach(unit: f32) -> f32 {
+    #[cfg(test)]
+    pub(super) fn reach(unit: f32) -> f32 {
         (super::stylus::MAX_REACH * finite_or_one(unit)).max(NIB_RADIUS_MAX) + 3.0
     }
 

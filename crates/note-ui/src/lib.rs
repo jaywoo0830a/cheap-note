@@ -54,7 +54,7 @@
 //! The view imports `history`, `pages`, `store`, `note` and `settings` from `note_format`.
 //! The format owns the on-disk representation and has no dependency on the view.
 //!
-//! The Windows and macOS apps implement [`platform`] for their respective input and graphics APIs.
+//! The macOS app implements the platform traits for AppKit and Metal.
 //! Both run the same [`bench`] workloads and supply their own backend timings.
 //!
 //! ## The documents
@@ -135,10 +135,7 @@ pub fn run(installer: Installer) {
         // window, because the first frame is laid out with the font.
         theme::install(cx);
 
-        // The keyboard's way to undo and redo, which the bar's buttons are the other way to reach (see
-        // the `actions!` declaration in `app`). Three bindings for two commands, because Windows
-        // applications reach redo with `Ctrl+Y` while everything else reaches it with `⇧⌘Z` — and
-        // there is no text field anywhere in this app for either to collide with.
+        // Keep both redo shortcuts bound to the same action.
         //
         // The chords say `secondary` rather than `ctrl`: that is the modifier the *platform* uses for
         // commands, and `gpui` resolves it per target (⌘ on macOS, Ctrl elsewhere). The specs come
@@ -218,7 +215,7 @@ pub fn run(installer: Installer) {
                 let platform = installer(window);
                 let view = cx.new(|cx| app::NoteApp::new(window, start, platform, cx));
                 // GPUI Kit applies Root styles after plugin styles. Leave the native
-                // Metal or Direct2D canvas visible beneath the component overlays.
+                // Metal canvas visible beneath the component overlays.
                 cx.new(|cx| Root::new(view, window, cx).bg(rgba(0x0000_0000)))
             })
             .await

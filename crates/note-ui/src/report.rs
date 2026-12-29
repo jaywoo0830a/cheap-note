@@ -19,7 +19,7 @@
 //! ```text
 //! Report {
 //!     command:  "memory-report" | "bench"
-//!     platform: "macos" | "windows" | "linux"
+//!     platform: "macos" | "linux"
 //!     tool:     free-text, the tool that produced the numbers
 //!     columns:  the field names this command reports, in order
 //!     rows:     one per measurement
@@ -245,7 +245,7 @@ impl Verdict {
 pub struct Report {
     /// Which command ran.
     pub command: Command,
-    /// The platform these numbers came from: `macos`, `windows`, `linux`.
+    /// The platform these numbers came from: `macos`, `linux`.
     pub platform: &'static str,
     /// What produced the numbers — a GPU API, a counter source. Free text, for a human.
     pub tool: String,
@@ -506,7 +506,6 @@ impl Options {
 ///
 /// On macOS the rebuild metric excludes drawable acquisition. The present
 /// column measures command-buffer GPU execution from hardware timestamps.
-/// On Windows the two intervals are CPU draw and present respectively.
 /// Neither backend measures the time until a pixel becomes visible.
 ///
 ///
@@ -856,7 +855,7 @@ mod tests {
     /// A note name with quotes and a backslash in it is still valid JSON.
     #[test]
     fn a_label_with_quotes_still_parses() {
-        let mut report = Report::new(Command::Bench, "windows", "d2d").columns(&["warm"]);
+        let mut report = Report::new(Command::Bench, "macos", "metal").columns(&["warm"]);
         report.push(Row::new(
             "a \"quoted\" note\\name",
             vec![Value::Millis(4.25)],

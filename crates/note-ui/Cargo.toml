@@ -19,7 +19,7 @@ publish = false
 note-format = { path = "../note-format" }
 
 # UI framework. GPUI Kit pulls in GPUI + gpui-base + gpui-component; the view never lists GPUI
-# itself. On Windows, macOS and Linux the platform crates behind it choose the backend.
+# itself. The platform crates behind it choose the backend.
 gpui-kit.workspace = true
 
 # Which keys are held, asked of the operating system rather than of this window's keyboard.
@@ -27,7 +27,7 @@ gpui-kit.workspace = true
 # The pen's own gestures depend on a key that is down *now* — space held over a nib that is already on the
 # paper — and a window only hears the keyboard while it has focus. A modifier that the reader pressed before
 # clicking back into the app would otherwise be invisible for the first frame, which is exactly the frame a
-# stroke starts on. `DeviceState::query_keymap` answers that question directly on Windows, macOS and Linux.
+# stroke starts on. `DeviceState::query_keymap` answers that question directly.
 #
 # On macOS the sheet tracks Space locally if this query is unavailable.
 # The pen source reads Option independently through AppKit.
@@ -54,12 +54,7 @@ image = { version = "0.25", default-features = false }
 # same pin as `note-format`, which uses it to seal chunks: one version, so one copy of the pool.
 rayon = "=1.12.0"
 
-# Pdfium is loaded at run time rather than linked, so the handful of C entry points this view calls
-# (`src/pdfium/`) have to be declared once. `libloading` is the loader: one `dlopen`/`LoadLibrary`
-# behind one API, so the same code finds `pdfium.dll`, `libpdfium.dylib` or `libpdfium.so`
-# (`src/pdfium/api.rs`). It is the only `unsafe` the view does not write itself, and it is the only
-# dependency here that exists to call into C at all — which is the point: before it, this manifest
-# carried the `windows` crate for `LoadLibraryW` and the other two platforms had a stub.
+# Load the native PDFium library at runtime.
 libloading = "=0.9.0"
 
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }

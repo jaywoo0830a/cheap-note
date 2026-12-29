@@ -30,9 +30,8 @@ The [master PNG](../apps/shared/app-icon-master.png) is a square image with tran
 corners. To replace it, use artwork at least 1024 pixels wide, then run
 `swift scripts/macos/export-icons.swift` from the repository root on macOS.
 
-Commit the master and all three exports together. The macOS installer copies
-`apps/macos/assets/AppIcon.icns`, Windows embeds `apps/windows/assets/app.ico` as
-resource 1, and the shared sidebar loads `crates/note-ui/assets/app-icon.png`.
+Commit the master and both exports together. The installer copies `apps/macos/assets/AppIcon.icns`
+and the sidebar loads `crates/note-ui/assets/app-icon.png`.
 Ordinary builds use the exported files directly.
 
 ## 1. Three different things called “scale”
@@ -53,20 +52,12 @@ their interface scale. What changes is how many logical pixels one design unit b
 
 The operating system already converts logical pixels to physical pixels, monitor by monitor. Feeding
 a platform's DPI into this module as well would create a second multiplier with its own rounding,
-its own lifetime, and its own idea of what “100%” means. The old `Platform::unit_scale` did exactly
-that for one part of the palette: macOS said `0.75` and Windows said `1.0`. It made the palette a
-different size from the bar beside it. This module replaces that idea with one scale for every
-length.
+its own lifetime, and its own idea of what “100%” means. One scale covers the bar and palette.
 
 ### Logical equality is not physical equality
 
-The module guarantees the same **logical** layout on Windows, macOS, or any future platform that
-speaks logical pixels. It does not guarantee the same physical millimetres, because a Windows
-logical pixel and a macOS point are different physical units. Reaching that would require a
-calibration input from each machine — its exact points-per-inch, per monitor, including the monitor
-the window is currently on. That is not a pure function of the design system, and chasing it is how
-the palette acquired a platform factor in the first place. The operating system's own scale is the
-right layer for physical density.
+The same logical layout can occupy different physical sizes across monitors. The operating
+system handles the conversion from points to display pixels.
 
 ## 2. The grid and the steps
 

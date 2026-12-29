@@ -74,12 +74,7 @@ const PDF_PIXEL_WIDTHS: [u32; 4] = [1_024, 1_536, 2_304, 3_456];
 
 /// How far in from a window's side edge a horizontally-swiped trackpad gesture still counts as an edge swipe.
 ///
-/// A trackpad reports where a gesture *began* on macOS, so this band is measured once per gesture
-/// rather than per frame. Windows reports its system cursor instead, which may not be the gesture's
-/// start — the remaining unreliability in `doc/WINDOWS.md` §3.1. A hundred and twenty logical pixels
-/// is wide enough to catch a swipe that starts at the rim without asking a hand to aim, and narrow
-/// enough that a scroll started over the page is never mistaken for one — the paper fills the window,
-/// so a start further in than this is a reader panning what they are reading.
+/// Measure the band from the initial position reported for a trackpad swipe.
 const EDGE_SWIPE_BAND: f32 = 120.0;
 
 /// How far sideways an edge gesture must travel before it turns the page.
@@ -97,20 +92,6 @@ const EDGE_SWIPE_TRAVEL: f32 = 80.0;
 /// for. Two-to-one is a generous margin — a diagonal flick still counts — and it is checked against the same
 /// accumulated travel the threshold uses.
 const EDGE_SWIPE_SLOPE: f32 = 2.0;
-
-/// How far one line of a mouse wheel's scroll moves the sheet, in logical pixels.
-///
-/// A line is not a distance until someone says how tall it is, and this is that decision: 32 px at
-/// 96 DPI, a comfortable line of text and its leading. GPUI has already applied the system's
-/// lines-per-notch setting (a notch is three lines by default), so this multiplies what Windows
-/// meant rather than guessing at it; the remaining guess is how tall a line is. A platform whose
-/// wheel is not how its readers scroll answers [`crate::platform::Platform::wheel_pans`] `false`,
-/// and this number is never reached there.
-const WHEEL_PAN_PER_LINE: f32 = 32.0;
-
-// The two chords the status line names are `keys::chord::MEASURE` and `keys::chord::PALETTE`, written
-// out where they are shown by `keys::label` — never typed here, because the words for them are the
-// platform's (`Ctrl+M` on Windows, `⌘M` on macOS).
 
 /// How far from the palette's centre a colour is placed, in logical pixels.
 ///
@@ -348,6 +329,10 @@ const SELECTION_TINT: f32 = 0.45;
 
 /// How often the housekeeping pump wakes.
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(1);
+
+/// Pace the tail of a tilt change without holding back fresh pen input.
+/// The user-selected frame cap still applies to each submission.
+const TILT_FRAME_INTERVAL: Duration = Duration::from_millis(8);
 
 /// How often the counters on the status line are rebuilt while a note is in front.
 ///
@@ -663,7 +648,7 @@ impl Controls {
     /// Every box drawn over the sheet, with the pills grown by `slack`.
     ///
     /// The frame's own answer to "where is a control", and the only one: the ink
-    /// ([`NoteApp::ui_at`]), the pen's gestures and the ghost's rule ([`pen_cursor_shows`]) all ask
+    /// ([`NoteApp::ui_at`]), the pen's gestures and the ghost's rule ([`NoteApp::publish_screen`]) all ask
     /// [`ControlBoxes::held`] of this, and a platform that draws in a window of its own is handed the
     /// same boxes (see [`NoteApp::publish_screen`]).
     ///
@@ -760,7 +745,7 @@ impl ControlBoxes {
     /// Whether a point in window logical pixels is over a control rather than the page.
     ///
     /// The one answer to that question — the ink, the pen's gestures, the ghost cursor and the system
-    /// pointer all ask it, through [`NoteApp::ui_at`] and [`pen_cursor_shows`] — so a nib can never be
+    /// pointer all ask it, through [`NoteApp::ui_at`] and [`NoteApp::publish_screen`] — so a nib can never be
     /// writing where its cursor says it is pressing. The pills arrive already grown by the frame's slack;
     /// the bar is not grown, because its edge is already placed by a margin and a reader writing just
     /// under the bar meant to.
@@ -1192,6 +1177,8 @@ pub struct NoteApp {
     canvas_dirty: bool,
     /// Mark in the last successful canvas submission, including across page changes.
     submitted_cursor: bool,
+    /// One more frame while a stationary pen finishes tilting.
+    next_cursor_frame: Option<Instant>,
     /// When the status line was last rebuilt on the clock, so its counters move while the reader
     /// is only watching (see [`STATUS_REFRESH_INTERVAL`]).
     status_refreshed_at: Instant,
@@ -1243,13 +1230,6 @@ pub struct NoteApp {
     type_ramp: TypeRamp,
     /// The open settings group is UI state, never part of the note.
     panel: editor::Panel,
-    /// Whether a wheel's line-based scroll moves the sheet (see [`crate::platform::Platform::wheel_pans`]).
-    ///
-    /// A wheel reports lines and a trackpad reports pixels; the view pans in pixels, so a platform
-    /// that answers `true` here gets its wheel's lines converted at [`WHEEL_PAN_PER_LINE`]. The
-    /// answer is the platform's because it is about what the machine's readers scroll with, and the
-    /// view may not name an operating system.
-    wheel_pans: bool,
     /// How large the sheet is drawn, and where it sits in the window.
     view: Viewport,
     /// The desk colour the canvas was last described with.
@@ -1429,8 +1409,6 @@ impl NoteApp {
     ///
     /// `platform` is the whole of what a machine hands over — a pen, a ghost cursor, a pointer hook and
     /// a surface (see [`Platform`]) — and this constructor keeps all four for as long as the app lives.
-    /// That is what stops the pen thread and closes the ghost's window when the app goes away, and it is
-    /// the reason the view never names a platform: what it holds are the traits.
     pub fn new(
         window: &mut Window,
         start: Option<PathBuf>,
@@ -1451,14 +1429,11 @@ impl NoteApp {
         crate::theme::set_base_size(type_ramp.base, cx);
         let mut message = String::new();
 
-        // The services, taken apart again. The pen's thread and the ghost's window are already
-        // running by the time this returns, because installing them is the platform's job (see
-        // `apps/windows/src/platform`); what is kept here is the handle on each.
+        // The native installer has already attached the input and graphics services.
         let Platform {
             ink: ink_layer,
             ghost: cursor,
             pointer: system_cursor,
-            wheel_pans,
             pen,
             stats: system_stats,
         } = platform;
@@ -1617,6 +1592,7 @@ impl NoteApp {
             last_present: None,
             canvas_dirty: false,
             submitted_cursor: false,
+            next_cursor_frame: None,
             status_refreshed_at: Instant::now(),
             status_log: StatusLog::open(),
             system_stats,
@@ -1628,7 +1604,6 @@ impl NoteApp {
             metrics,
             type_ramp,
             panel: editor::Panel::default(),
-            wheel_pans,
             view,
             desk: cx.theme().background,
             scroll_waiting: (0.0, 0.0),
@@ -2015,6 +1990,7 @@ impl NoteApp {
 
     /// Describes the ink for the canvas, then hands the canvas to its layer.
     fn draw_canvas(&mut self) {
+        self.next_cursor_frame = None;
         // Nothing has described a canvas yet: this is a reading that arrived before the first frame,
         // and a layer handed an empty description would paint an empty desk over the window.
         if self.canvas.sheet.is_none() {
@@ -2028,7 +2004,10 @@ impl NoteApp {
         // marked dirty so the pump tries again, which is where the next frame comes from when nothing else
         // is moving — the pen's own wake is faster than any cap and is not relied on here.
         // A cursor handoff must not wait for another movement or a capped frame.
-        let mark = self.cursor.as_ref().and_then(|feed| feed.canvas_cursor());
+        let mark = self
+            .cursor
+            .as_ref()
+            .is_some_and(|feed| feed.canvas_cursor());
         if !cursor_handoff(self.submitted_cursor, mark)
             && held_by_cap(
                 self.settings.frame_cap,
@@ -2040,9 +2019,17 @@ impl NoteApp {
         }
 
         self.describe_ink();
-        if self.present_canvas() && cursor_handoff(self.submitted_cursor, mark) {
-            if let Some(visible) = mark {
-                self.submitted_cursor = visible;
+        if self.present_canvas() {
+            if mark
+                && self
+                    .cursor
+                    .as_ref()
+                    .is_some_and(|feed| feed.cursor_animating())
+            {
+                self.next_cursor_frame = self.last_present.map(|last| last + TILT_FRAME_INTERVAL);
+            }
+            if cursor_handoff(self.submitted_cursor, mark) {
+                self.submitted_cursor = mark;
                 self.follow_pen_with_pointer();
             }
         }
@@ -2173,7 +2160,7 @@ impl NoteApp {
                 // Through `draw_canvas` and not `present_canvas`, so that the cap is checked here too: the
                 // pump is the *only* thing drawing when the page is still, and a retry that skipped the cap
                 // would be a cap that does not hold at rest.
-                if app.canvas_dirty {
+                if app.canvas_dirty || app.next_cursor_frame.is_some_and(|due| now >= due) {
                     app.draw_canvas();
                 }
 
@@ -2203,11 +2190,6 @@ impl NoteApp {
     /// How far down the window the bar reaches: above it a reading belongs to a control, below it to the
     /// page. `0.0` when there is no bar.
     ///
-    /// This is the one line the pen is judged by: ink refuses a `Down` above it, the ghost cursor is not
-    /// drawn above it, and the system pointer is the cursor there (see
-    /// [`Self::pen_has_its_own_cursor`] and [`Self::publish_screen`]). They have to be one line — a pen
-    /// that can write where its own cursor has given way to the arrow is a pen writing through the
-    /// interface (see [`bar_line`]).
     fn bar_edge(&self) -> f32 {
         bar_line(
             self.settings.show_toolbar,
@@ -2235,7 +2217,7 @@ impl NoteApp {
     ///
     /// The one answer the ink, the ghost cursor and the pen's gestures ask, so a nib cannot be writing
     /// where its own cursor is showing the arrow. It is the frame's own boxes ([`Controls::boxes`]) and
-    /// [`ControlBoxes::held`], which is also what [`pen_cursor_shows`] asks — one judgement, so a change
+    /// [`ControlBoxes::held`], which is also what [`NoteApp::publish_screen`] asks — one judgement, so a change
     /// to a control's slack cannot reach the cursor and miss the ink.
     fn ui_at(&self, at: (f32, f32)) -> bool {
         self.controls.get().boxes(self.metrics.foot_slack).held(at)
@@ -2816,18 +2798,6 @@ impl NoteApp {
         }
     }
 
-    /// Whether the canvas can honour the note's V-Sync setting at all.
-    ///
-    /// The setting is stored with the note on every platform, because it travels between machines;
-    /// the *switch* is only offered where pressing it can have an effect. Windows presents at a sync
-    /// interval of zero on purpose (see `apps/windows/platform/ink_layer/device.rs`), so its surface
-    /// answers `false` and the bar leaves the control out rather than showing one that does nothing.
-    fn honours_vsync(&self) -> bool {
-        self.ink_layer
-            .as_ref()
-            .is_none_or(|ink| ink.honours_vsync())
-    }
-
     /// Hands the note's memory mode to the cache, which is the one part of the app that holds memory in
     /// bulk. See [`MemoryMode`].
     ///
@@ -3038,16 +3008,6 @@ impl NoteApp {
 
     /// Pans with a trackpad's two-finger scroll, and turns the page from a swipe at either side.
     ///
-    /// The view's rule is that a trackpad reports pixels and a wheel reports lines, and that only
-    /// pixels are the distance the sheet already pans in. A platform whose wheel is the ordinary
-    /// way to scroll a page (`Platform::wheel_pans`) is the exception: its lines are read as
-    /// `WHEEL_PAN_PER_LINE` logical pixels each. GPUI has already turned a notch into the system's
-    /// own line count, so this is not a guess at the wheel's setting — only at how tall a line is.
-    ///
-    /// A wheel is never an edge swipe. It has no gesture to follow and no origin to measure, and a
-    /// vertical notch at the window's edge is a scroll rather than a page turn, so line-based
-    /// readings are kept out of [`EdgeSwipe`] entirely.
-    ///
     /// Zooming is the pinch ([`Self::on_pinch`]) and only the pinch. A two-finger scroll pans, always, and
     /// the modifier keys do not turn it into something else.
     ///
@@ -3056,52 +3016,42 @@ impl NoteApp {
     /// across readings by [`EdgeSwipe`] rather than decided on one, and while it is in flight it does not pan —
     /// a page turn that dragged the sheet sideways first would be two motions for one intention.
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(scroll) = scroll_of(&event.delta, self.wheel_pans) else {
+        let Some(distance) = scroll_of(&event.delta) else {
             return;
         };
-
-        let distance = scroll.distance;
 
         if !distance.0.is_finite() || !distance.1.is_finite() {
             return;
         }
 
-        // Only a pixel reading is a gesture that can turn a page. A wheel's lines are a sequence of
-        // notches with no origin and no hand to follow, and a vertical notch at the window's edge is
-        // a scroll — so a wheel is kept out of the edge machinery entirely.
-        if scroll.gesture {
-            // An edge swipe is begun from where the gesture *started*. macOS reports that position
-            // with every reading; Windows reports its system cursor, which is not necessarily the
-            // gesture's start (see `doc/WINDOWS.md` §3.1), so the band is only as reliable as that
-            // platform's answer.
-            if self.edge_swipe.is_none() {
-                self.scrolled_at = Some(Instant::now());
-                if let Some(edge) = Edge::at(f32::from(event.position.x), self.sheet.window.0) {
-                    self.edge_swipe = Some(EdgeSwipe::new(edge));
-                }
+        // Decide edge swipes from the first position in the gesture.
+        if self.edge_swipe.is_none() {
+            self.scrolled_at = Some(Instant::now());
+            if let Some(edge) = Edge::at(f32::from(event.position.x), self.sheet.window.0) {
+                self.edge_swipe = Some(EdgeSwipe::new(edge));
             }
+        }
 
-            if let Some(swipe) = self.edge_swipe.as_mut() {
-                swipe.moved(distance);
-                self.scrolled_at = Some(Instant::now());
+        if let Some(swipe) = self.edge_swipe.as_mut() {
+            swipe.moved(distance);
+            self.scrolled_at = Some(Instant::now());
 
-                if let Swipe::Turn(turn) = swipe.decided() {
-                    swipe.turned();
-                    match turn {
-                        Turn::Previous => self.previous_page(cx),
-                        Turn::Next => self.next_page(cx),
-                    }
-                    // The pan the swipe had accumulated is dropped rather than spent: the gesture was a page turn,
-                    // and moving the sheet as well would leave the new page scrolled by a swipe that never meant to
-                    // scroll.
-                    self.scroll_waiting = (0.0, 0.0);
-                    return;
+            if let Swipe::Turn(turn) = swipe.decided() {
+                swipe.turned();
+                match turn {
+                    Turn::Previous => self.previous_page(cx),
+                    Turn::Next => self.next_page(cx),
                 }
-
-                // A gesture that has not decided neither pans nor ends here: it is followed until a reading says it
-                // has stopped (see [`Self::end_edge_swipe`], which the pump calls on the same quiet gap a zoom uses).
+                // The pan the swipe had accumulated is dropped rather than spent: the gesture was a page turn,
+                // and moving the sheet as well would leave the new page scrolled by a swipe that never meant to
+                // scroll.
+                self.scroll_waiting = (0.0, 0.0);
                 return;
             }
+
+            // A gesture that has not decided neither pans nor ends here: it is followed until a reading says it
+            // has stopped (see [`Self::end_edge_swipe`], which the pump calls on the same quiet gap a zoom uses).
+            return;
         }
 
         // Left for the frame that shows it, not spent here: the readings arrive faster than frames do, and a
@@ -3366,67 +3316,14 @@ impl NoteApp {
             .and_then(|sample| PenCursor::from_sample(sample, self.scale))
     }
 
-    /// The cursor to draw.
-    ///
-    /// There is no switch: the ghost *is* the cursor. A Windows pointer is a fixed bitmap, so the system
-    /// can say which cursor to show and never which angle — and a pen held at forty degrees has no arrow
-    /// that means it. Turning the ghost off would leave a pen with no cursor of its own at all, which is
-    /// a state nobody asked for. The two switches that remain are about the bar, and are the bar's own
-    /// business (see [`Self::command_row`]).
-    fn pen_cursor(&self) -> Option<PenCursor> {
-        self.last_cursor()
-    }
-
     /// Whether something on screen means the ghost is not drawn: the home list, the marked pages, the
     /// document's contents, a question waiting for an answer, the palette at the pen, or a chooser's list
     /// hanging over the page.
-    ///
-    /// One answer for the ghost *and* the pointer ([`Self::pen_has_its_own_cursor`]): with the ghost
-    /// suppressed the pointer has to be the system's, or the app would be showing no cursor at all on a
-    /// screen that has buttons to press. The palette is one of those screens: its controls are aimed at
-    /// with the system pointer, so the ghost goes while it is up and the system cursor is what the hand
-    /// sees over the ring. A chooser's list is the same case with a different shape — the popup is drawn
-    /// *below* its box, over the page, so the one place the reader has to aim at is a place the bar's own
-    /// line calls page (see [`Self::open_chooser`]).
-    ///
-    /// The screens come from [`Self::screen_in_front`] rather than being listed again here: this was the
-    /// one place that kept its own list, and it was the one that was missing two entries.
     fn ghost_suppressed(&self) -> bool {
         self.screen_in_front() || self.open_chooser.is_some()
     }
 
-    /// Whether the pen has a cursor of its own where it is, so the system pointer should be out of the way.
-    ///
-    /// This is the platform-agnostic half of "is the ghost on screen": the ghost is handed the same
-    /// answer (see [`Self::publish_screen`]), because a pointer taken away with nothing drawn in its
-    /// place is a window with no cursor at all. There is no ghost without a platform to draw one, with
-    /// something over the sheet, or above the bar's own edge — so the pointer is the system's in exactly
-    /// those places.
-    fn pen_has_its_own_cursor(&self) -> bool {
-        if !self.cursor.as_ref().is_some_and(|feed| feed.is_alive()) {
-            return false;
-        }
-
-        if self.ghost_suppressed() {
-            return false;
-        }
-
-        // Below the bar's own edge — the measured one, and a bar that is hidden has no edge at all, so
-        // the strip its switch sat in is page again (see [`Self::bar_edge`]). The ghost's line is the
-        // same one; a pointer that followed a different line would leave the arrow under a ghost, or a
-        // ghost under the arrow. And not over a control: the bar, or either pill at the desk's foot. The
-        // rule itself is [`pen_cursor_shows`], asked of the frame's own boxes — the same boxes
-        // [`Self::ui_at`] refuses the ink in — so a nib can never be writing where its cursor says it is
-        // pressing. It is a free function because a test can ask it without a window.
-        let controls = self.controls.get();
-
-        self.pen_cursor().is_some_and(|cursor| {
-            let at = cursor.position();
-            pen_cursor_shows((at[0], at[1]), controls, self.metrics.foot_slack)
-        })
-    }
-
-    /// Tells the ghost cursor's window what this frame knows about the screen it is drawn on.
+    /// Publish display scale, tool and hit boxes to both cursor paths.
     fn publish_screen(&self) {
         let Some(cursor) = &self.cursor else {
             return;
@@ -3442,11 +3339,6 @@ impl NoteApp {
             dark_paper: relative_luminance(self.settings.page_color) <= 0.5,
             // Page zoom scales the ink independently of the toolbar.
             nib_radius: nib_radius_for_width(self.nib_width() * self.view.zoom()),
-            // The line above which a reading belongs to a control rather than to the page: the bar's
-            // own edge, as the ink and the pointer rule ask for it ([`Self::bar_edge`]), in physical
-            // pixels. One line, three consumers — the ghost that is drawn below it, the ink that is
-            // refused above it, and the system pointer that is the cursor there.
-            sheet_top: self.bar_edge() * self.scale,
             // The boxes drawn over the page, each with its own four edges, in physical pixels: the bar's,
             // the page pill's and the zoom pill's. The ghost draws everywhere else — the paper between
             // the pills included — which is the same answer the ink gives (see [`Self::ui_at`]). There is
@@ -3491,37 +3383,22 @@ impl NoteApp {
     }
 
     /// Update the system pointer and report whether the next canvas needs a mark.
-    fn follow_pen_with_pointer(&mut self) -> Option<bool> {
-        // The captured sample can run ahead of last_pen. For a composited
-        // mark, keep the previous owner until the replacement frame succeeds.
-        let next = self.cursor.as_ref().and_then(|feed| feed.canvas_cursor());
-        // Keep the native mouse image in place while the first tablet
-        // frame is pending. Releasing it here would flash the arrow until
-        // draw_canvas hands the pointer to the submitted mark.
-        if next == Some(true) && !self.submitted_cursor {
-            return next;
-        }
-        let has_its_own = match next {
-            Some(_) => self.submitted_cursor,
-            None => self.pen_has_its_own_cursor(),
-        };
-
-        if let Some(system_cursor) = &mut self.system_cursor {
-            system_cursor.follow(has_its_own);
+    fn follow_pen_with_pointer(&mut self) -> bool {
+        let next = self
+            .cursor
+            .as_ref()
+            .is_some_and(|feed| feed.canvas_cursor());
+        // Keep the native mouse image until the first tablet frame is submitted.
+        if !next || self.submitted_cursor {
+            if let Some(system_cursor) = &mut self.system_cursor {
+                system_cursor.follow(self.submitted_cursor);
+            }
         }
         next
     }
 
     /// Tells the ghost and the pointer what the screen in front is, now.
-    ///
-    /// The two are one answer and are always published together: the ghost's window has to be told a
-    /// screen arrived (or left) or a mark drawn a moment ago stays drawn over a list, and the pointer has
-    /// to be told or the arrow stays away under a ghost that is no longer there. A *state* change is
-    /// exactly when no pen reading will arrive to do it — opening a list is a keypress, and a reader who
-    /// then uses the mouse is never read again — so every path that changes which screen is in front calls
-    /// this once, where it happens (see [`Self::show_marks`], [`Self::hide_marks`], [`Self::show_outline`],
-    /// [`Self::hide_outline`], [`Self::ask`], [`Self::answer`], [`Self::open_palette`],
-    /// [`Self::close_palette`]).
+    /// Publish screen transitions even when a stationary pen sends no new readings.
     fn publish_cursor(&mut self) {
         self.publish_screen();
         // A list may replace the whole UI without ever drawing the underlying
@@ -5102,10 +4979,7 @@ impl NoteApp {
             return;
         }
 
-        // The bookmark chords first, because the letter is shared: the command chord with `B` marks the
-        // page in front and with `Shift+B` opens the list of what is marked (`Ctrl+B` and `Ctrl+Shift+B`
-        // on Windows, `⌘B` and `⇧⌘B` on macOS) — the two halves of one idea, which is why they are the
-        // two halves of one key.
+        // ⌘B marks the current page. ⇧⌘B opens the list of marked pages.
         if keystroke.key.as_str() == "b" {
             if keystroke.modifiers.shift {
                 self.show_marks(cx);
@@ -5134,7 +5008,7 @@ impl NoteApp {
             // bookmark chords do. A document without one is answered in words (see [`Self::show_outline`]).
             "o" if keystroke.modifiers.shift => self.show_outline(cx),
             // The bar, on the key the two platforms already agree means "show or hide a strip of the
-            // interface": `⌘\` on a Mac and `Ctrl+\` on Windows (see [`keys::chord::BAR`]). The *whole*
+            // interface": ⌘\ on macOS. The *whole*
             // toggle, not just the flag — hiding the bar gives the page the strip back, and the pen's
             // ghost and the system pointer have to be told now rather than on the next frame (see
             // [`Self::set_toolbar_shown`]).
@@ -6600,7 +6474,7 @@ struct Screens {
 /// Whether the sheet — and nothing else — is in front, so a reading is a stroke rather than a press.
 ///
 /// The one answer to that question, asked by the ink, the keyboard and (through [`screen_in_front`]) the
-/// cursor. It is a free function for the reason [`pen_cursor_shows`] is: it is the part worth testing,
+/// cursor. It is a free function for the reason [`NoteApp::publish_screen`] is: it is the part worth testing,
 /// and the app's own method is this plus a way to read the flags.
 fn sheet_is_front(screens: Screens) -> bool {
     !screens.naming
@@ -6699,23 +6573,12 @@ enum NibOwner {
     Control,
 }
 
-/// Whether the ghost is the pen's cursor at `at`, given the boxes the frame measured.
-///
-/// [`ControlBoxes::held`] inverted, and that is the whole of it: over the bar or a pill the system
-/// pointer is the cursor, and everywhere else on the page the ghost is. Asked of the frame's own
-/// [`Controls`] and the same slack [`NoteApp::ui_at`] refuses the ink in, so the ink and the cursor are
-/// one judgement — a free function for the reason the geometry it reads is a plain struct: it is the
-/// part worth testing, and a test can ask it without a window.
-fn pen_cursor_shows(at: (f32, f32), controls: Controls, slack: LayoutPx) -> bool {
-    !controls.boxes(slack).held(at)
+fn needs_pen_frame(changed: bool, submitted: bool, next: bool) -> bool {
+    changed || submitted || next
 }
 
-fn needs_pen_frame(changed: bool, submitted: bool, next: Option<bool>) -> bool {
-    changed || submitted || next == Some(true)
-}
-
-fn cursor_handoff(submitted: bool, next: Option<bool>) -> bool {
-    next.is_some_and(|visible| visible != submitted)
+fn cursor_handoff(submitted: bool, next: bool) -> bool {
+    next != submitted
 }
 
 /// The status line's hardware clause, sampled — and the whole of the rule that keeps it free when
@@ -6983,37 +6846,12 @@ impl EdgeSwipe {
         self.turned = true;
     }
 }
-/// One scroll reading, in the units the sheet pans in, and whether it is a gesture that may turn a
-/// page.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct ScrollRead {
-    /// The distance to add to the sheet's pan, in logical pixels.
-    distance: (f32, f32),
-    /// Whether this reading belongs to a gesture that can arm and feed an [`EdgeSwipe`].
-    ///
-    /// A trackpad's pixel readings are such a gesture; a wheel's lines are not (see
-    /// [`NoteApp::on_scroll`]).
-    gesture: bool,
-}
 
-/// Reads one scroll into the distance the sheet should move, or `None` when this platform does not
-/// take that kind of scroll.
-///
-/// GPUI reports a trackpad in pixels and a wheel in lines. Pixels are already the units the view
-/// pans in; a line is turned into pixels by [`WHEEL_PAN_PER_LINE`], and only where the platform
-/// answered [`crate::platform::Platform::wheel_pans`] `true`. A reading this function returns
-/// `None` for is not a scroll this machine asked the app to follow.
-fn scroll_of(delta: &ScrollDelta, wheel_pans: bool) -> Option<ScrollRead> {
+/// Only a trackpad's pixel deltas pan the sheet or begin an edge swipe.
+fn scroll_of(delta: &ScrollDelta) -> Option<(f32, f32)> {
     match delta {
-        ScrollDelta::Pixels(delta) => Some(ScrollRead {
-            distance: (f32::from(delta.x), f32::from(delta.y)),
-            gesture: true,
-        }),
-        ScrollDelta::Lines(lines) if wheel_pans => Some(ScrollRead {
-            distance: (lines.x * WHEEL_PAN_PER_LINE, lines.y * WHEEL_PAN_PER_LINE),
-            gesture: false,
-        }),
-        _ => None,
+        ScrollDelta::Pixels(delta) => Some((f32::from(delta.x), f32::from(delta.y))),
+        ScrollDelta::Lines(_) => None,
     }
 }
 

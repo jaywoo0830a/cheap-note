@@ -6,8 +6,8 @@ Choose a command by the question you need to answer. Run `cheap-note --help` for
 
 | Question | Command | Availability |
 |---|---|---|
-| Does memory return after closing a note? | [`cheap-note --memory-report`](#cheap-note---memory-report) | Windows and macOS |
-| How much time does a frame take? | [`cheap-note --bench`](#cheap-note---bench) | Windows and macOS |
+| Does memory return after closing a note? | [`cheap-note --memory-report`](#cheap-note---memory-report) | macOS |
+| How much time does a frame take? | [`cheap-note --bench`](#cheap-note---bench) | macOS |
 | What does a rebuild cost in CPU time or energy? | [`cheap-note --power-report`](#power-report) | macOS release builds |
 
 The default output is a table. For scripts use [JSON](#machine-readable-output) and check
@@ -38,8 +38,7 @@ leak is invisible to a report of a textbook, and the ink is the larger half of w
 is 71x its readings in derived geometry — see [VIEW.md](VIEW.md), "What the note holds in memory"). Each
 `<note>` adds a pair of rows for opening and closing its document.
 
-Both apps accept `--format json`. For output redirection and the fallback file, see
-[Windows console behavior](WINDOWS.md#build-and-run-on-windows).
+Use `--format json` to write a machine-readable report to standard output.
 
 ### What each row measures
 
@@ -128,21 +127,21 @@ cheap-note --bench --max-ms 8.33
 A single run measures 15 pages, with 30 unchanged frames per page. The empty page is a baseline.
 The remaining pages double from 1 to 8192 strokes (2⁰ through 2¹³). The macOS installer runs
 the full sequence three times and prints [arithmetic means by stroke count](MEASUREMENTS.md#metal-benchmark).
-Both backends use the
-[same fixture](../crates/note-ui/src/bench.rs) with 24 points per stroke on a 1280×900 canvas.
+The [fixture](../crates/note-ui/src/bench.rs) uses 24 points per stroke on a 1280×900 canvas.
 The offscreen run checks renderer regressions. To measure the time from a pen action to a
 visible update, use the [large-note protocol](LONG-NOTES.md).
 
-| Field (ms) | macOS | Windows |
-|---|---|---|
-| `first`, `pan` | First draw or one-unit pan, through GPU settle | Time in draw, before present |
-| `warm`, `worst` | Mean and maximum of unchanged frames through settle, including drawable waits | Mean and maximum unchanged draw time |
-| `present` | Mean GPU execution time from command buffer timestamps | Mean CPU wall time inside present |
-| `rebuild` | Detail generation plus draw through settle | Draw after invalidating the revision |
-| `rebuild_work` | Rebuild draw time less drawable wait, excluding detail generation and settle | Same interval as `rebuild` |
-| `frame` | Same elapsed time as `warm`, including GPU completion once | Sum of mean draw and mean present time |
+| Field (ms) | macOS |
+|---|---|
+| `first`, `pan` | First draw or one-unit pan, through GPU settle |
+| `warm`, `worst` | Mean and maximum of unchanged frames through settle, including drawable waits |
+| `present` | Mean GPU execution time from command buffer timestamps |
+| `rebuild` | Detail generation plus draw through settle |
+| `rebuild_work` | Rebuild draw time less drawable wait, excluding detail generation and settle |
+| `frame` | Same elapsed time as `warm`, including GPU completion once |
 
-Use `warm` for Mac offscreen elapsed time. Use a windowed presentation trace for frame delivery. Each backend has different timing boundaries. Compare changes within a backend and machine. [Mac timing loop](../apps/macos/src/platform/bench.rs) · [Windows timing loop](../apps/windows/src/platform/bench.rs)
+Use `warm` for [offscreen elapsed time](../apps/macos/src/platform/bench.rs). Use a windowed
+presentation trace to measure when the user sees each frame.
 
 ### `--max-ms` — the budget a CI job can hold
 
@@ -151,8 +150,7 @@ The shipped gate applies its millisecond limit to each row's `rebuild_work` and 
 ## Power report
 
 On macOS, `cheap-note --power-report` measures wall time and process CPU time.
-Supply an external meter CSV for joules and operations per joule. The Windows app does
-not expose this command.
+Supply an external meter CSV for joules and operations per joule.
 
 ```sh
 cheap-note --power-report [--format table|json]
@@ -188,10 +186,7 @@ The power report has separate [defaults](../crates/note-ui/src/power_report.rs) 
 because small rebuilds can fall below the meter's resolution. Pass `--strokes 1024,2048,4096,8192`
 to compare the four largest renderer workloads.
 
-This is **the view's half only.** On Windows a rung also rebakes the canvas's realizations, which is
-the bench's `rebuild` column (see [Windows rendering](WINDOWS.md)). That is a
-platform renderer's cost and belongs to `--bench`; the two reports are kept separate so the seam
-stays visible.
+The rebuild workload covers the view's geometry work. Use `--bench` for Metal rendering time.
 
 `--workload frame` measures a **warm** frame of the same synthetic page through the platform's
 canvas, reusing the bench's surface and its `--frames` count (default 30). The first frame, which
@@ -413,13 +408,13 @@ The benchmark uses the same shape. This example uses illustrative timings.
 ```json
 {
   "command": "bench",
-  "platform": "windows",
-  "tool": "Direct2D canvas · 1280×900 at 1.0x",
+  "platform": "macos",
+  "tool": "Metal · 1280×900 at 1.0x",
   "measured": ["strokes", "first", "warm", "worst", "rebuild", "rebuild_work", "pan", "present", "frame"],
   "unmeasured": [],
   "columns": ["strokes", "first", "warm", "worst", "rebuild", "rebuild_work", "pan", "present", "frame"],
   "rows": [
-    { "label": "512 strokes", "strokes": 512, "first": 12.4, "warm": 4.1, "worst": 6.8, "rebuild": 11.2, "rebuild_work": 11.2, "pan": 3.9, "present": 2.2, "frame": 6.3 }
+    { "label": "512 strokes", "strokes": 512, "first": 12.4, "warm": 4.1, "worst": 6.8, "rebuild": 11.2, "rebuild_work": 0.2, "pan": 3.9, "present": 2.2, "frame": 4.1 }
   ],
   "summary": {},
   "verdict": "ok",
@@ -437,16 +432,16 @@ when the run has no energy reading.
 
 ## What a platform has to provide
 
-Both apps use the [shared process sampler](../apps/shared/process.rs) and the
+The app uses the [process sampler](../apps/shared/process.rs) and the
 [report formatter](../crates/note-ui/src/report.rs). The native services supply these readings.
 
-| Service | macOS | Windows |
-|---|---|---|
-| Resident memory | `sysinfo` | `sysinfo` |
-| Graphics memory | IOSurface via `task_vm_info` | Unavailable |
-| Report output | Standard output | [Console or fallback file](WINDOWS.md#build-and-run-on-windows) |
-| Renderer | [Metal](../apps/macos/src/platform/bench.rs) | [Direct2D](../apps/windows/src/platform/bench.rs) |
-| Power report | [CPU time and optional CSV meter](../apps/macos/src/platform/power.rs) | Command unavailable |
+| Service | macOS |
+|---|---|
+| Resident memory | `sysinfo` |
+| Graphics memory | IOSurface via `task_vm_info` |
+| Report output | Standard output |
+| Renderer | [Metal](../apps/macos/src/platform/bench.rs) |
+| Power report | [CPU time and optional CSV meter](../apps/macos/src/platform/power.rs) |
 
 ### Adding Linux
 
@@ -459,9 +454,7 @@ Linux is not a rewrite; it is five small pieces behind seams that already exist.
 2. **A console.** Nothing to do: a Linux process already has one.
 3. **The benchmark.** Route `cheap-note --bench` to the Linux renderer in
    `apps/linux/src/platform/bench.rs`. Use `note_ui::bench` for options, pages and reports.
-4. **The workspace.** `apps/linux` is a workspace member like the other two, so
-   `cargo test --workspace` builds and tests it on **every** platform — the same way the Windows stub
-   is tested today.
+4. **The workspace.** Include the new package in workspace builds and tests.
 5. **The power report.** CPU time from `getrusage`; energy from RAPL when it is readable, and `null`
    when it is not. No RAPL is not a zero, for the same reason no graphics ledger is not a zero.
 

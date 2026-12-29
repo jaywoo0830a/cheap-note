@@ -9,7 +9,7 @@ use std::time::Duration;
 /// The canvas the benchmark asks for, in device pixels.
 pub const CANVAS: (usize, usize) = (1_280, 900);
 
-/// The sheet the page is drawn on, in the paper's own units — the same figures Windows uses.
+/// The benchmark sheet size in paper units.
 const SHEET: (f32, f32) = (720.0, 1_000.0);
 
 /// Where the sheet sits on the desk.
@@ -185,7 +185,7 @@ pub fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1_000.0
 }
 
-/// Deterministic handwriting shared by the Metal and Direct2D benchmarks.
+/// Deterministic handwriting for the renderer benchmark.
 pub fn page(strokes: usize) -> Canvas {
     let mut list = Vec::with_capacity(strokes);
     for index in 0..strokes {
@@ -319,8 +319,7 @@ mod tests {
         assert_eq!(parse_strokes("1000").unwrap(), vec![1000]);
     }
 
-    /// The default page set is the one the Windows benchmark uses, so the two tables can be read side by
-    /// side. A platform-specific default would make the comparison an exercise in arithmetic.
+    /// Keep a stable default page set for comparisons between runs.
     #[test]
     fn the_defaults_are_the_shared_page_set() {
         let options = Options::parse(&args(&[])).unwrap().unwrap();

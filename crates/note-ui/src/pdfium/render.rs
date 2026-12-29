@@ -102,8 +102,7 @@ const BITMAP_BGRA: c_int = 4;
 /// bitmap's own byte order (which is why no channel can be told from another here).
 ///
 /// Kept as a `u32` because that is what a colour *is*, and widened at the one call that takes it:
-/// `FPDFBitmap_FillRect` takes a `FPDF_DWORD`, which is `unsigned long` — 32 bits on Windows and 64
-/// elsewhere, and the same four bytes of colour either way (see [`super::api::Api::bitmap_fill`]).
+/// The PDFium fill operation takes an unsigned long, which is 64 bits on macOS.
 const PAPER: u32 = 0xffff_ffff;
 
 /// The same paper as [`PAPER`] written into a buffer this app allocates, in the byte order a BGRA

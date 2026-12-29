@@ -2,11 +2,8 @@
 //!
 //! ## Why this is its own crate
 //!
-//! The app is a Windows program — a Direct2D canvas, a WM_POINTER pen capture, a layered cursor
-//! window (see the app's own `doc/ARCHITECTURE.md`) — and none of that is portable. The *note* is:
-//! a folder holding a SQLite database, a source PDF and attachments, carried between machines as a
-//! zip of the same. That half is what a note-taking application on another platform can share, and
-//! sharing it is only honest if the sharing is enforced by the compiler rather than by intent.
+//! The note is a portable folder containing a SQLite database, an optional PDF and
+//! attachments. An exported note carries the same files in a zip archive.
 //!
 //! So the format is this crate, and the rule it is built on is one sentence long:
 //!
@@ -51,10 +48,8 @@
 //!
 //! **Two applications will not draw the same page the same way.** The format stores a stroke as
 //! positions, a width per position and a colour ([`ink::Stroke`]); how that becomes pixels — a
-//! ribbon outline, a spline, a quad — is the drawing application's business, and a macOS build using
-//! CoreGraphics will not produce the same pixels as this one using Direct2D. What is guaranteed is
-//! that it will be *the same ink*: the same points, in the same colour, in the same place on the
-//! same page.
+//! ribbon outline, a spline, a quad — is the drawing application's business. Every reader
+//! gets the same points, in the same colour, in the same place on the same page.
 
 pub mod chunk;
 pub mod error;

@@ -1,21 +1,7 @@
 //! One pen reading, in the application's own terms — and the queue the readings arrive through.
 //!
-//! ## Why this is not the platform's type
-//!
-//! `pen-windows` reports `PenSample`, and it is a *good* type: forty fields of what a WM_POINTER
-//! message carries, named after the API it came from. Almost none of it reaches the view. What the
-//! ink model, the eraser and the ghost cursor actually ask is six things: which part of the pen's
-//! visit this is, where the nib is, how hard it is pressed, how it leans, which end of the pen it is,
-//! and which pointer it belongs to.
-//!
-//! So the seam carries [`Reading`], and the platform's job is to turn whatever its own system reports
-//! into one. That is what makes a second platform possible at all: a macOS build converts `NSEvent`'s
-//! tablet fields into this, and nothing above the seam changes — the model, the cursor's lean, the
-//! eraser and the status line are written once.
-//!
-//! Nothing here is Windows-shaped: not a handle, not a flag set, not a message. The only borrowed
-//! convention is the digitizer's, which is the same on every platform that has a pen: tilt is two
-//! angles in degrees, one per axis, positive right and positive toward the user.
+//! The capture layer converts events into readings for the model, cursor and status line.
+//! Tilt is measured in degrees on each axis, positive right and toward the user.
 
 use std::sync::Arc;
 use std::sync::Mutex;

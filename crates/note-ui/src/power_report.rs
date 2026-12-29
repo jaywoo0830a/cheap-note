@@ -32,7 +32,7 @@
 //!
 //! ## The three rules the other commands follow, and so does this one
 //!
-//! 1. **Absence is not zero.** Windows has no package-energy counter, so `joules_per_op` is `null`, not
+//! 1. **Absence is not zero.** When no energy meter is available, `joules_per_op` is `null`, not
 //!    `0`. A budget on a quantity nothing measured is a `skipped` run, never a pass.
 //! 2. **`cpu` is never printed as a joule.** It is core-time — all threads summed — and is a proxy for
 //!    work; `basis` says `cpu-time` when no energy source was read, so a script can tell a joule from a
@@ -389,7 +389,7 @@ pub fn usage() -> String {
          warm frames instead; `both` runs rung then frame for each stroke count.\n\
          \n\
          An energy budget or --require-energy makes a run with no energy a skip (exit 2), never a\n\
-         pass. Windows has no package-energy counter: read a meter, or report CPU time. Run it in\n\
+         pass. Without an energy meter, report CPU time. Run it in\n\
          release.\n"
     )
 }
@@ -995,7 +995,7 @@ pub struct Harness<'a> {
     pub stats: Option<&'a mut dyn SystemStats>,
     /// That counter's wrap width, when the platform knows it.
     pub wrap: EnergyWrap,
-    /// The platform's name, for the JSON envelope: `macos`, `windows`, `linux`.
+    /// The platform's name, for the JSON envelope: `macos`, `linux`.
     pub platform: &'static str,
     /// Whether this is a release build. A debug build is `skipped`, because a debug number is not a
     /// measurement of the code that ships.
@@ -1557,7 +1557,7 @@ mod tests {
 
     /// A run with no energy source still lists its phases, with `null` energy and a named reason.
     ///
-    /// This is what a Windows build or a macOS run without a meter produces: `wall` and `cpu` measured,
+    /// This is what a macOS run without a meter produces: `wall` and `cpu` measured,
     /// `joules_per_op` and `ops_per_joule` absent, and the column named in `unmeasured` — not a table
     /// with three cells and two blanks.
     #[test]

@@ -10,9 +10,7 @@
 //!
 //! ## What this module owns
 //!
-//! A pen reading is a *point in time*; a stroke is a *line the user drew*. Turning the first
-//! into the second is the application's job (the `pen-windows` crate deliberately stops at the
-//! reading), and it is where the writing *feels* right or wrong:
+//! The application turns individual readings into strokes.
 //!
 //! * **Edges decide the stroke.** `Down` begins one, `Up` ends it, and `Cancel`/`Leave` end it
 //!   without adding the position they carry — that position is where the pointer was last
@@ -119,7 +117,7 @@ pub use note_format::ink::{
 /// Where the pen is, in the sheet's own coordinates.
 ///
 /// Three coordinate systems meet here, and this is the one place they are brought together:
-/// `pen-windows` reports **physical** client pixels, GPUI lays out and paints in **logical** ones,
+/// Pen capture reports **physical** client pixels, GPUI lays out and paints in **logical** ones,
 /// and the sheet is drawn inside the window at a zoom and an offset. Storing ink in window
 /// coordinates instead would tie the pen's line to the window rather than to the paper — zoom, and
 /// the note slides off the page it was written on.
@@ -330,11 +328,7 @@ impl InkTransform {
     /// The three numbers a renderer's transform is built from: the paper's origin, and its two unit
     /// steps, as the paper is *drawn* — turned the way the page is turned.
     ///
-    /// A renderer does not need a matrix from here: it needs these, and then its own multiplication,
-    /// because each surface has its own idea of what a transform is (Direct2D's row-vector matrix, a
-    /// Metal uniform). What it must not do is work them out for itself — three calls to
-    /// [`drawn_of_paper`] with a paper and a turn of its own is a second opinion about which way up a
-    /// page is, and both platforms had one.
+    /// The renderer uses these values to build its transform so the cursor and ink agree.
     ///
     /// **No zoom and no origin.** What comes back maps the paper's own units onto the sheet's drawn
     /// units — `(0, 0)` sits at `(0, 0)`, and one paper unit is one drawn unit — so the caller applies
@@ -487,7 +481,7 @@ enum Lasso {
 ///
 /// ## One consumer, one open stroke
 ///
-/// `pen-windows` hands readings over in the order the digitizer produced them, and this type
+/// Pen capture hands readings over in the order the digitizer produced them, and this type
 /// walks them in that order. The pointer id on each reading is what decides whether it may
 /// extend the open stroke: a second stylus, a finger, or a pen that came back after losing its
 /// lift must not be glued onto the line the first pen is drawing.

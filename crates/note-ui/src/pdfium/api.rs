@@ -58,14 +58,8 @@
 //! A block that relies on something more than that — a buffer of a given length, a callback that
 //! must not unwind, a pointer whose lifetime is not a field of a type — says so itself.
 //!
-//! ## One loader, three platforms
-//!
-//! `libloading` is the loader, and it is the whole of what makes this file portable: it is
-//! `LoadLibraryW` on Windows and `dlopen` everywhere else, behind one `Library` type and one `get`.
-//! Nothing here is `#[cfg]`-ed by platform any more — what changes between Windows, macOS and Linux
-//! is the *file name* ([`LIBRARY_NAME`]) and where a build puts it, and both are named rather than
-//! guessed. The handle is kept inside [`Api`] for the life of the process, because dropping it would
-//! unmap the code while a document is still open (see the initialisation note above).
+//! The API owns the dynamically loaded library for the life of the process.
+//! This keeps its function pointers valid while documents are open.
 
 use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
 use std::path::{Path, PathBuf};
@@ -110,7 +104,7 @@ pub(super) struct SizeF {
 /// which true Pdfium returns.
 pub(super) type FpdfBool = c_int;
 
-/// Pdfium's `FPDF_DWORD`: an `unsigned long`, which is 32 bits on Windows and 64 on macOS.
+/// Pdfium's `FPDF_DWORD`: an `unsigned long`, which is 64 bits on macOS.
 ///
 /// A colour passed to a fill is one of these, and `PAPER` in `render` is a `u32` widened to it at
 /// the call site. Naming it rather than writing `c_ulong` there is what keeps the header's own
@@ -150,18 +144,11 @@ pub(super) struct LibraryConfig {
     v8_embedder_slot: c_uint,
 }
 
-/// The file name Pdfium is built as on this platform.
-///
-/// The one platform-shaped fact in this file, and it is a *name* rather than a call: `libloading`
-/// loads whichever of these the build put beside the executable, so Windows, macOS and Linux differ
-/// here and nowhere else.
-#[cfg(windows)]
-const LIBRARY_NAME: &str = "pdfium.dll";
-/// The same library, built for macOS.
+/// The name of the native PDFium library.
 #[cfg(target_os = "macos")]
 const LIBRARY_NAME: &str = "libpdfium.dylib";
 /// The same library, built for everything else.
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 const LIBRARY_NAME: &str = "libpdfium.so";
 
 /// The Pdfium release these declarations were written against, from `vendor/VERSION`.
@@ -229,7 +216,7 @@ pub(super) struct Api {
         unsafe extern "C" fn(c_int, c_int, c_int, *mut c_void, c_int) -> FpdfBitmap,
     /// `FPDFBitmap_FillRect`, whose colour is a `FPDF_DWORD` and whose answer is a `FPDF_BOOL`.
     ///
-    /// `FPDF_DWORD` is `unsigned long` in the vendored header — 32 bits on Windows and 64 on macOS —
+    /// `FPDF_DWORD` is `unsigned long` in the vendored header — 64 bits on macOS —
     /// rather than `unsigned int`, so the parameter is named for what the header says. The return is
     /// `int`, and `0` is the only false (`fpdfview.h`).
     pub(super) bitmap_fill:
@@ -282,7 +269,7 @@ pub(super) struct Api {
 
 /// The process-wide library, or the message explaining why there is none.
 ///
-/// The failure is cached as well as the success: a missing `pdfium.dll` is a state the app is
+/// The failure is cached as well as the success: a missing PDFium library is a state the app is
 /// designed to run in, and looking for it again on every frame would be a per-frame scan of the
 /// filesystem to reach the same answer.
 static API: OnceLock<std::result::Result<Api, String>> = OnceLock::new();
@@ -298,7 +285,7 @@ pub(super) fn api() -> Result<&'static Api> {
 /// Whether Pdfium is available, for the tests that skip work without it.
 ///
 /// Loading the library is the check: it happens once for the process either way, so asking is not
-/// a second attempt, and a missing `pdfium.dll` is a supported state the app reports rather than a
+/// a second attempt, and a missing PDFium library is a supported state the app reports rather than a
 /// reason not to start.
 #[cfg(test)]
 pub(crate) fn available() -> bool {
@@ -387,11 +374,8 @@ fn load_api() -> Result<Api> {
 
 /// Loads the shared library, from the places the app ships it or a build puts it.
 ///
-/// One implementation for every platform: `libloading` is `LoadLibraryW` on Windows and `dlopen`
-/// elsewhere, so the only thing that changes between them is [`LIBRARY_NAME`]. Whichever file is
-/// found first wins, and the ones that were found but refused are named in the failure — a library
-/// that exists and will not load (a missing C runtime, a wrong architecture) reads differently from
-/// one that does not exist at all, and only the first is worth looking for again.
+/// Try each candidate in order. Include libraries found but refused in the error
+/// so a missing runtime can be distinguished from a missing file.
 fn open_library() -> Result<Library> {
     let candidates = library_candidates();
     let mut tried: Vec<String> = Vec::new();

@@ -7,10 +7,7 @@ description = "The cheap-note file format: a note as a folder of SQLite and ink,
 license = "MIT OR Apache-2.0"
 publish = false
 
-# Nothing in this crate knows what a window, a pen or a GPU is. That is the whole point of it
-# being a crate: the format is what two applications on two platforms can share, so every
-# dependency here has to be one a macOS or a Linux build can link as well. A `gpui-kit`, a
-# `pen-windows` or a `windows` in this list would be the format quietly becoming the app again.
+# Keep storage independent of the UI and the native pen and graphics APIs.
 [dependencies]
 # Serialisable application state: a note's `meta` rows and its page list.
 serde = { version = "=1.0.229", features = ["derive"] }
@@ -29,9 +26,5 @@ rayon = "=1.12.0"
 zip = { version = "=9.5.1", default-features = false, features = ["deflate"] }
 # Ergonomic custom error types.
 thiserror = "=2.0.21"
-# `mmap`/`munmap`, so a note's document does not hold its bytes in the heap: see `mapped.rs`. Listed
-# unconditionally rather than under `[target.…]` — this crate keeps no target section, and `libc` builds
-# on every platform the format is carried to. The code that calls it is behind `#[cfg(unix)]`; Windows
-# uses the kernel32 mapping calls declared in the same module, and a platform without either reads the
-# file instead, which is what this crate did before.
+# Read-only Unix mappings for the note document.
 libc = "0.2"

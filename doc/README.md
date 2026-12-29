@@ -14,7 +14,6 @@
 | Change how a stroke reaches the screen | [Follow a pen reading](ARCHITECTURE.md#3-a-reading-from-the-digitizer-to-the-screen) | [Canvas drawing](VIEW.md#11-painting-the-canvas) |
 | Compare two builds on a large note | [Run the harness](LONG-NOTES.md#run-a-comparison) | [Understand coverage](LONG-NOTES.md#adapter-coverage) |
 | Debug macOS behavior | [Native services](MACOS.md#4-the-platform-services-one-each) | [Acceptance checks](MACOS.md#7-acceptance-checklist-for-the-mac) |
-| Debug Windows behavior | [Input and display issues](WINDOWS.md#3-what-was-broken-on-windows) | [Direct2D costs](WINDOWS.md#5-where-windows-cost-model-differs) |
 
 ## Where to document a change
 
@@ -28,7 +27,7 @@ Keep each rule in the guide that owns it. Link to that section when another guid
 | [Storage](STORE.md) | The working folder, on-disk format, writes, recovery and export |
 | [Status](STATUS.md) | Live indicators, trace fields, logs and symptoms in the running app |
 | [CLI](CLI.md) | Supported commands, measurement boundaries, output fields and exit codes |
-| [macOS](MACOS.md) · [Windows](WINDOWS.md) | Native setup, input, rendering, packaging and platform-specific limitations |
+| [macOS](MACOS.md) | Native setup, input, rendering, packaging and limitations |
 
 For example, when a PDF page looks blurry, [Status](STATUS.md#4-the-page-cache) explains what
 `placeholder` counts. [View](VIEW.md#8-the-document) explains when the app asks for a new bitmap.

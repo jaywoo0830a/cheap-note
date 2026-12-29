@@ -7,13 +7,7 @@
 //!
 //! ## Why `sysinfo` rather than `task_info`
 //!
-//! Because the Windows build answers the same question with the same crate, and a seam that both
-//! platforms implement the same way is a seam whose two halves can be compared. `mach_task_basic_info`
-//! would give the resident size and a thread count, but the *processor share* is the awkward one — it
-//! needs two samples of accumulated CPU time against a wall clock, divided by a core count taken from yet
-//! another call — and every line of that arithmetic is a place for the figure to disagree with Activity
-//! Monitor. `sysinfo` does it, is already compiled for this target (GPUI pulls it in), and its
-//! `cpu_usage` follows the convention both platforms' own tools show.
+//! sysinfo derives CPU usage from successive process samples and elapsed time.
 //!
 //! ## Why it is not in `note-ui`
 //!

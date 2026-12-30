@@ -9,7 +9,7 @@ Check [adapter coverage](#adapter-coverage) before drawing conclusions about a d
 
 ## Run a comparison
 
-Build the [macOS adapter](../apps/macos/src/bin/adapter.rs) in each checkout.
+Build the [macOS adapter](../apps/macos/src/bin/adapter/native.rs) in each checkout.
 Keep the baseline binary at a separate path, then run the [harness](../tests/long_note.py)
 from the candidate checkout. Choose a new output directory for each run.
 

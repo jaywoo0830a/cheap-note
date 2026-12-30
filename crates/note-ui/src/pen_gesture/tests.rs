@@ -1,12 +1,7 @@
 //! The pen's own gestures: what a held key makes the nib do.
 //!
-//! The keys are the operating system's to answer, so what is tested here is the *rule* — which gesture a pair
-//! of held keys asks for, and how far a given travel zooms — rather than the reading of a keyboard, which is
-//! `device_query`'s business and not this crate's.
-
-use crate::pen_gesture::{
-    is_option, pen_zoom_factor, Gesture, Held, PenJitter, PEN_JITTER_SPAN, PEN_ZOOM_TRAVEL,
-};
+use crate::pen_gesture::{pen_zoom_factor, Gesture, PenJitter, PEN_JITTER_SPAN, PEN_ZOOM_TRAVEL};
+use crate::platform::GestureKeys;
 
 /// The first reading is the hand: there is no tremor to weigh it against, and a gesture's origin is where
 /// the nib went down.
@@ -118,14 +113,14 @@ fn a_wild_reading_is_not_believed() {
 }
 
 #[test]
-fn pen_keys_work_without_global_keyboard_access() {
-    for (space, option, expected) in [
+fn gesture_precedence_is_independent_of_the_keyboard() {
+    for (pan, zoom, expected) in [
         (false, false, Gesture::Ink),
         (true, false, Gesture::Pan),
         (false, true, Gesture::Zoom),
         (true, true, Gesture::Pan),
     ] {
-        let held = Held::now(None, space, option);
+        let held = GestureKeys { pan, zoom };
         assert_eq!(Gesture::of(held, true), expected);
         assert_eq!(Gesture::of(held, false), Gesture::Ink);
     }
@@ -134,15 +129,15 @@ fn pen_keys_work_without_global_keyboard_access() {
 /// Nothing held is writing, so the pen is a pen.
 #[test]
 fn no_key_held_lays_ink() {
-    assert_eq!(Gesture::of(Held::default(), true), Gesture::Ink);
+    assert_eq!(Gesture::of(GestureKeys::default(), true), Gesture::Ink);
 }
 
 /// Space held makes the nib move the sheet, and nothing else.
 #[test]
 fn space_makes_the_pen_pan() {
-    let held = Held {
-        space: true,
-        ..Held::default()
+    let held = GestureKeys {
+        pan: true,
+        ..GestureKeys::default()
     };
 
     assert_eq!(Gesture::of(held, true), Gesture::Pan);
@@ -151,9 +146,9 @@ fn space_makes_the_pen_pan() {
 /// Option held makes the nib zoom, and nothing else.
 #[test]
 fn option_makes_the_pen_zoom() {
-    let held = Held {
-        option: true,
-        ..Held::default()
+    let held = GestureKeys {
+        zoom: true,
+        ..GestureKeys::default()
     };
 
     assert_eq!(Gesture::of(held, true), Gesture::Zoom);
@@ -162,9 +157,9 @@ fn option_makes_the_pen_zoom() {
 /// Space wins when both are held: a hand that is panning may rest on option without meaning to zoom.
 #[test]
 fn space_wins_over_option() {
-    let both = Held {
-        space: true,
-        option: true,
+    let both = GestureKeys {
+        pan: true,
+        zoom: true,
     };
 
     assert_eq!(
@@ -174,51 +169,12 @@ fn space_wins_over_option() {
     );
 }
 
-/// The key names are the *platform's*, and the wrong ones would be a gesture that never fires.
-///
-/// `device_query` spells the choice modifier three ways and produces only one of them per platform: macOS
-/// maps its Option key to `LOption`/`ROption` and never emits `LAlt`, `RAlt`, `LMeta` or `RMeta` at all. So
-/// the four that mean "option" are checked here against the names that really exist — the test is what keeps
-/// a future edit from "simplifying" this to `LAlt` alone and quietly breaking every Mac.
-///
-/// `Command` is deliberately absent, and this is the half that matters most: on a Mac it is the key every
-/// application's own commands live under, so accepting it would fire a zoom while a reader was reaching for
-/// `⌘C`.
-#[test]
-fn the_option_key_is_the_one_the_platform_reports() {
-    use device_query::Keycode;
-
-    // The names macOS actually produces.
-    let mac = [Keycode::LOption, Keycode::ROption];
-    for key in mac {
-        assert!(is_option(key), "{key:?} is what macOS calls the option key");
-    }
-
-    // The names other platforms produce, for the same source to be right there too.
-    let elsewhere = [Keycode::LAlt, Keycode::RAlt];
-    for key in elsewhere {
-        assert!(is_option(key), "{key:?} is the option key off macOS");
-    }
-
-    // Not the option key: the Mac's command key, and its meta aliases, which macOS never emits.
-    for key in [
-        Keycode::Command,
-        Keycode::RCommand,
-        Keycode::LMeta,
-        Keycode::RMeta,
-        Keycode::Space,
-        Keycode::A,
-    ] {
-        assert!(!is_option(key), "{key:?} must not zoom");
-    }
-}
-
 /// A key held while something other than the sheet has the pen means nothing at all.
 #[test]
 fn no_gesture_while_a_screen_is_in_front() {
-    let both = Held {
-        space: true,
-        option: true,
+    let both = GestureKeys {
+        pan: true,
+        zoom: true,
     };
 
     assert_eq!(Gesture::of(both, false), Gesture::Ink);

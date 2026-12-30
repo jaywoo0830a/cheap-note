@@ -66,7 +66,7 @@ fn render(job: &mut RenderJob) -> (u32, u32, Vec<u8>) {
 fn a_job_keeps_its_document_open() {
     let _pdfium = crate::pdfium::exclusive();
     if !crate::pdfium::available() {
-        eprintln!("skipping: libpdfium.dylib is not available");
+        eprintln!("skipping: PDFium is not available");
         return;
     }
 
@@ -173,7 +173,7 @@ fn a_failed_buffer_hands_nothing_on() {
 #[test]
 fn a_colour_page_is_rendered_into_the_buffer_it_is_handed_on_in() {
     if !crate::pdfium::available() {
-        eprintln!("skipping: libpdfium.dylib is not available");
+        eprintln!("skipping: PDFium is not available");
         return;
     }
     let _pdfium = crate::pdfium::exclusive();
@@ -218,7 +218,7 @@ fn a_colour_page_is_rendered_into_the_buffer_it_is_handed_on_in() {
 #[test]
 fn a_grayscale_page_is_widened_and_not_shared() {
     if !crate::pdfium::available() {
-        eprintln!("skipping: libpdfium.dylib is not available");
+        eprintln!("skipping: PDFium is not available");
         return;
     }
     let _pdfium = crate::pdfium::exclusive();
@@ -262,7 +262,7 @@ fn a_grayscale_page_is_widened_and_not_shared() {
 #[test]
 fn a_budget_of_zero_does_not_call_pdfium_and_starts_cleanly_after() {
     if !crate::pdfium::available() {
-        eprintln!("skipping: libpdfium.dylib is not available");
+        eprintln!("skipping: PDFium is not available");
         return;
     }
     let _pdfium = crate::pdfium::exclusive();
@@ -304,7 +304,7 @@ fn a_budget_of_zero_does_not_call_pdfium_and_starts_cleanly_after() {
 #[test]
 fn a_failed_render_names_the_page_the_size_and_the_call() {
     if !crate::pdfium::available() {
-        eprintln!("skipping: libpdfium.dylib is not available");
+        eprintln!("skipping: PDFium is not available");
         return;
     }
     let _pdfium = crate::pdfium::exclusive();
@@ -363,7 +363,7 @@ fn a_failed_render_names_the_page_the_size_and_the_call() {
 fn a_slice_with_no_budget_leaves_the_page_without_pixels() {
     let _pdfium = crate::pdfium::exclusive();
     if !crate::pdfium::available() {
-        eprintln!("skipping: libpdfium.dylib is not available");
+        eprintln!("skipping: PDFium is not available");
         return;
     }
 

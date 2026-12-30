@@ -1,7 +1,6 @@
-//! GPUI resolves the secondary modifier to Command on macOS. The bindings
-//! and their labels share the same chord specifications.
+//! Bindings and their labels use the same chord and GPUI host conventions.
 
-use gpui_kit::{App, Keystroke, Modifiers};
+use gpui_kit::{App, Keystroke, Modifiers, OperatingSystem, SharedString};
 
 /// The chords, spelled once each: the strings a [`KeyBinding`](gpui_kit::KeyBinding) takes.
 ///
@@ -11,9 +10,9 @@ use gpui_kit::{App, Keystroke, Modifiers};
 pub mod chord {
     /// Undo the last stroke or edit.
     pub const UNDO: &str = "secondary-z";
-    /// Alternate redo shortcut, ⌘Y.
+    /// Redo with the primary modifier and Y.
     pub const REDO: &str = "secondary-y";
-    /// Standard redo shortcut, ⇧⌘Z.
+    /// Redo with the primary modifier, Shift and Z.
     pub const REDO_ALT: &str = "secondary-shift-z";
     /// Start or stop a measurement session.
     pub const MEASURE: &str = "secondary-m";
@@ -69,69 +68,26 @@ pub fn is_primary(modifiers: Modifiers, cx: &App) -> bool {
     modifiers.secondary(cx)
 }
 
-/// Whether this platform's command key is `⌘` rather than `Ctrl`.
-///
-/// The same question as [`is_primary`] asked of a *key* rather than of a keystroke, which is what a
-/// label needs: it decides the glyphs and the word "Redo" is spelt with (`⇧⌘Z` or `Ctrl+Y`).
-///
-/// It is answered from a *parsed chord* rather than from the app, because its callers are the tooltip
-/// texts — `LazyLock`s built once, with no `App` in reach. `gpui`'s parser resolves `secondary` per
-/// target (`platform` on macOS, `control` elsewhere), so a parsed `secondary-…` chord is the
-/// platform's own answer, and no `cfg` is needed to read it.
-fn command_is_glyph() -> bool {
-    cfg!(target_os = "macos")
-}
-
-/// The shortcut label used in tooltips.
-///
-/// The spec is the same string a binding takes, so a chord is spelled once in this program and
-/// *named* wherever it is shown. An unparseable spec comes back as it was written: a label is not
-/// worth a panic, and a spec that does not parse is a broken binding too — which
-/// [`tests::every_chord_parses`] is there to catch.
-///
-/// The spec is `&'static str` because that is what `Keystroke::parse` takes since gpui-pre 0.3.10: a
-/// parsed chord keeps the source it came from, so it may only borrow text that outlives it. Nothing
-/// here loses anything by that — every spec in this program is a constant in [`chord`], and one built
-/// at run time never reaches a tooltip.
-///
-/// ## Why `secondary` is taken off before the parser sees it
-///
-/// Since gpui-pre 0.3.10 `Keystroke::parse` refuses `secondary-…`: resolving it means being *told* which
-/// platform this is, and only `parse_with_os` is told — with an `OperatingSystem` that `gpui-kit` does not
-/// re-export. A tooltip has no `App` to ask either, since the texts are `LazyLock`s built once.
-///
-/// So `secondary` is answered here, from the target this is compiled for, and the *rest* of the chord is
-/// left to `parse`. That is the same answer `gpui` gives (`platform` on macOS, `control` everywhere else,
-/// see the module docs), and it is the one question this module is allowed to answer by itself: which
-/// platform's command key the program is spelling. Handlers never come through here — they ask
-/// [`is_primary`], which asks the app — so the two cannot drift apart.
-pub fn label(spec: &'static str) -> String {
-    let macos = command_is_glyph();
-
-    // `secondary-` is a prefix of the spec rather than a real modifier name, so it comes off here and the
-    // remainder is a chord `parse` understands (`alt-shift-r`, `z`, …).
-    let (secondary, rest) = match spec.strip_prefix("secondary-") {
-        Some(rest) => (true, rest),
-        None => (false, spec),
-    };
-
-    let Ok(keystroke) = Keystroke::parse(rest) else {
+/// Resolve the shortcut with the same host information as the keymap.
+/// Preserve the compact modifier order used by the toolbar.
+pub fn label(spec: &str, os: OperatingSystem) -> String {
+    let Ok(keystroke) = Keystroke::parse_with_os(spec, os) else {
         return spec.to_string();
     };
-
+    let glyphs = os == OperatingSystem::Mac;
     let mut words: Vec<&str> = Vec::with_capacity(5);
 
     // Modifier order follows the platform convention.
-    if keystroke.modifiers.control || (secondary && !macos) {
-        words.push(if macos { "⌃" } else { "Ctrl" });
+    if keystroke.modifiers.control {
+        words.push(if glyphs { "⌃" } else { "Ctrl" });
     }
     if keystroke.modifiers.alt {
-        words.push(if macos { "⌥" } else { "Alt" });
+        words.push(if glyphs { "⌥" } else { "Alt" });
     }
     if keystroke.modifiers.shift {
-        words.push(if macos { "⇧" } else { "Shift" });
+        words.push(if glyphs { "⇧" } else { "Shift" });
     }
-    if keystroke.modifiers.platform || (secondary && macos) {
+    if keystroke.modifiers.platform {
         words.push("⌘");
     }
 
@@ -141,64 +97,52 @@ pub fn label(spec: &'static str) -> String {
         return key;
     }
 
-    let separator = if macos { "" } else { "+" };
+    let separator = if glyphs { "" } else { "+" };
 
     format!("{}{separator}{key}", words.join(separator))
 }
 
-/// The bar's tooltips that name a chord: the words, with the chord in this platform's own spelling.
-///
-/// The wording lives here rather than at the call sites because the *chord* has to be written by
-/// [`label`] — a tooltip is a sentence with a key in it, and only one part of that sentence may be
-/// hard-coded.
-///
-/// Each is a `LazyLock<String>` rather than a `format!` at the call site because the bar names nine
-/// chords on **every frame**: a tooltip that allocated per frame would cost more than the key it
-/// describes. The first frame pays for the text, and every later frame borrows it.
-pub mod tooltip {
-    use std::sync::LazyLock;
+/// Localized shortcut labels, shared by the buttons for the life of a window.
+pub struct Shortcuts {
+    os: OperatingSystem,
+    pub undo: SharedString,
+    pub redo: SharedString,
+    pub turn_page_ccw: SharedString,
+    pub turn_page_cw: SharedString,
+    pub turn_pages_ccw: SharedString,
+    pub turn_pages_cw: SharedString,
+    pub mark: SharedString,
+    pub marked: SharedString,
+    pub contents: SharedString,
+    pub bar: SharedString,
+}
 
-    use super::{chord, command_is_glyph, label};
-
-    /// `Undo (Ctrl+Z)`.
-    pub static UNDO: LazyLock<String> = LazyLock::new(|| named("Undo", chord::UNDO));
-    /// `Redo (Ctrl+Y)`, or `Redo (⇧⌘Z)` where that is the convention.
-    pub static REDO: LazyLock<String> = LazyLock::new(|| named("Redo", redo()));
-    /// `Turn this page counter-clockwise (Ctrl+Shift+R)`.
-    pub static TURN_PAGE_CCW: LazyLock<String> =
-        LazyLock::new(|| named("Turn this page counter-clockwise", chord::TURN_PAGE_CCW));
-    /// `Turn this page clockwise (Ctrl+R)`.
-    pub static TURN_PAGE_CW: LazyLock<String> =
-        LazyLock::new(|| named("Turn this page clockwise", chord::TURN_PAGE_CW));
-    /// `Turn every page counter-clockwise (Ctrl+Alt+Shift+R)`.
-    pub static TURN_PAGES_CCW: LazyLock<String> =
-        LazyLock::new(|| named("Turn every page counter-clockwise", chord::TURN_PAGES_CCW));
-    /// `Turn every page clockwise (Ctrl+Alt+R)`.
-    pub static TURN_PAGES_CW: LazyLock<String> =
-        LazyLock::new(|| named("Turn every page clockwise", chord::TURN_PAGES_CW));
-    /// `Bookmark this page (Ctrl+B)`.
-    pub static MARK: LazyLock<String> = LazyLock::new(|| named("Bookmark this page", chord::MARK));
-    /// `The bookmarked pages (Ctrl+Shift+B)`.
-    pub static MARKED: LazyLock<String> =
-        LazyLock::new(|| named("The bookmarked pages", chord::MARKED));
-    /// `The document's own contents (Ctrl+Shift+O)`.
-    pub static CONTENTS: LazyLock<String> =
-        LazyLock::new(|| named("The document's own contents", chord::CONTENTS));
-    /// `Show or hide the bar (Ctrl+\)`.
-    pub static BAR: LazyLock<String> = LazyLock::new(|| named("Show or hide the bar", chord::BAR));
-
-    /// The chord this platform spells redo with: `⇧⌘Z` on a Mac, `Ctrl+Y` everywhere else.
-    fn redo() -> &'static str {
-        if command_is_glyph() {
+impl Shortcuts {
+    pub fn new(os: OperatingSystem) -> Self {
+        let named =
+            |what: &str, spec: &str| SharedString::from(format!("{what} ({})", label(spec, os)));
+        let redo = if os == OperatingSystem::Mac {
             chord::REDO_ALT
         } else {
             chord::REDO
+        };
+        Self {
+            os,
+            undo: named("Undo", chord::UNDO),
+            redo: named("Redo", redo),
+            turn_page_ccw: named("Turn this page counter-clockwise", chord::TURN_PAGE_CCW),
+            turn_page_cw: named("Turn this page clockwise", chord::TURN_PAGE_CW),
+            turn_pages_ccw: named("Turn every page counter-clockwise", chord::TURN_PAGES_CCW),
+            turn_pages_cw: named("Turn every page clockwise", chord::TURN_PAGES_CW),
+            mark: named("Bookmark this page", chord::MARK),
+            marked: named("The bookmarked pages", chord::MARKED),
+            contents: named("The document's own contents", chord::CONTENTS),
+            bar: named("Show or hide the bar", chord::BAR),
         }
     }
 
-    /// `what (chord)`.
-    fn named(what: &str, spec: &'static str) -> String {
-        format!("{what} ({})", label(spec))
+    pub fn label(&self, spec: &str) -> String {
+        label(spec, self.os)
     }
 }
 

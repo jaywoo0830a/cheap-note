@@ -24,7 +24,8 @@ flowchart TD
     model --> writer["Background writer"]
     writer --> db[("SQLite note")]
     model --> canvas["Canvas description"]
-    canvas --> metal["Metal layer"]
+    canvas --> plan["InkState"]
+    plan --> metal["Metal layer"]
     model --> controls["GPUI controls"]
     controls --> ghost
     ghost --> mouse["AppKit mouse image"]
@@ -48,6 +49,11 @@ The window background is transparent. Metal draws into a `CAMetalLayer` undernea
 interface. The cursor and ink share the sheet's backing scale. Control rectangles are published
 in physical pixels, so a hit test uses the original nib position even on a Retina display.
 
+The shared [ink planner](../crates/note-ui/src/ink_layer/plan.rs) tracks page identity,
+revision, coverage, selection and rotation. It decides whether to reuse the drawing,
+append a single stroke or rebuild. Each surface owns its planner and resets it when
+it discards its drawing. Metal owns the buffers, textures and presentation.
+
 ### The canvas layer's own pieces
 
 | File under `apps/macos/src/platform/` | Responsibility |
@@ -67,7 +73,7 @@ in physical pixels, so a hit test uses the original nib position even on a Retin
    The mouse can move without a canvas submission. When the cursor switches between AppKit
    and Metal, the handoff waits for a successful submission.
 4. At draw time `Ghost` uses the newest nib position, pressure and contact state. Its
-   [tilt filter](../apps/macos/src/platform/ghost/tilt.rs) smooths only the displayed lean
+   [tilt filter](../crates/note-ui/src/cursor/ghost/tilt.rs) smooths only the displayed lean
    and bearing, including turns across the ±180° boundary. A different device starts fresh.
 5. A missing drawable leaves the canvas dirty. The display pump retries under the selected
    frame cap and continues a pending tilt change after input stops. Once settled, a still
@@ -296,7 +302,13 @@ swallows the note's keys entirely (it did, from opening a note until a rename).
 ## 9. The modules, by job
 
 The macOS app uses the two portable crates and `apps/macos/pen-macos`.
-The apps share [Pdfium staging](../apps/shared/pdfium.rs) and [process sampling](../apps/shared/process.rs).
+It also uses [Pdfium staging](../apps/shared/pdfium.rs) and [process sampling](../apps/shared/process.rs).
+
+Run `cargo test --locked -p note-format -p note-ui` to exercise the shared code.
+The UI crate uses GPUI and needs its host development libraries. On macOS,
+`cargo test --locked --workspace` also exercises AppKit and Metal. Cargo restricts
+the Apple dependencies and shader build to macOS targets. The other targets can
+check the workspace, but launching the native application requires macOS.
 
 | Module (`crates/note-ui`) | Job |
 |---|---|
@@ -304,14 +316,14 @@ The apps share [Pdfium staging](../apps/shared/pdfium.rs) and [process sampling]
 | `input` | one pen reading and the queue it arrives through: `Reading`, `PenInbox`, phase, tilt |
 | `ink` | readings in, strokes out: edges, pointer identity, resampling, width, the lasso's selection |
 | `history` | what an edit *is* (apply and revert), a page's history, and the bytes the note's log holds |
-| `cursor` | the ghost's shape: where the pen is, and how it leans |
-| `pen_gesture` | what a held key makes the pen do: space pans the sheet, option zooms it |
+| `cursor` | [Cursor visibility, proximity and tilt](../crates/note-ui/src/cursor/ghost.rs), plus tool geometry |
+| `pen_gesture` | Translate host pan and zoom requests into sheet gestures |
 | **What is written on** | |
 | `canvas` | the sheet: its size (physical), its colour, its ruling |
 | `view` | zoom, the two fits, and where the sheet sits in the window |
 | `pages` | what a note's pages are, and what each one shows |
 | **The drawing** | |
-| `ink_layer` | the canvas's own renderer *interface*: the description the app hands over (`Canvas`), in logical pixels |
+| `ink_layer` | Canvas description, coordinate transforms and finished ink reuse |
 | `paint` | what a canvas may call back into — the seam the layer and a frame's own painting share, and the one place a point is converted between physical pixels, logical ones and the paper |
 | `app` | screen state, the two pumps and the canvas description — see [VIEW.md](VIEW.md) |
 | **The document** | |
@@ -344,8 +356,7 @@ The native modules live under `apps/macos/src/`.
 
 | Module | Job |
 |---|---|
-| `platform::pen` | Pen capture and input queue |
-| `platform::ghost` | Cursor visibility and tablet tilt |
+| `platform::pen` | Pen capture, focus checks, gesture modifiers and input queue |
 | `platform::pointer` | Native mouse images and cursor handoffs |
 | `platform::canvas` and `platform::metal` | Desk, sheet, page, ink and tablet rendering |
 | `main` | Command line and application entry point |
@@ -400,7 +411,7 @@ See [the status line](VIEW.md#the-status-line) for scheduling and [STATUS.md](ST
     carries that this build does not know is left in the file untouched.
 13. **A page's rotation belongs to the page.** It is a field of the note's own page list, not a transform
     of the window, and the ink written on a turned page is stored in the page's own coordinates — so the
-    pen's mapping (`ink::paper_of_drawn`) and the layer's matrix (`ink_layer::render::ink_matrix`) are the
+    pen's mapping (`ink::paper_of_drawn`) and the sheet transform (`ink_layer::plan::Mapping`) are the
     same mapping, and a test compares them. A page's own `/Rotate` is *Pdfium's*: it is in the size Pdfium
     reports for the page and in the pixels it draws, so the app hands Pdfium the reader's turn alone
     (`the_rotation_handed_to_pdfium_is_the_readers_turn` pins that down).

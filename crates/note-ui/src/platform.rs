@@ -1,8 +1,8 @@
 //! Native services used by the view.
 //!
-//! The macOS installer connects pen-macos to the input queue, AppKit to
-//! the mouse cursor, and Metal to the canvas and tablet cursor. The view
-//! publishes tool and control geometry to both cursor paths.
+//! The installer connects native input, cursor display and drawing to the view.
+//! [`crate::cursor::Ghost`] tracks the pose and [`crate::ink_layer::plan`] tracks
+//! reusable ink. The host supplies normalized readings and draws the result.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -57,7 +57,7 @@ pub struct Screen {
 
 /// One control's box, in the window's own pixels (see [`Screen::controls`]).
 ///
-/// Named edges, like the app's own [`Rect`], because the two are converted from one to the other and a
+/// Named edges, like the app's own [`Rect`](crate::ink_layer::Rect), because the two are converted from one to the other and a
 /// tuple would have to be read by position twice.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ControlRect {
@@ -217,11 +217,21 @@ pub trait InkSurface {
     fn set_vsync(&mut self, on: bool);
 }
 
+/// Actions requested by held keys during one pen batch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GestureKeys {
+    pub pan: bool,
+    pub zoom: bool,
+}
+
 /// Where the pen's readings come from.
 pub trait PenSource {
-    /// Whether Option is held on platforms with independent modifier access.
-    fn option_down(&self) -> bool {
-        false
+    /// A host with global keyboard access can override the local Space state.
+    fn gesture_keys(&self, local_space: bool) -> GestureKeys {
+        GestureKeys {
+            pan: local_space,
+            zoom: false,
+        }
     }
 
     /// The queue the view parks on and drains.

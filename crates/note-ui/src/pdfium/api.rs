@@ -144,13 +144,6 @@ pub(super) struct LibraryConfig {
     v8_embedder_slot: c_uint,
 }
 
-/// The name of the native PDFium library.
-#[cfg(target_os = "macos")]
-const LIBRARY_NAME: &str = "libpdfium.dylib";
-/// The same library, built for everything else.
-#[cfg(not(target_os = "macos"))]
-const LIBRARY_NAME: &str = "libpdfium.so";
-
 /// The Pdfium release these declarations were written against, from `vendor/VERSION`.
 ///
 /// Pdfium's public API has no version function, so a mismatch cannot be detected by calling the
@@ -378,10 +371,11 @@ fn load_api() -> Result<Api> {
 /// so a missing runtime can be distinguished from a missing file.
 fn open_library() -> Result<Library> {
     let candidates = library_candidates();
+    let library_name = libloading::library_filename("pdfium");
     let mut tried: Vec<String> = Vec::new();
 
     for directory in &candidates {
-        let candidate = directory.join(LIBRARY_NAME);
+        let candidate = directory.join(&library_name);
         if !candidate.is_file() {
             continue;
         }
@@ -399,9 +393,10 @@ fn open_library() -> Result<Library> {
         // What was looked *in* rather than only what was found: a missing library is fixed by putting
         // it in one of these places, and this message is what a person has to work from.
         format!(
-            "{LIBRARY_NAME} (Pdfium {VENDORED_VERSION}) was not found. It belongs next to the \
+            "{} (Pdfium {VENDORED_VERSION}) was not found. It belongs next to the \
              executable ({}) or in a vendor/lib beside it, the working directory, or a project it \
              was built in — see vendor/README.md",
+            library_name.to_string_lossy(),
             candidates.first().map_or_else(
                 || String::from("an unknown directory"),
                 |directory| directory.display().to_string()
@@ -468,8 +463,8 @@ unsafe fn resolve<T: Copy>(library: &Library, name: &str) -> Result<T> {
     match unsafe { library.get::<T>(name.as_bytes()) } {
         Ok(symbol) => Ok(*symbol),
         Err(_) => Err(AppError::PdfiumLibrary(format!(
-            "{name} is missing from this build of {LIBRARY_NAME}; the library and vendor/include \
-             should both be Pdfium {VENDORED_VERSION}"
+            "{name} is missing from {}. The library and vendor/include should both be Pdfium {VENDORED_VERSION}",
+            libloading::library_filename("pdfium").to_string_lossy()
         ))),
     }
 }

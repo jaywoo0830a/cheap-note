@@ -33,8 +33,11 @@ use std::time::{Duration, Instant};
 
 use note_format::ink::Bounds;
 use note_ui::cursor::Mark;
+#[cfg(test)]
 use note_ui::ink::{InkChange, StrokeId};
 use note_ui::ink_layer::canvas::{Ink, Rect};
+pub use note_ui::ink_layer::plan::Demotion;
+use note_ui::ink_layer::plan::{InkPlan, InkState, Mapping, Transform};
 use note_ui::ink_layer::{ink_colour, Canvas};
 use note_ui::paint::finite_or_one;
 
@@ -99,7 +102,7 @@ struct PageVertex {
 
 /// The window's GPU canvas.
 ///
-/// Public rather than crate-only: the measurement adapter (`src/bin/adapter.rs`) draws through the same
+/// Public rather than crate-only: the measurement adapter (`src/bin/adapter/main.rs`) draws through the same
 /// surface the window and the bench do, which is the whole point of it being one type.
 pub struct Surface {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
@@ -122,17 +125,9 @@ pub struct Surface {
     ink_layer: Option<cache::Layer>,
     stamps: Option<batch::Pipelines>,
     batch: Option<batch::Batch>,
-    // Edits are numbered per page. Two pages can have the same edit and count.
-    ink_source: std::sync::Weak<Vec<Arc<note_format::ink::Stroke>>>,
+    ink_state: InkState,
     /// Triangles following the immutable batch, or all finished ink on small pages.
     ink: Vec<Vertex>,
-    /// The region of the paper the ink covers, in the paper's units: the visible box grown by
-    /// [`CULL_SPAN`] at the moment of the build.
-    ///
-    /// A frame reuses the ink while the screen still fits inside this (see [`fits`]). A scroll moves the screen
-    /// around within it and a zoom inward shrinks the screen inside it, so neither costs a build; a scroll out
-    /// of it or a zoom out of it is a build, because both show paper this does not cover.
-    ink_covered: Bounds,
     /// The open stroke's triangles, appended as the pen adds points.
     open: Vec<Vertex>,
     /// The identity of the stroke `open` was built from.
@@ -213,35 +208,6 @@ pub struct Surface {
     /// surface is what stops a rebuild from making and freeing one set per stroke (`OPT-MAC.md`).
     scratch: Vec<(f32, f32)>,
     sweep: Sweep,
-    /// What the surface knows about the page it drew: the revision it was built from, how many of the
-    /// page's strokes it covers, and the rung and turn they were baked for.
-    ///
-    /// The explicit-rebuild state — the whole point being that it answers "is this the page below" without
-    /// walking the page. `covered` is the number of strokes at the *front* that the triangles below already
-    /// are: appending lengthens that prefix, and an edit anywhere else shortens it.
-    ///
-    /// `None` until a page has been built, which is what makes the first frame a build rather than an
-    /// append onto triangles that do not exist.
-    delta: Option<DeltaState>,
-    /// The strokes in hand, as of the last build: which of the page's strokes the caller draws itself.
-    ///
-    /// Kept on the surface rather than passed down, because the fill has to know which strokes to skip and
-    /// the surface is the only thing that knows the page it is filling.
-    ink_in_hand: Arc<Vec<bool>>,
-    /// What the last build baked *about the selection*: the mask it read, the colour it tinted the ink in
-    /// hand with, and where a drag had taken that ink.
-    ///
-    /// The selection is not an edit. A loop swept around a stroke leaves the page's revision alone, and the
-    /// ink in hand is drawn a second time in the selection's colour by [`Surface::rebuild_ink`] — so a
-    /// selection that changed is a page whose triangles are stale without the page having changed, which is
-    /// the one thing the revision cannot say. This is the state that says it instead, and it is a *state*
-    /// rather than a flag because a frame after the first one has to be able to say "that is what I drew"
-    /// as well as "that is not" (see [`Paint`]).
-    ///
-    /// Remembered as the build read it rather than as the description arrived, because those are two
-    /// different things in a page nobody has selected anything on: an empty mask, whatever `Vec` it came in,
-    /// is no selection.
-    ink_paint: Paint,
     /// The document's page on the GPU, and the identity of the rasterisation it holds.
     page_texture: Option<(gpui_kit::ImageId, Retained<ProtocolObject<dyn MTLTexture>>)>,
     /// The multisampled target the passes draw into, resolved into the drawable. Made with the size.
@@ -315,7 +281,7 @@ impl Surface {
             ink_layer: None,
             stamps: batch::Pipelines::new(&device, &library),
             batch: None,
-            ink_source: std::sync::Weak::new(),
+            ink_state: InkState::default(),
             desk_buffers: [None, None, None],
             cursor_buffers: [None, None, None],
             desk_vertices: Vec::new(),
@@ -330,11 +296,7 @@ impl Surface {
             sampler,
             layer,
             ink: Vec::new(),
-            delta: None,
-            ink_in_hand: Arc::new(Vec::new()),
-            ink_paint: Paint::nothing(),
             // Nothing built yet: a region that covers nothing, so the first frame always builds.
-            ink_covered: Bounds::NOTHING,
             open: Vec::new(),
             open_id: 0,
             open_points: 0,
@@ -387,7 +349,7 @@ impl Surface {
             ));
 
         // The ink's triangles are in pixels, so a resize makes them all stale.
-        self.delta = None;
+        self.ink_state = InkState::default();
         self.msaa = None;
         self.stencil_texture = None;
         self.ink_layer = None;
@@ -562,9 +524,7 @@ impl Surface {
     /// * **A rebuild**, with the reason recorded ([`InkPlan::Rebuild`]): a rung crossed, the page
     ///   turned, a change that went by unread, an edit that was not an append, a selection.
     ///
-    /// Which of the three is [`decide`]'s to say, so a test asks the same function this path runs: a
-    /// decision a test read differently from the frame that shipped it is how a middle erase's undo came
-    /// to be drawn out of order.
+    /// [`InkState::plan`] makes this decision before the renderer touches its buffers.
     ///
     /// `true` when triangles were made, which is the only thing that makes the uploaded buffers stale. A
     /// frame that reuses the ink must not upload it again: the triangle list has not changed, and copying
@@ -572,26 +532,7 @@ impl Surface {
     /// frame of `memcpy` for nothing. The slots keep their validity across such frames, so each of the
     /// three is written once per rebuild rather than once per frame.
     fn refresh_ink(&mut self, canvas: &Canvas) -> bool {
-        // What the edit was, decided from the page's own revision and the change the model published —
-        // never from a walk of the page. A page that is the one below, at the same rung and the same way
-        // up, whose screen still fits, and whose selection is the one baked below is nothing to do: what
-        // the triangles are drawn *through* is a `Transform` the shader applies, and the tint a selection
-        // and a drag bake in are re-baked only when they move (they name `Paint`).
-        //
-        // No state at all is not the same as a state that matches: a surface that has never built this
-        // page has no drawing of it to compare a selection against, and says a rebuild (see `Demotion`
-        // `Cold`) — which is where `ink_paint` starts, though The empty bake is a selection nobody has made,
-        // so a cold surface asked for no selection with nothing below it reads a reuse and draws nothing.
-        let plan = match self.delta {
-            Some(state) => decide(canvas, &state, self.ink_covered, &self.ink_paint),
-            None => InkPlan::Rebuild(Demotion::Cold),
-        };
-
-        match plan {
-            InkPlan::Reuse if self.ink_source.as_ptr() != Arc::as_ptr(&canvas.ink.strokes) => {
-                self.rebuild_ink(canvas, Demotion::Gap);
-                true
-            }
+        match self.ink_state.plan(canvas) {
             InkPlan::Reuse => false,
             InkPlan::Append => {
                 // The page only got longer, so the vertices it already had are still right and the only
@@ -621,19 +562,7 @@ impl Surface {
             layer.invalidate();
         }
         self.ink.clear();
-        self.ink_covered = cull_of(ink.visible);
-
-        // The page this rebuild *is*, not the one it replaced: a rung change or a page turn arrives with
-        // the new revision already on the page, and recording the old one would make the frame after this
-        // read as a gap and rebuild again for nothing.
-        self.ink_source = Arc::downgrade(&ink.strokes);
-        self.delta = Some(DeltaState {
-            revision: ink.edit,
-            covered: ink.strokes.len(),
-            detail: detail_of(ink),
-            rotation: ink.rotation.into(),
-            paper: paper_of(canvas),
-        });
+        let cull = self.ink_state.rebuild(canvas);
 
         if std::env::var_os("CHEAP_NOTE_TRACE").is_some() {
             report::trace(reason);
@@ -649,16 +578,6 @@ impl Surface {
 
         let list = ink.strokes.as_slice();
         let mapping = Mapping::of(canvas);
-        let cull = self.ink_covered;
-
-        // Whose strokes are the caller's to draw: the fill skips them, and the loop below lays them down
-        // where the drag has taken them.
-        self.ink_in_hand = Arc::clone(&ink.selected);
-
-        // What the triangles below are about to bake about the selection, recorded before the bake: the
-        // next frame compares against this, and a selection left out of it would be a selection the surface
-        // would bake again on every frame it is still in hand.
-        self.ink_paint = Paint::of(ink);
 
         // The page itself: every finished stroke that can be seen, in the order it was written.
         let previous_uploads = self.stage_uploaded;
@@ -666,7 +585,7 @@ impl Surface {
         if self.batch.is_some() {
             self.translucent_ink.clear();
         } else {
-            self.fill_ink(list, &mapping, cull);
+            self.fill_ink(ink, &mapping, cull);
         }
 
         // The ink in hand, where a drag has taken it, and once more in the selection's colour.
@@ -775,13 +694,9 @@ impl Surface {
     ///
     /// A stroke in hand is skipped: it is drawn where the drag has taken it, in the selection's colour,
     /// by the caller — and drawing it here as well would lay it down twice.
-    fn fill_ink(
-        &mut self,
-        list: &[Arc<note_format::ink::Stroke>],
-        mapping: &Mapping,
-        cull: Bounds,
-    ) {
-        let in_hand = Arc::clone(&self.ink_in_hand);
+    fn fill_ink(&mut self, ink: &Ink, mapping: &Mapping, cull: Bounds) {
+        let list = ink.strokes.as_slice();
+        let in_hand = &ink.selected;
 
         let Self {
             ink: vertices,
@@ -831,11 +746,7 @@ impl Surface {
         let ink = &canvas.ink;
         let list = ink.strokes.as_slice();
         let mapping = Mapping::of(canvas);
-        let cull = self.ink_covered;
-
-        // The number of strokes the triangles below already are: `decide` proved they run from the
-        // front of the page, so the one that is new is at this index.
-        let drawn = self.delta.map_or(0, |state| state.covered);
+        let (drawn, cull) = self.ink_state.append(canvas);
 
         if let Some(stroke) = list.get(drawn) {
             if stroke.visible_in(cull) {
@@ -872,14 +783,6 @@ impl Surface {
         // slot to the old length here is the bug this line replaced: it claimed a front for a buffer
         // that had never been given one, and the missing corners were the ones nobody copied again.
         // `upload_ink` raises a slot's figure, and only once its copy has landed.
-        self.ink_source = Arc::downgrade(&ink.strokes);
-        self.delta = Some(DeltaState {
-            revision: ink.edit,
-            covered: list.len(),
-            detail: detail_of(ink),
-            rotation: ink.rotation.into(),
-            paper: paper_of(canvas),
-        });
     }
 
     /// Clears the stages and totals, so a measurement starts from nothing.
@@ -1202,7 +1105,7 @@ impl Surface {
 /// A surface the tests can make without a window.
 ///
 /// Built without a view, a layer or a drawable. `refresh_ink`'s *fill* needs the device's shaders, so
-/// this cannot build a page; it can decide — `decide` and `append_ink` are the bookkeeping around the
+/// this cannot build a page; it can decide — `InkState::plan` and `append_ink` are the bookkeeping around the
 /// fill — and that is what the slot tests ask: what an append does to the figures the next frame's copy
 /// reads, and they get there through the same functions the draw loop and `upload_ink` use.
 #[cfg(test)]
@@ -1237,7 +1140,7 @@ impl Surface {
             ink_layer: None,
             stamps: batch::Pipelines::new(&device, &library),
             batch: None,
-            ink_source: std::sync::Weak::new(),
+            ink_state: InkState::default(),
             desk_buffers: [None, None, None],
             cursor_buffers: [None, None, None],
             desk_vertices: Vec::new(),
@@ -1252,10 +1155,6 @@ impl Surface {
             sampler,
             layer: CAMetalLayer::layer(),
             ink: Vec::new(),
-            delta: None,
-            ink_in_hand: Arc::new(Vec::new()),
-            ink_paint: Paint::nothing(),
-            ink_covered: Bounds::NOTHING,
             open: Vec::new(),
             open_id: 0,
             open_points: 0,
@@ -1805,46 +1704,6 @@ const STENCIL_EMPTY: u32 = 0;
 /// Replace writes this reference. Equal tests it and Zero consumes it.
 const STENCIL_MARKED: u32 = 1;
 
-/// How far the sheet may move before the built ink is thrown away, as a fraction of the screen.
-///
-/// The model, stated once: the ink is built for a **region of the paper**, and a frame reuses it while the
-/// region the screen shows still fits inside the one it was built for. Scrolling and zooming both change the
-/// visible region, so both are answered by the same test — *does the new visible rectangle fit in the old
-/// culled one* — and only a rectangle that no longer fits pays for a build.
-///
-/// **The old test was a distance, and it was the wrong shape.** It asked whether any edge of the visible
-/// rectangle had moved more than `SCREEN * span`, which is a fine test for a scroll and a bad one for a zoom:
-/// zooming does not *move* the edges, it moves some in and some out, and the largest movement is proportional
-/// to the screen rather than to the margin. A twenty-percent zoom moved an edge by more than the margin, so a
-/// zoom rebuilt every frame — and each rebuild stored a smaller rectangle, so the next one was smaller still.
-/// That is the fourteen-fold swing in the vertex count a trace showed: 413,964 to 5,867,880, for a reader who
-/// was only zooming.
-///
-/// A fraction of the screen rather than a distance in pixels, because it is the *screen* the margin is for:
-/// room to scroll between builds, in the units the scrolling happens in.
-const CULL_SPAN: f32 = 0.5;
-
-/// The region of the paper the ink is built for: the visible box, grown by [`CULL_SPAN`] of itself.
-///
-/// Grown on every side, so a scroll in any direction — and a zoom around any point — has room inside it. The
-/// growth is a fraction of the *visible extent*, which is what makes the same constant right at every zoom: a
-/// screen at 400% shows a quarter of the paper and gets a quarter of the margin, and the margin is still half a
-/// screen of scrolling in device pixels.
-fn cull_of(visible: Bounds) -> Bounds {
-    let (width, height) = visible.size();
-
-    visible.grown(width * CULL_SPAN, height * CULL_SPAN)
-}
-
-/// Whether `visible` still fits inside the region the ink was built for.
-///
-/// The whole test, and the reason it is containment rather than distance: a box that fits costs nothing,
-/// whatever moved to get there, and one that does not is a build. A scroll inside the margin fits; a zoom
-/// inward fits; a zoom outward does not, because it shows paper the build never covered.
-fn fits(visible: Bounds, built_for: Bounds) -> bool {
-    visible.within(built_for)
-}
-
 /// Where a slot's finished-ink copy begins: `None` when the slot already holds all `longest` corners,
 /// `Some(n)` when it holds the first `n` and the rest has to be copied.
 ///
@@ -1891,357 +1750,6 @@ fn ink_copy_start(filled: usize, reused: bool) -> usize {
         filled
     } else {
         0
-    }
-}
-
-/// What a build baked about the selection: the mask it read, the colour it tinted the ink in hand with, and
-/// where a drag had taken it.
-///
-/// The page's revision says what the *ink* is; this says what was drawn over it. A selection is not an edit
-/// — a loop swept around a stroke, Escape letting it go, a colour the theme changed — so none of those
-/// moves [`Ink::edit`], and a renderer comparing only the revision would keep drawing the ink in the
-/// colour of a selection that is no longer there. This is the state [`decide`] compares instead.
-///
-/// Two ways of holding "no selection", and both are needed:
-///
-/// * [`Paint::nothing`] — no mask, no tint. The configured value for a surface that has baked nothing, and
-///   what a page nobody has selected anything on reduces to whatever `Vec` its empty mask came in: a
-///   description that carries `Arc::new(Vec::new())` one frame and `vec![false; n]` the next with nothing in
-///   hand is the same frame, and comparing the `Arc`s would rebuild for it.
-/// * a mask with no flags set — what [`note_ui::ink::InkDocument::deselect`] hands a frame. It is *not* the
-///   same as `NOTHING`, because a tint over a mask with nothing in it draws nothing: a surface that baked a
-///   colour with no ink in hand and one that baked none at all are the same picture, so both reduce here.
-///
-/// The remaining fields are compared only while the mask is a selection, which is the case a tint is drawn
-/// in. That is why a drag's offset is part of this and not of [`DeltaState`]: a drag moves the ink in hand
-/// and the page has not been touched, so the offset has to make a frame a `Paint` rebuild on its own.
-#[derive(Debug)]
-struct Paint {
-    /// The strokes in hand. Compared by `Arc::ptr_eq` and then by content, so a mask that was not rebuilt is
-    /// O(1) to compare and one that was is compared only until it differs — a handful of flags in practice.
-    mask: Arc<Vec<bool>>,
-    /// The colour the ink in hand is drawn in, and the lasso's loop, which share one number. `None` is a
-    /// frame with nothing to show; see [`Paint::of`] for why that is decided from the mask rather than from
-    /// the colour alone.
-    tint: Option<[u32; 4]>,
-    /// How far a drag has taken the ink in hand, as the bits of the two numbers — `f32` has no `Eq`, and a
-    /// NaN in a drag would make a comparison that never matches. `+0.0` and `-0.0` are one offset; the app
-    /// drags in paper units and the one it uses for "not dragging" is `(0.0, 0.0)`.
-    offset: [u32; 2],
-}
-
-impl Paint {
-    /// A surface that has baked no selection: no mask, no tint, no drag.
-    ///
-    /// A function rather than a `const`, because an empty mask is an `Arc` and a `const` may not allocate. It
-    /// is made where a surface is made and nowhere per frame, so the allocation is a surface's start.
-    fn nothing() -> Paint {
-        Paint {
-            mask: Arc::new(Vec::new()),
-            tint: None,
-            offset: [0, 0],
-        }
-    }
-
-    /// What baking `ink` records: no selection when there is nothing in hand, and otherwise the mask, the
-    /// colour in hand and the drag.
-    ///
-    /// The mask is shared rather than copied — the description's `Arc` is the page's, and rebuilding it would
-    /// turn this bookkeeping into a page-sized walk once per build.
-    ///
-    /// A colour with no ink in hand and no loop is no selection: the bake draws the tinted copy only for the
-    /// flags that are set and the loop only while one is being swept, so a mask with nothing in it draws
-    /// exactly what a frame that carries no colour does. That is the pair of cases
-    /// [`crate::ink::InkDocument::deselect`] leaves behind — its mask is one flag per stroke, all clear, and
-    /// the app still names the selection colour — and reading them as the same picture is what keeps a
-    /// deselected page from rebuilding on every frame after it.
-    fn of(ink: &Ink) -> Self {
-        let tint = ink.selection.map(colour_key);
-        let shown =
-            tint.is_some() && (ink.selected.iter().any(|flag| *flag) || ink.lasso.is_some());
-
-        if !shown {
-            return Paint::nothing();
-        }
-
-        Paint {
-            mask: Arc::clone(&ink.selected),
-            tint,
-            offset: [ink.offset.0.to_bits(), ink.offset.1.to_bits()],
-        }
-    }
-
-    /// Whether this is the `other` bake: the same strokes in hand, in the same colour, where the drag has
-    /// taken them.
-    ///
-    /// O(1) while the mask is the same `Arc`, which is the still selection this whole type exists for: a
-    /// selection held across a pan is one pointer compare per frame, not a walk of a page's flags.
-    fn is(&self, other: &Paint) -> bool {
-        if self.tint != other.tint || self.offset != other.offset {
-            return false;
-        }
-        if Arc::ptr_eq(&self.mask, &other.mask) {
-            return true;
-        }
-
-        // A mask that was rebuilt with the same flags — a lasso swept round the same strokes again — is the
-        // same picture. Its length is compared first, so the empty masks that are not one `Arc` (a cold
-        // surface's, a description's, a page's) cost one compare rather than a walk of a page's flags.
-        self.mask.len() == other.mask.len() && self.mask.iter().eq(other.mask.iter())
-    }
-}
-
-/// A selection colour as the bits a comparison can hold.
-///
-/// Taken from the four numbers the shader is handed rather than from `Hsla` itself, so that the comparison
-/// is on what is drawn and a NaN — which no caller makes, the theme's colours being constants — cannot make
-/// a bake that never matches itself. That is the one failure mode this must not have: a comparison that
-/// cannot settle is a rebuild on every frame of a selection that is standing still.
-fn colour_key(colour: gpui_kit::Hsla) -> [u32; 4] {
-    [colour.h, colour.s, colour.l, colour.a]
-        .map(|number| if number.is_nan() { f32::NAN } else { number }.to_bits())
-}
-
-/// What a frame's page needs: the triangles below as they are, one stroke more, or a rebuild.
-///
-/// `refresh_ink` and the tests share this one answer, which is the point: reuse, append and rebuild
-/// used to be two decisions — a short-circuit at the top of `refresh_ink` and a `None`/`Some` from
-/// `decide` — so a test that read `None` could not say whether the frame would have reused the ink or
-/// appended to it, and a condition the test did not share was a condition the test could not check.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum InkPlan {
-    /// The page is the one below, at the same rung, the same way up, and still inside the build.
-    Reuse,
-    /// The page is the one below plus one stroke at its end ([`Surface::append_ink`]).
-    Append,
-    /// Every triangle has to be made again, and this names why ([`Demotion`]).
-    Rebuild(Demotion),
-}
-
-/// Decides what a frame whose page may not be the one below has to do: reuse, append, or rebuild.
-///
-/// `Reuse` means the triangles below are still the page the caller is describing, so nothing is
-/// rebuilt and nothing uploaded. `Append` means the page is the one that was drawn plus one stroke at
-/// its end (`Append { at, id }`, where `at` is the length *before* the change and `id` is that stroke),
-/// and every triangle already there is still right — [`Surface::append_ink`] can extend it.
-/// `Rebuild(reason)` names the condition that decided it, so a measurement never has to say "it
-/// rebuilt, for some reason".
-///
-/// Everything here is read from numbers the surface already holds: the page's revision, how much of it
-/// is covered, what the change *said*, and what the last build baked about the selection. Nothing walks
-/// the strokes, which is what makes an append's bookkeeping O(1) rather than O(page) — the one stroke it
-/// reads is the page's last, to prove the append named the stroke that is actually there, and not one put
-/// back in the middle. The mask the selection comparison reads is the page's own `Arc`, compared by
-/// pointer first, so a selection standing still costs one compare and not a walk of the page's flags. A
-/// free function rather than a method so that it can be tested without a Metal device.
-fn decide(canvas: &Canvas, state: &DeltaState, built_for: Bounds, painted: &Paint) -> InkPlan {
-    let ink = &canvas.ink;
-
-    // The detail or the turn moved: every triangle is stale, whatever the edit was.
-    if state.detail != detail_of(ink) {
-        return InkPlan::Rebuild(Demotion::Rung);
-    }
-    if state.rotation != u8::from(ink.rotation) {
-        return InkPlan::Rebuild(Demotion::Rotation);
-    }
-    if state.paper != paper_of(canvas) {
-        return InkPlan::Rebuild(Demotion::Paper);
-    }
-
-    // A selection, a drag or a lasso changes what is baked, not only what the change appended — and it is
-    // the *difference* from the last bake that changes it, not the presence. A selected stroke is drawn
-    // twice: once in the page, once where the drag has taken it and in the selection's colour. That second
-    // copy is not a stroke of the page and no revision counts it, so a frame whose selection is not the one
-    // below rebuilds — and a frame whose selection is the one below reuses, which is what stops a held
-    // selection from walking the page on every frame the view happens to draw.
-    //
-    // A lasso is not compared: its loop is a stroke that changes with every reading, so a *dragging* lasso
-    // is always a rebuild, and the sweep that ends in a selection is a rebuild on the frame that names it.
-    // Reading `lasso.is_some()` as "always rebuild" is the same answer for less bookkeeping, and it keeps
-    // this rule one comparison (see `Paint`).
-    let now = Paint::of(ink);
-    if ink.lasso.is_some() || !painted.is(&now) {
-        return InkPlan::Rebuild(Demotion::Paint);
-    }
-
-    // The region the build covers has to still hold the screen, or the append would add a stroke nothing
-    // can see and leave paper the view now shows with no triangles at all.
-    if !fits(ink.visible, built_for) {
-        return InkPlan::Rebuild(Demotion::Uncovered);
-    }
-
-    // The page is the one below: the same revision, the same strokes, and every one of them is already
-    // drawn. A pan, a zoom that stayed inside a rung, a second frame of one edit.
-    if state.revision == ink.edit
-        && state.covered == ink.strokes.len()
-        && state.paper == paper_of(canvas)
-        && state.detail == detail_of(ink)
-        && state.rotation == u8::from(ink.rotation)
-    {
-        return InkPlan::Reuse;
-    }
-
-    // The change has to follow the one that was applied: it takes the page this surface drew to the one
-    // after it. A revision that is not the next one — or no delta at all for a page that moved — is a
-    // change that went by unread, and what it did cannot be guessed: rebuild.
-    let Some(delta) = ink.delta.as_ref() else {
-        return InkPlan::Rebuild(Demotion::Gap);
-    };
-    if delta.before != state.revision || delta.before.wrapping_add(1) != ink.edit {
-        return InkPlan::Rebuild(Demotion::Gap);
-    }
-
-    // And it has to be exactly one append at the end — the page's last stroke, where the page already
-    // ended. Anything else — a removal, a stroke put back in the middle, a drag — moves ink the
-    // triangles below were built from. A redo of an erase that lands in the middle is the case a count
-    // alone let through: the page grew by one, but at a place the append path cannot reach.
-    match delta.changes.as_slice() {
-        [InkChange::Append { id, at }]
-            if *at == state.covered
-                && state.covered.checked_add(1) == Some(ink.strokes.len())
-                && ink.strokes.last().map(StrokeId::of) == Some(*id) =>
-        {
-            InkPlan::Append
-        }
-        _ => InkPlan::Rebuild(Demotion::NotAnAppend),
-    }
-}
-
-/// What this surface knows about the page it drew, without looking at it.
-///
-/// The explicit-rebuild design's state, and the thing that decides whether a frame costs anything:
-///
-/// * `revision` is the page's own edit count as of the last build. A frame whose page has the same
-///   revision and a covering rectangle that still fits has nothing to do (see [`decide`]).
-/// * `covered` is how many strokes at the front of the page the triangles below already are. An
-///   append extends it; any other edit shortens it to the place the edit started.
-/// * `detail` and `paper` are the two things the triangles are a function of *besides* the strokes.
-///   A rung change or a page turn rebuilds every triangle, and no delta can avoid it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct DeltaState {
-    revision: u64,
-    covered: usize,
-    detail: u32,
-    rotation: u8,
-    paper: [u32; 2],
-}
-
-/// The detail rung the ink of a description is drawn for, as the bits a comparison can hold.
-///
-/// `Ink::revision` is what says the outlines themselves were rebuilt — a zoom that crossed a rung does
-/// not change a single stroke's identity (see `InkLayer`'s own note on it in the canvas description),
-/// so the rung is the only other thing the triangles are a function of that the strokes cannot say.
-fn detail_of(ink: &Ink) -> u32 {
-    ink.detail
-        .unwrap_or_else(|| note_format::ink::detail_zoom(1.0).to_bits())
-}
-
-/// The paper's own shape, as bits: the triangles are baked in the paper's units, so a different paper is
-/// a different set of triangles.
-fn paper_of(canvas: &Canvas) -> [u32; 2] {
-    let paper = canvas.ink.paper;
-    [paper.0.to_bits(), paper.1.to_bits()]
-}
-
-/// Why a frame did not append, when it looked like it could have.
-///
-/// The design document's §5 asks a measurement to record a *reason* for every rebuild it allows, and
-/// this is the reason set: an append that had to become a rebuild names which condition it failed,
-/// so "the page grew a stroke" is never an unexplained page of `memcpy`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Demotion {
-    /// Nothing to append to: the surface has never built this page.
-    Cold,
-    /// The page's revision is not the one after the last one seen: a change went by unread.
-    Gap,
-    /// The edit was not an append — a removal, a stroke put back in the middle, a drag, or an append
-    /// that did not name the page's last stroke.
-    NotAnAppend,
-    /// The detail rung the zoom asks for moved, so every outline is stale whatever the edit was.
-    Rung,
-    /// The page was turned, so the mapping the triangles were baked through is not this one.
-    Rotation,
-    /// The paper's own shape changed: a page was read, or the sheet's units did.
-    Paper,
-    /// The view shows paper the build never covered.
-    Uncovered,
-    /// The stroke in hand, the selection or the lasso changed what is drawn.
-    Paint,
-}
-
-/// The ink's coordinates to the sheet's *drawn* ones: the same numbers at every zoom, turned the way the
-/// page is turned.
-///
-/// This is where the ink is baked, and it is the reason a scroll costs nothing: a stroke's outline is in
-/// the paper's own units, so the triangles built from it are the same triangles wherever the paper sits and
-/// however large it is drawn. Where it sits is [`Transform`], which the shader applies — see
-/// `note_ui::ink_layer::canvas`, whose contract this follows.
-struct Mapping {
-    base: (f32, f32),
-    step_x: (f32, f32),
-    step_y: (f32, f32),
-}
-
-impl Mapping {
-    fn of(canvas: &Canvas) -> Self {
-        // The paper's origin and its two unit steps, turned the way the page is turned: the one
-        // conversion, asked of the view rather than worked out here (see `InkTransform::basis`).
-        let (base, step_x, step_y) = canvas.ink.transform().basis();
-
-        Mapping {
-            base,
-            step_x,
-            step_y,
-        }
-    }
-
-    fn point(&self, [x, y]: [f32; 2], shift: (f32, f32)) -> (f32, f32) {
-        let (x, y) = (x + shift.0, y + shift.1);
-        let across = self.base.0 + x * self.step_x.0 + y * self.step_y.0;
-        let down = self.base.1 + x * self.step_x.1 + y * self.step_y.1;
-
-        (across, down)
-    }
-
-    /// Whether the map leaves a corner where it is, so a caller can skip the arithmetic entirely.
-    ///
-    /// The common page is unturned and unmoved: `drawn_of_paper` is the identity for no turns, so
-    /// `base`/`step_x`/`step_y` are `(0,0)`, `(1,0)`, `(0,1)` and every corner is already the answer.
-    /// A rebuild that asked `point` anyway would spend two multiplies and an add per axis per corner —
-    /// about 11.5 million corners at 8 182 strokes — to compute a value it already had.
-    fn is_identity(&self) -> bool {
-        self.base == (0.0, 0.0) && self.step_x == (1.0, 0.0) && self.step_y == (0.0, 1.0)
-    }
-}
-
-/// Where the sheet's drawn coordinates land in the window: a scale and a shift, in device pixels.
-///
-/// The one thing a scroll, a zoom or a change of screen changes. `note_ui`'s canvas says where the paper is
-/// drawn and how large, and this is that "where" in the form the shader takes it — which is why panning is
-/// a uniform and not a page of triangles.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq)]
-struct Transform {
-    scale: [f32; 2],
-    shift: [f32; 2],
-}
-
-impl Transform {
-    /// Window pixels as they are: the desk, the page's quad, the pen's mark — everything already placed.
-    const WINDOW: Transform = Transform {
-        scale: [1.0, 1.0],
-        shift: [0.0, 0.0],
-    };
-
-    /// The sheet, where the view has put it and as large as it is drawn.
-    fn of(canvas: &Canvas) -> Self {
-        let scale = finite_or_one(canvas.scale);
-        let ink = &canvas.ink;
-
-        Transform {
-            scale: [ink.zoom * scale, ink.zoom * scale],
-            shift: [ink.origin.0 * scale, ink.origin.1 * scale],
-        }
     }
 }
 
@@ -2741,26 +2249,6 @@ mod report {
 mod tests {
     use super::*;
 
-    /// The region a build covers in these tests: the whole plane, so no view is ever outside it.
-    const COVERED: Bounds = Bounds::new(
-        (f32::NEG_INFINITY, f32::NEG_INFINITY),
-        (f32::INFINITY, f32::INFINITY),
-    );
-
-    /// A [`DeltaState`] that matches `canvas` exactly: the surface that has just built this page.
-    ///
-    /// Every decision a frame makes is a comparison against this, so a test about *one* thing changes one
-    /// thing on the canvas and asks — which is what makes a failure name the field that moved.
-    fn settled(canvas: &Canvas) -> DeltaState {
-        DeltaState {
-            revision: canvas.ink.edit,
-            covered: canvas.ink.strokes.len(),
-            detail: detail_of(&canvas.ink),
-            rotation: canvas.ink.rotation.into(),
-            paper: paper_of(canvas),
-        }
-    }
-
     /// A frame that reuses the ink must not upload it again.
     ///
     /// `refresh_ink` once returned nothing and the caller invalidated all three slots on every frame, so
@@ -2792,7 +2280,7 @@ mod tests {
         let mut panned = canvas.clone();
         panned.ink.visible = Bounds::new((-40.0, -30.0), (1200.0, 900.0));
         assert_eq!(
-            decide(&panned, &settled(&canvas), COVERED, &Paint::nothing()),
+            surface.ink_state.plan(&panned),
             InkPlan::Reuse,
             "a pan asked for the ink to be drawn again"
         );
@@ -3309,339 +2797,6 @@ mod tests {
             2,
             "a page with nothing in hand kept rebuilding after the one that took the tint off"
         );
-    }
-
-    /// An append is decided from numbers, not from a walk of the page, and every rebuild has a reason.
-    ///
-    /// The design document's §5 wants each rebuild to say why it was allowed. This pins the decisions
-    /// themselves: a change that follows the last one and adds exactly one stroke at the end is an
-    /// append; the same page one revision out of step is a `Gap` — the case that must never be quietly
-    /// treated as an append, because the stroke that went by unread could have been an erase.
-    #[test]
-    fn an_append_is_decided_by_the_revision_and_the_change() {
-        use note_format::ink::InkPoint;
-        use note_ui::ink::{PageDelta, Stroke};
-        use std::sync::Arc;
-
-        let state = DeltaState {
-            revision: 7,
-            covered: 3,
-            detail: note_format::ink::detail_zoom(1.0).to_bits(),
-            rotation: 0,
-            paper: [0, 0],
-        };
-
-        let mut canvas = Canvas::default();
-        canvas.ink.visible = Bounds::new((10.0, 10.0), (400.0, 300.0));
-        canvas.ink.edit = 8;
-        // Both the page and the surface are at the same rung and the same way up, which is what an
-        // append is decided on top of.
-        canvas.ink.detail = Some(note_format::ink::detail_zoom(1.0).to_bits());
-        canvas.ink.strokes = Arc::new(
-            (0..4)
-                .map(|_| Arc::new(Stroke::new(InkPoint::new(0.0, 0.0, 1.0), 0)))
-                .collect(),
-        );
-        let id = StrokeId::of(&canvas.ink.strokes[3]);
-        let covered = Bounds::new((0.0, 0.0), (800.0, 600.0));
-
-        // `at` is the page's length *before* the change: the fourth stroke landed where three ended.
-        canvas.ink.delta = Some(PageDelta::new(7, vec![InkChange::Append { id, at: 3 }]));
-        assert_eq!(
-            decide(&canvas, &state, covered, &Paint::nothing()),
-            InkPlan::Append,
-            "one stroke added at the end of the page is an append"
-        );
-
-        // The same new stroke, announced a place past where it landed. The count alone would let this
-        // through; the append path fills `list[covered]`, which here is not the stroke the change named.
-        canvas.ink.delta = Some(PageDelta::new(7, vec![InkChange::Append { id, at: 4 }]));
-        assert_eq!(
-            decide(&canvas, &state, covered, &Paint::nothing()),
-            InkPlan::Rebuild(Demotion::NotAnAppend),
-            "an append whose `at` is not where the page ended is not the append path"
-        );
-
-        // An append that names some other stroke is the same: the page grew, but not by the stroke the
-        // change says it did.
-        canvas.ink.delta = Some(PageDelta::new(
-            7,
-            vec![InkChange::Append {
-                id: StrokeId::of(&canvas.ink.strokes[0]),
-                at: 3,
-            }],
-        ));
-        assert_eq!(
-            decide(&canvas, &state, covered, &Paint::nothing()),
-            InkPlan::Rebuild(Demotion::NotAnAppend),
-            "an append must name the stroke that is actually last"
-        );
-
-        // The same page, but the change that arrived is not the one after the last: something went by
-        // unread, and the surface cannot know whether it was this append or an erase.
-        canvas.ink.delta = Some(PageDelta::new(5, vec![InkChange::Append { id, at: 3 }]));
-        assert_eq!(
-            decide(&canvas, &state, covered, &Paint::nothing()),
-            InkPlan::Rebuild(Demotion::Gap),
-            "a revision that does not follow the last one is never an append"
-        );
-
-        // A page that moved with no change to say what it did cannot be appended to either.
-        canvas.ink.delta = None;
-        assert_eq!(
-            decide(&canvas, &state, covered, &Paint::nothing()),
-            InkPlan::Rebuild(Demotion::Gap),
-            "a page that changed without a delta is a gap, not an append"
-        );
-
-        // A transaction that adds more than one stroke is not the append path.
-        canvas.ink.delta = Some(PageDelta::new(
-            7,
-            vec![
-                InkChange::Append { id, at: 0 },
-                InkChange::Append { id, at: 3 },
-            ],
-        ));
-        assert_eq!(
-            decide(&canvas, &state, covered, &Paint::nothing()),
-            InkPlan::Rebuild(Demotion::NotAnAppend),
-            "a transaction that adds more than one stroke is not the append path"
-        );
-
-        // A selection that was not the one below changes what is baked, whatever the edit was. The frame
-        // before it baked no selection, so the ink in hand has to be drawn a second time.
-        canvas.ink.delta = Some(PageDelta::new(7, vec![InkChange::Append { id, at: 3 }]));
-        canvas.ink.selected = Arc::new(vec![false, true, false, false]);
-        canvas.ink.selection = Some(gpui_kit::Hsla::default());
-        assert_eq!(
-            decide(&canvas, &state, covered, &Paint::nothing()),
-            InkPlan::Rebuild(Demotion::Paint),
-            "a selection re-bakes the ink in hand"
-        );
-
-        // The same selection on the next frame is what is already below: a selection standing still is one
-        // compare of the mask's `Arc`, and drawing the page again would be the cost this exists to remove.
-        // The page is the one that bake left: its change applied, its revision where the state says.
-        canvas.ink.delta = None;
-        canvas.ink.edit = state.revision;
-        canvas.ink.strokes = Arc::new(canvas.ink.strokes[..state.covered].to_vec());
-        let painted = Paint::of(&canvas.ink);
-        assert_eq!(
-            decide(&canvas, &state, covered, &painted),
-            InkPlan::Reuse,
-            "a selection that did not move asked for the ink to be drawn again"
-        );
-    }
-
-    /// A scroll moves the paper and leaves the strokes exactly as they were, so the ink is *not* drawn
-    /// again: the triangles are in the paper's own units and the scroll is a [`Transform`]. That difference
-    /// is the whole of why scrolling stutters or does not — the triangles used to be in device pixels, and
-    /// every reading of a trackpad rebuilt them.
-    #[test]
-    fn a_scroll_is_a_transform_and_not_a_build() {
-        let mut canvas = Canvas::default();
-        let state = settled(&canvas);
-        let placed = Transform::of(&canvas);
-
-        canvas.ink.origin = (0.0, -120.0);
-
-        assert_eq!(
-            decide(&canvas, &state, COVERED, &Paint::nothing()),
-            InkPlan::Reuse,
-            "a scroll asked for the ink to be drawn again"
-        );
-        assert!(
-            placed.shift != Transform::of(&canvas).shift,
-            "a scroll left the sheet where it was"
-        );
-    }
-
-    /// A zoom is the same story, and so is the screen's own scale: how large the paper is drawn is the
-    /// transform. The *rung* a zoom asks for is another matter — a new one rebuilds every outline — so the
-    /// two are told apart by the detail the page reports, not by its size.
-    #[test]
-    fn a_zoom_is_a_transform_unless_it_crosses_a_rung() {
-        let mut canvas = Canvas::default();
-        let state = settled(&canvas);
-        let placed = Transform::of(&canvas);
-
-        canvas.ink.zoom = 1.5;
-
-        assert_eq!(
-            decide(&canvas, &state, COVERED, &Paint::nothing()),
-            InkPlan::Reuse,
-            "a zoom asked for the ink to be drawn again"
-        );
-        assert!(
-            placed.scale != Transform::of(&canvas).scale,
-            "a zoom left the sheet its own size"
-        );
-
-        // The pump finished a rebuild for a larger rung: every outline is new, so every triangle is.
-        canvas.ink.detail = Some(note_format::ink::detail_zoom(2.0).to_bits());
-        assert_eq!(
-            decide(&canvas, &state, COVERED, &Paint::nothing()),
-            InkPlan::Rebuild(Demotion::Rung),
-            "a new detail left the ink alone"
-        );
-    }
-
-    /// A turn of the page *is* a change to the ink: the paper's own units are turned with it, and every
-    /// triangle moves.
-    #[test]
-    fn a_turn_of_the_page_is_a_build() {
-        let mut canvas = Canvas::default();
-        let state = settled(&canvas);
-
-        canvas.ink.rotation = note_format::pages::Quarters::from_turns(1);
-        assert_eq!(
-            decide(&canvas, &state, COVERED, &Paint::nothing()),
-            InkPlan::Rebuild(Demotion::Rotation),
-            "a turn left the ink alone"
-        );
-    }
-
-    /// The other half: a frame that changed nothing needs nothing, so the ink is not rebuilt for being
-    /// asked twice — the page's triangles are tens of thousands of vertices. A reuse, not an append: the
-    /// page's length did not move, so there is no stroke to add.
-    #[test]
-    fn the_same_page_needs_nothing() {
-        let canvas = Canvas::default();
-
-        assert_eq!(
-            decide(&canvas, &settled(&canvas), COVERED, &Paint::nothing()),
-            InkPlan::Reuse
-        );
-    }
-
-    /// The transform places the paper exactly where the old mapping did: a point of the paper lands at
-    /// `(origin + drawn * zoom) * scale`, which is the arithmetic that drew the sheet when the triangles
-    /// were in device pixels. Baking them in the paper's units must not move anything.
-    #[test]
-    fn the_transform_lands_the_paper_where_the_mapping_did() {
-        // Built in the initializer rather than field by field: `Canvas`'s `Default` is what a frame starts
-        // from, and everything this needs is `scale`, a paper, a zoom and an origin — the rest staying at
-        // their defaults is the point, since a transform that depended on them would be a bug.
-        let mut canvas = Canvas {
-            scale: 2.0,
-            ..Canvas::default()
-        };
-        canvas.ink.paper = (720.0, 1018.0);
-        canvas.ink.zoom = 1.5;
-        canvas.ink.origin = (24.0, -120.0);
-
-        let mapping = Mapping::of(&canvas);
-        let transform = Transform::of(&canvas);
-
-        for point in [[0.0, 0.0], [10.0, 20.0], [719.0, 1017.0]] {
-            let drawn = mapping.point(point, (0.0, 0.0));
-            let placed = (
-                drawn.0 * transform.scale[0] + transform.shift[0],
-                drawn.1 * transform.scale[1] + transform.shift[1],
-            );
-            let expected = (
-                (canvas.ink.origin.0 + point[0] * canvas.ink.zoom) * canvas.scale,
-                (canvas.ink.origin.1 + point[1] * canvas.ink.zoom) * canvas.scale,
-            );
-
-            assert!(
-                (placed.0 - expected.0).abs() < 0.001 && (placed.1 - expected.1).abs() < 0.001,
-                "{point:?} landed at {placed:?}, not {expected:?}"
-            );
-        }
-    }
-
-    /// A build covers the screen plus a margin, and a frame reuses it while the screen still fits inside.
-    ///
-    /// The model in one test: the ink is built for a *region*, and the question each frame asks is whether the
-    /// visible rectangle is still inside it. A scroll within the margin fits; a zoom inward fits, because the
-    /// screen it shows is smaller; a zoom outward does not, because it shows paper the build never covered.
-    #[test]
-    fn a_build_is_reused_while_the_screen_fits_inside_it() {
-        let screen = Bounds::new((100.0, 200.0), (1100.0, 1000.0));
-        let covered = cull_of(screen);
-
-        assert!(
-            fits(screen, covered),
-            "the screen it was built for always fits"
-        );
-
-        // A scroll of half the margin, in every direction at once.
-        let scrolled = screen.grown(100.0, 100.0);
-        assert!(
-            fits(scrolled, covered),
-            "a scroll inside the margin is free"
-        );
-
-        // Out past the margin: the ink does not cover it.
-        let away = screen.grown(1000.0, 0.0);
-        assert!(!fits(away, covered), "a scroll out of the margin builds");
-
-        // A zoom in, around the middle: a smaller rectangle inside the same place.
-        let closer = Bounds::new((400.0, 400.0), (800.0, 800.0));
-        assert!(fits(closer, covered), "zooming in fits inside the build");
-
-        // A zoom out, around the middle: smaller numbers on the paper, so a *larger* rectangle.
-        let further = Bounds::new((-600.0, -400.0), (1800.0, 1600.0));
-        assert!(
-            !fits(further, covered),
-            "zooming out shows paper the build never covered"
-        );
-    }
-
-    /// A build always covers the rectangle it was asked for, so a frame never builds twice in a row.
-    ///
-    /// The bug this rules out is subtle and was real: a build that stored a rectangle *smaller* than the one
-    /// it had just been given would fail its own containment test on the very next frame, and rebuild forever.
-    #[test]
-    fn a_build_covers_the_rectangle_it_was_asked_for() {
-        for visible in [
-            Bounds::new((0.0, 0.0), (640.0, 906.0)),
-            Bounds::new((-2000.0, 500.0), (-1000.0, 700.0)),
-            Bounds::new((0.0, 0.0), (0.0, 0.0)),
-        ] {
-            let covered = cull_of(visible);
-
-            assert!(
-                fits(visible, covered),
-                "{visible:?} is not inside the region built for it, {covered:?}"
-            );
-            // And the region is larger, never smaller, unless the box had no extent at all.
-            if !visible.is_empty() && visible.size() != (0.0, 0.0) {
-                assert!(
-                    covered.min.0 < visible.min.0 && covered.max.0 > visible.max.0,
-                    "{covered:?} did not grow past {visible:?} sideways"
-                );
-                assert!(
-                    covered.min.1 < visible.min.1 && covered.max.1 > visible.max.1,
-                    "{covered:?} did not grow past {visible:?} downwards"
-                );
-            }
-        }
-    }
-
-    /// The margin is a fraction of the screen, so it is the same *screenful* of scrolling at every zoom.
-    ///
-    /// A distance in device pixels would make the margin a different fraction at every zoom — and the test
-    /// that matters is what a zoom does to it. At 400% the paper is four times as large, so the screen shows a
-    /// quarter of it if the visible rectangle is in paper units: the margin shrinks by the same factor and
-    /// stays half a screen of scrolling.
-    #[test]
-    fn the_margin_is_a_screenful_at_every_zoom() {
-        // The same screen, at two zooms, in the paper's units.
-        let near = Bounds::new((0.0, 0.0), (720.0, 1018.0));
-        let far = Bounds::new((0.0, 0.0), (180.0, 254.5));
-
-        for visible in [near, far] {
-            let covered = cull_of(visible);
-            let margin = visible.min.0 - covered.min.0;
-            let (width, _) = visible.size();
-
-            assert!(
-                (margin - width * CULL_SPAN).abs() < 1e-3,
-                "the margin is a fraction of the screen at every zoom: {margin} against {width}"
-            );
-        }
     }
 }
 
@@ -5499,96 +4654,6 @@ mod vertex_tests {
     /// The page fixture is the one the slot tests use — see [`super::tests::page_of`] — so an edit and an
     /// upload are judged on the same page rather than on two that happen to look alike.
     use super::tests::page_of;
-
-    /// The region a build covers in these tests: the whole plane, so no view is ever outside it.
-    const COVERED: Bounds = Bounds::new(
-        (f32::NEG_INFINITY, f32::NEG_INFINITY),
-        (f32::INFINITY, f32::INFINITY),
-    );
-
-    /// A [`DeltaState`] that matches `canvas` exactly: the surface that has just built this page.
-    ///
-    /// Every decision a frame makes is a comparison against this, so a test about *one* thing changes one
-    /// thing on the canvas and asks — which is what makes the failure name the field that moved.
-    fn settled(canvas: &Canvas) -> DeltaState {
-        DeltaState {
-            revision: canvas.ink.edit,
-            covered: canvas.ink.strokes.len(),
-            detail: detail_of(&canvas.ink),
-            rotation: canvas.ink.rotation.into(),
-            paper: paper_of(canvas),
-        }
-    }
-
-    /// Erasing a stroke from the *middle* of a page is a rebuild, and says why.
-    ///
-    /// This is the case a length-and-ends fingerprint got wrong: an erase in the middle leaves the count
-    /// one lower and both ends where they were, so a key built from those says "nothing changed" and the
-    /// next frame draws the stroke the reader just removed. Here the page itself says otherwise — its
-    /// revision moved, and so did what the edit was.
-    #[test]
-    fn erasing_inside_a_page_is_a_rebuild() {
-        let full = page_of([0x11_11_11, 0x22_22_22, 0x33_33_33]);
-        let state = settled(&full);
-
-        let mut erased = full.clone();
-        erased.ink.edit += 1;
-        erased.ink.delta = Some(note_ui::ink::PageDelta::new(
-            state.revision,
-            vec![note_ui::ink::InkChange::Remove {
-                id: note_ui::ink::StrokeId::of(&full.ink.strokes[1]),
-                at: 1,
-                old_bounds: full.ink.strokes[1].bounds,
-            }],
-        ));
-        erased.ink.strokes = Arc::new(
-            [0usize, 2]
-                .iter()
-                .map(|index| full.ink.strokes[*index].clone())
-                .collect::<Vec<_>>(),
-        );
-
-        assert_eq!(
-            decide(&erased, &state, COVERED, &Paint::nothing()),
-            InkPlan::Rebuild(Demotion::NotAnAppend),
-            "an erase is never an append, wherever on the page it was"
-        );
-    }
-
-    /// Undoing an erase from the *middle* of a page is a rebuild too, and for the same reason the erase
-    /// was.
-    ///
-    /// The other direction of [`erasing_inside_a_page_is_a_rebuild`], and the case a length-and-count
-    /// decision got wrong. With `[A, B, C]` erased to `[A, C]` and drawn that way, an undo puts `B` back
-    /// in the middle and the page grows from 2 to 3 — one more stroke, which the count alone read as the
-    /// append path. But the append path fills the page's *last* stroke (`C`), which was already there, so
-    /// `B` would have been drawn nowhere, or out of the paint order it belongs in. The same `Arc` is kept
-    /// across the erase, so this is `B` coming back where it was, not a new stroke at the end.
-    #[test]
-    fn undoing_a_middle_erase_preserves_paint_order() {
-        let mut restored = page_of([0x11_11_11, 0x22_22_22, 0x33_33_33]);
-        let mut erased = restored.clone();
-        let strokes = &restored.ink.strokes;
-        erased.ink.strokes = Arc::new(vec![strokes[0].clone(), strokes[2].clone()]);
-        let state = settled(&erased);
-
-        let middle = &strokes[1];
-        restored.ink.edit = state.revision + 1;
-        restored.ink.delta = Some(note_ui::ink::PageDelta::new(
-            state.revision,
-            vec![note_ui::ink::InkChange::Insert {
-                id: note_ui::ink::StrokeId::of(middle),
-                at: 1,
-                bounds: middle.bounds,
-            }],
-        ));
-
-        assert_eq!(
-            decide(&restored, &state, COVERED, &Paint::nothing()),
-            InkPlan::Rebuild(Demotion::NotAnAppend),
-            "a stroke put back in the middle is not an append, and must not be drawn at the end"
-        );
-    }
 
     /// A stroke that was given up to save memory is filled from its points again, not drawn empty.
     ///

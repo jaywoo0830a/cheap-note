@@ -27,7 +27,7 @@
 //!
 //! A frame hands the canvas layer the *list* of finished strokes rather than a copy of them, and
 //! the layer reads their outlines where they are and keeps geometry of its own (see
-//! [`crate::ink_layer::render`]). Cloning a `Vec<Stroke>` every frame would be O(strokes) per frame
+//! [`crate::ink_layer::plan`]). Cloning a `Vec<Stroke>` every frame would be O(strokes) per frame
 //! at the display's rate; cloning an `Arc` is a pointer copy. The strokes are behind an `Arc` of
 //! their own for the same reason one level down: a vector of pointers can be appended to,
 //! undone and filtered without touching the strokes themselves.
@@ -166,7 +166,7 @@ pub struct InkTransform {
 /// what a reader sees.
 ///
 /// The layer draws the ink through the same mapping — its transform is *built* from this function (see
-/// [`crate::ink_layer::render::ink_matrix`]) — so there is one convention and not two, and no way for the
+/// [`crate::ink_layer::plan::Mapping`]) — so there is one convention and not two, and no way for the
 /// layer and the ink model to disagree about which way is clockwise.
 pub fn drawn_of_paper(
     (x, y): (f32, f32),

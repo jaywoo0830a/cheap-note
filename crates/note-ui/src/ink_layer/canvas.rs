@@ -221,10 +221,8 @@ impl Ink {
 
     /// This ink's geometry as the [transform](InkTransform) it is drawn through.
     ///
-    /// The description carries the same four numbers the transform does — where the paper sits, how large
-    /// it is drawn, its own size, and which way up it is — so a renderer that wants the paper's origin and
-    /// its unit steps asks *here* rather than composing them itself. That is what both platforms do (see
-    /// [`InkTransform::basis`]), and it is why a page turned the wrong way is one bug and not two.
+    /// [`super::plan::Mapping`] uses [`InkTransform::basis`] so drawing and
+    /// input share the same page rotation and coordinate conventions.
     ///
     /// No interface lines: a canvas description is about the sheet, and the bar is the window's,
     /// refused before a reading ever reaches the model.

@@ -12,8 +12,8 @@ use objc2_core_foundation::CGFloat;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::Arc;
 
-use crate::platform::ghost::Ghost;
 use crate::platform::metal::Surface;
+use note_ui::cursor::Ghost;
 
 /// The ink, drawn by the platform.
 pub struct InkCanvas {

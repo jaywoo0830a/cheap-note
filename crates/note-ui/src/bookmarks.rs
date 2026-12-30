@@ -394,7 +394,7 @@ impl ListDelegate for MarksDelegate {
             "No bookmarks yet",
             format!(
                 "Press {} or use the bookmark button to mark the current page.",
-                keys::label(keys::chord::MARK)
+                keys::label(keys::chord::MARK, cx.platform_info().os)
             ),
             cx,
         )

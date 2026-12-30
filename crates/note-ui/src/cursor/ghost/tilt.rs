@@ -2,8 +2,8 @@
 
 use std::time::Instant;
 
-use note_ui::cursor::MIN_LEAN_DEGREES;
-use note_ui::input::Tilt;
+use crate::cursor::MIN_LEAN_DEGREES;
+use crate::input::Tilt;
 
 // Ease small changes, and limit large turns to 5 degrees per 120 Hz frame.
 const TURN_RATE: f32 = 600.0;

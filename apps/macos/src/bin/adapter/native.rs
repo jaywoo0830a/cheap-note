@@ -59,7 +59,7 @@ const HIDDEN_ORIGIN: f32 = 8_000.0;
 /// How many distinct pages a `traverse` visits.
 const TOUR: usize = 20;
 
-fn main() {
+pub(super) fn main() {
     let code = match run() {
         Ok(code) => code,
         Err(error) => {

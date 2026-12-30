@@ -1143,10 +1143,9 @@ pub struct NoteApp {
     outline: Outline,
     /// The PDF being annotated, if any.
     pdf: PdfDocumentView,
+    shortcuts: keys::Shortcuts,
     /// The pen capture and its queue.
     pen: Box<dyn PenSource>,
-    /// Optional keyboard query for Space and the cross-platform zoom keys.
-    held_keys: Option<device_query::DeviceState>,
     /// Sheet-local fallback when the OS does not allow a keyboard query.
     space_down: bool,
     /// The pen gesture in play, and what it has moved since it began.
@@ -1578,7 +1577,7 @@ impl NoteApp {
             outline: Outline::new(window, cx),
             pdf: PdfDocumentView::empty(),
             pen,
-            held_keys: crate::pen_gesture::keys(),
+            shortcuts: keys::Shortcuts::new(cx.platform_info().os),
             space_down: false,
             pen_mode: None,
             system_cursor,
@@ -2291,11 +2290,7 @@ impl NoteApp {
             return false;
         }
 
-        let held = crate::pen_gesture::Held::now(
-            self.held_keys.as_ref(),
-            self.space_down,
-            self.pen.option_down(),
-        );
+        let held = self.pen.gesture_keys(self.space_down);
 
         if self.consume_pen_gesture(samples, held, cx) {
             return false;
@@ -2402,7 +2397,7 @@ impl NoteApp {
     fn consume_pen_gesture(
         &mut self,
         samples: &[Reading],
-        held: crate::pen_gesture::Held,
+        held: crate::platform::GestureKeys,
         cx: &mut Context<Self>,
     ) -> bool {
         use crate::input::Phase;
@@ -4133,7 +4128,7 @@ impl NoteApp {
         if self.bookmarks.is_empty() {
             format!(
                 "no page is marked yet \u{2014} {} marks the page in front",
-                keys::label(keys::chord::MARK)
+                self.shortcuts.label(keys::chord::MARK)
             )
         } else {
             format!("no marked page {direction} this one")
@@ -5653,7 +5648,7 @@ impl NoteApp {
         if self.session_at.is_some() {
             parts.push(format!(
                 "measuring: {} stops it",
-                keys::label(keys::chord::MEASURE)
+                self.shortcuts.label(keys::chord::MEASURE)
             ));
         } else if let Some(measured) = self.measured {
             parts.push(measured.summary());
@@ -5665,7 +5660,7 @@ impl NoteApp {
         if self.palette_is_open() {
             parts.push(format!(
                 "palette: {} or Esc puts it away",
-                keys::label(keys::chord::PALETTE)
+                self.shortcuts.label(keys::chord::PALETTE)
             ));
         }
 
@@ -6086,7 +6081,7 @@ impl Render for NoteApp {
         // The ink follows the sheet it is drawn on: a zoom magnifies the pieces a stroke is made of as well
         // as the stroke, so the outlines are rebuilt when the *detail* rung the zoom asks for moves and not
         // on every frame of a pinch. That also tells the canvas layer its geometry is stale, without any
-        // stroke's identity having changed (see [`crate::ink_layer::render`] and `InkDocument::set_zoom`).
+        // stroke's identity having changed (see [`crate::ink_layer::plan`] and `InkDocument::set_zoom`).
         //
         // What is asked for here and what is *built* here are different things on purpose: a rung costs
         // 23.7 ms on the page this was measured against, which is three and a half frames at 144 Hz, and

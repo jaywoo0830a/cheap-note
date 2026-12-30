@@ -22,8 +22,8 @@ use objc2_app_kit::{NSCursor, NSEvent, NSEventMask, NSImage, NSView, NSWindow};
 use objc2_foundation::{NSPoint, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::ghost::Ghost;
 use image::Images;
+use note_ui::cursor::Ghost;
 
 // The monitor and the pointer hook both run on the main thread.
 type ActiveCursor = Rc<RefCell<Option<Retained<NSCursor>>>>;

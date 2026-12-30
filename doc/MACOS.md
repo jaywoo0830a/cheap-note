@@ -114,7 +114,7 @@ still open blank notes when the library is missing.
   `App` to know which platform this is, and the *binding* has to be loaded with `KeyBinding::load(…, cx)`
   rather than `KeyBinding::new`, because only `load` is handed the platform's keyboard mapper and
   `parse_with_os` — `new` parses `secondary-z` with a dummy mapper and panics.
-  Labels are computed from the chord (`⌘Z`, `⇧⌘C`) instead of being typed into strings.
+  The window caches shortcut labels such as `⌘Z` and `⇧⌘C` using GPUI's runtime OS.
 * **PDFium** loads through `libloading`. The API owns the library handle for the lifetime of the process.
 
 
@@ -173,7 +173,11 @@ to a transparent cursor until a frame clears that pose. The window suspends its 
 while either custom cursor is active. A local `NSEventTypeCursorUpdate` monitor keeps the
 selected image in place if GPUI updates the cursor. Returning to a control restores the rects.
 
-### 4.3 `platform/ghost.rs` — `GhostFeed`
+### 4.3 Shared cursor state and `GhostFeed`
+
+The [shared cursor](../crates/note-ui/src/cursor/ghost.rs) consumes normalized
+readings from `platform/pen.rs`. The pen service checks AppKit activation and
+clears the cursor when a reading arrives while the app is inactive.
 
 `Ghost` checks the latest physical position against the toolbar and both bottom controls
 before selecting the cursor. An open palette, chooser or library suppresses both paths.
@@ -189,7 +193,7 @@ The ink queue receives the exit immediately. A new point, actual mouse movement 
 ends the hold. AppKit can send an extra mouse entry when cursor rectangles are restored, which
 leaves the cursor unchanged until the next point.
 
-`ghost/tilt.rs` eases the displayed bearing along the shortest arc. Large changes turn at up
+The [tilt filter](../crates/note-ui/src/cursor/ghost/tilt.rs) eases the displayed bearing along the shortest arc. Large changes turn at up
 to 600°/s. Small changes ease with a 45 ms time constant for bearing and 30 ms for lean.
 The nib, force and contact state use the latest sample. After the last event the display pump
 finishes the turn under the normal frame cap, then stops requesting cursor frames.
@@ -342,7 +346,8 @@ by what the stack is doing rather than by a symbol.
 | the pen reading on macOS | `apps/macos/pen-macos/src/lib.rs` |
 | the pen service | `apps/macos/src/platform/pen.rs` |
 | the system pointer | `apps/macos/src/platform/pointer.rs` |
-| the ghost's state, and when it shows | `apps/macos/src/platform/ghost.rs` |
+| the ghost's state, and when it shows | `crates/note-ui/src/cursor/ghost.rs` |
+| ink reuse, append, rebuild and page transforms | `crates/note-ui/src/ink_layer/plan.rs` |
 | what the process costs the machine | `apps/macos/src/platform/vitals.rs` |
 | the canvas view, and the Metal renderer | `apps/macos/src/platform/canvas.rs`, `metal.rs` |
 | Pdfium loading, and its search path | `crates/note-ui/src/pdfium/api.rs` |

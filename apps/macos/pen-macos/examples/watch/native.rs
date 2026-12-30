@@ -165,7 +165,7 @@ thread_local! {
     static PAD: RefCell<Option<Pad>> = const { RefCell::new(None) };
 }
 
-fn main() {
+pub(super) fn main() {
     let mtm = MainThreadMarker::new().expect("the main thread");
 
     let app = NSApplication::sharedApplication(mtm);

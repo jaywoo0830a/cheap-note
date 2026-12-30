@@ -88,48 +88,13 @@ static EXPORT_TICKET: AtomicU64 = AtomicU64::new(0);
 /// note is data, and the rule this format is built on is that an open database must not sit in a
 /// folder something else is synchronising (Dropbox, iCloud, OneDrive — see the module docs).
 ///
-/// Each platform's own answer to "this user's application data" is used, because the format is
-/// read and written by applications on all three:
-///
-/// | Platform | Where |
-/// |---|---|
-/// | macOS | `~/Library/Application Support/cheap-note/notes` |
-/// | Everything else | `$XDG_DATA_HOME/cheap-note/notes`, or `~/.local/share/cheap-note/notes` |
-///
-/// A machine that reports none of those falls back to the temporary directory, which is at least
-/// local — the one property the working copy has to have.
+/// The host's local application data directory keeps the working copy off
+/// roaming storage. Keep the existing cheap-note/notes suffix on every host.
 pub fn root() -> PathBuf {
-    user_data().join("cheap-note").join("notes")
-}
-
-/// The directory this platform keeps a user's application data in.
-///
-/// A free function rather than part of [`root`] so that the fallbacks read in one place: every
-/// branch here answers the same question, and the last line is the answer when a platform tells us
-/// nothing at all.
-fn user_data() -> PathBuf {
-    // The directory a bundled application's data belongs in, and the one Time Machine already
-    // knows to back up.
-    #[cfg(target_os = "macos")]
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home)
-            .join("Library")
-            .join("Application Support");
-    }
-
-    // The XDG base directory specification, which is what a Linux desktop reads.
-    #[cfg(not(target_os = "macos"))]
-    {
-        if let Some(data) = std::env::var_os("XDG_DATA_HOME") {
-            return PathBuf::from(data);
-        }
-
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(".local").join("share");
-        }
-    }
-
-    std::env::temp_dir()
+    dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("cheap-note")
+        .join("notes")
 }
 
 /// The folder a note from `source` is placed in.

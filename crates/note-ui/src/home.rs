@@ -1074,14 +1074,17 @@ impl Home {
                 action("home-open", icons::OPEN, "Open file", compact)
                     .tooltip(format!(
                         "Open a PDF or note  {}",
-                        keys::label("secondary-o")
+                        keys::label("secondary-o", cx.platform_info().os)
                     ))
                     .on_click(cx.listener(|app, _, _, cx| app.prompt_for_pdf(cx))),
             )
             .child(
                 action("home-new", IconName::Plus, "New note", layout.width < 26.)
                     .primary()
-                    .tooltip(format!("New blank sheet  {}", keys::label("secondary-n")))
+                    .tooltip(format!(
+                        "New blank sheet  {}",
+                        keys::label("secondary-n", cx.platform_info().os)
+                    ))
                     .on_click(cx.listener(|app, _, _, cx| app.new_blank_sheet(cx))),
             );
         let list = self.list.read(cx).delegate();

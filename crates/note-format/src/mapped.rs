@@ -22,8 +22,9 @@
 //! that page in. What is saved is the *allocator's* copy keeping its pages after the free, not the
 //! reading of the file.
 //!
-//! Unix uses mmap and munmap. When mapping is unavailable we copy the file instead.
+//! The mapping owns its lifetime. A host without mapping support reads a copy.
 
+use std::io::Read;
 use std::ops::Deref;
 
 /// A file's bytes, mapped when the platform can and copied when it cannot.
@@ -36,8 +37,7 @@ pub struct MappedBytes {
 
 enum Storage {
     /// A read-only mapping of the file, unmapped when this is dropped.
-    #[cfg(unix)]
-    Mapped(Mapping),
+    Mapped(memmap2::Mmap),
     /// An owned copy, for a platform with no mapping call and for a file that could not be mapped.
     Copied(Vec<u8>),
 }
@@ -49,16 +49,19 @@ impl MappedBytes {
     /// mapping call, because a document that opens is worth more than the memory it saves. The caller
     /// cannot tell which happened — both deref to the same bytes, and that is the point of the type.
     pub fn open(path: &std::path::Path) -> std::io::Result<Self> {
-        #[cfg(unix)]
-        if let Ok(mapping) = Mapping::open(path) {
-            return Ok(MappedBytes {
-                storage: Storage::Mapped(mapping),
-            });
+        let mut file = std::fs::File::open(path)?;
+        if file.metadata()?.len() > 0 {
+            // SAFETY: the note store treats a PDF as immutable while it is
+            // open. The mapping is retained for the lifetime of the document.
+            if let Ok(mapping) = unsafe { memmap2::Mmap::map(&file) } {
+                return Ok(Self {
+                    storage: Storage::Mapped(mapping),
+                });
+            }
         }
-
-        Ok(MappedBytes {
-            storage: Storage::Copied(std::fs::read(path)?),
-        })
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(Self::solid(bytes))
     }
 
     /// Bytes that were already in memory, kept as they are.
@@ -76,12 +79,7 @@ impl MappedBytes {
     /// Read by the tests that check a note takes the mapped path, and by nothing in the app: which one
     /// it is has no bearing on what a caller does with the bytes.
     pub fn is_mapped(&self) -> bool {
-        #[cfg(unix)]
-        let mapped = matches!(self.storage, Storage::Mapped(_));
-        #[cfg(not(unix))]
-        let mapped = false;
-
-        mapped
+        matches!(self.storage, Storage::Mapped(_))
     }
 }
 
@@ -90,8 +88,7 @@ impl Deref for MappedBytes {
 
     fn deref(&self) -> &[u8] {
         match &self.storage {
-            #[cfg(unix)]
-            Storage::Mapped(mapping) => mapping.bytes(),
+            Storage::Mapped(mapping) => mapping,
             Storage::Copied(bytes) => bytes,
         }
     }
@@ -149,106 +146,15 @@ impl std::fmt::Debug for MappedBytes {
     }
 }
 
-/// A read-only mapping of a whole file, with the length that goes with it.
-///
-/// One type rather than two fields of [`Storage`] so that the unmap runs in a `Drop` that cannot be
-/// reached without the pointer and the length being together. The platform supplies the mapping call;
-/// `bytes` and the address/length pair are the same on both.
-#[cfg(unix)]
-struct Mapping {
-    pointer: *mut std::ffi::c_void,
-    length: usize,
-}
-
-#[cfg(unix)]
-impl Mapping {
-    /// The mapped region as a slice.
-    fn bytes(&self) -> &[u8] {
-        // SAFETY: the pointer and the length are the pair the platform's mapping call returned, the
-        // region is mapped for reading for as long as this value lives, and the slice borrows `self` so
-        // it cannot outlive the mapping. The mapping is read-only, so nothing else can change the file's
-        // contents under it.
-        unsafe { std::slice::from_raw_parts(self.pointer.cast::<u8>(), self.length) }
-    }
-}
-
-#[cfg(unix)]
-impl Mapping {
-    /// Maps `path` read-only and private, or fails with whatever the operating system said.
-    fn open(path: &std::path::Path) -> std::io::Result<Self> {
-        use std::os::unix::io::AsRawFd;
-
-        let file = std::fs::File::open(path)?;
-
-        let length = usize::try_from(file.metadata()?.len()).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "the document is larger than this machine can map",
-            )
-        })?;
-
-        // A zero-length file has nothing to map and `mmap` refuses it. The caller's copy fallback
-        // produces an empty buffer, which `Document::open` already rejects by name.
-        if length == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "the document is empty",
-            ));
-        }
-
-        // SAFETY: a null hint lets the kernel choose the address, and every argument is a plain value.
-        // The file is open for the length of the call, `PROT_READ` with `MAP_PRIVATE` is a read-only
-        // private mapping, and `length` is the file's own size. A failure comes back as `MAP_FAILED`
-        // and is checked before the pointer is used.
-        let pointer = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                length,
-                libc::PROT_READ,
-                libc::MAP_PRIVATE,
-                file.as_raw_fd(),
-                0,
-            )
-        };
-
-        if pointer == libc::MAP_FAILED {
-            return Err(std::io::Error::last_os_error());
-        }
-
-        Ok(Mapping {
-            pointer: pointer.cast(),
-            length,
-        })
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Mapping {
-    fn drop(&mut self) {
-        // SAFETY: the pointer and the length are exactly what `mmap` returned and have not been
-        // unmapped since — `Drop` runs once. The return value is deliberately ignored: a `munmap` that
-        // failed would leave the region to be reclaimed with the process, and there is nothing a caller
-        // could do about it.
-        unsafe {
-            libc::munmap(self.pointer.cast(), self.length);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// A file written for one test, and removed when the test ends.
-    ///
-    /// The tests that use it run only where `MappedBytes::open` maps, so the fixture is gated with them
-    /// rather than compiled into a test binary on a platform whose `MappedBytes::open` copies the file.
-    #[cfg(unix)]
     struct TempFile {
         path: std::path::PathBuf,
     }
 
-    #[cfg(unix)]
     impl TempFile {
         fn with(contents: &[u8]) -> Self {
             // Named by a counter that is global rather than per-thread, and by the process, because two
@@ -265,7 +171,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     impl Drop for TempFile {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.path);
@@ -276,7 +181,6 @@ mod tests {
     ///
     /// The whole point of the type: Pdfium is handed these bytes and must see the document, not a
     /// truncated or shifted copy of it.
-    #[cfg(unix)]
     #[test]
     fn a_mapped_file_is_the_file() {
         let file = TempFile::with(b"%PDF-1.4 a whole document");
@@ -294,7 +198,6 @@ mod tests {
     /// This is the safety property the whole type exists for: the unmap must happen exactly when the
     /// `MappedBytes` goes, because Pdfium reads the region through a raw pointer for as long as the
     /// document handle is open.
-    #[cfg(unix)]
     #[test]
     fn the_bytes_live_as_long_as_the_value() {
         let file = TempFile::with(b"%PDF-1.7 still here");
@@ -337,7 +240,6 @@ mod tests {
     ///
     /// The copy is empty, which `Document::open` rejects by name — so this pins that the fallback
     /// happens rather than that an empty document is usable.
-    #[cfg(unix)]
     #[test]
     fn an_empty_file_falls_back_rather_than_failing() {
         let file = TempFile::with(b"");
@@ -357,7 +259,6 @@ mod tests {
     }
 
     /// Two mappings with the same contents are equal, and two with different contents are not.
-    #[cfg(unix)]
     #[test]
     fn contents_decide_equality() {
         let one = TempFile::with(b"same");

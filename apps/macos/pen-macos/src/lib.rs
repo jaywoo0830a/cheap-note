@@ -1,3 +1,5 @@
+#![cfg(target_os = "macos")]
+
 //! Pen input on macOS, in three numbers: where the nib is, how hard it is pressed, and how it leans.
 //!
 //! ## What this crate is

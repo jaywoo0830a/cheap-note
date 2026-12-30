@@ -1,7 +1,6 @@
 //! What a pen does when a key is held: the two gestures that need the nib, and the keys they answer to.
 //!
-//! Sample held keys once per pen batch. On macOS AppKit supplies Option and the sheet tracks
-//! Space when the global keyboard query is unavailable.
+//! The host supplies the pan and zoom modifiers once per pen batch.
 //!
 //! ## Why the gestures are decided away from the pen
 //!
@@ -9,65 +8,32 @@
 //! it is pure. The parts that need a window — moving the sheet, zooming the view — are the app's; the part
 //! that is a rule lives here, where it can be read in one place and tested without one.
 
-use device_query::{DeviceState, Keycode};
-
-/// Gesture keys held during a pen batch.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Held {
-    /// Space moves the sheet.
-    pub space: bool,
-    /// Option or Alt zooms the sheet.
-    pub option: bool,
-}
-
-impl Held {
-    pub fn now(state: Option<&DeviceState>, space_down: bool, option_down: bool) -> Self {
-        let keys = state.map(DeviceState::query_keymap).unwrap_or_default();
-        Self {
-            space: if state.is_some() {
-                keys.contains(&Keycode::Space)
-            } else {
-                space_down
-            },
-            option: option_down || keys.iter().copied().any(is_option),
-        }
-    }
-}
-
-/// Option on macOS and Alt elsewhere.
-fn is_option(key: Keycode) -> bool {
-    matches!(
-        key,
-        Keycode::LOption | Keycode::ROption | Keycode::LAlt | Keycode::RAlt
-    )
-}
+use crate::platform::GestureKeys;
 
 /// What the pen is doing, given the keys its hand is not holding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gesture {
     /// Ordinary writing: the nib lays ink.
     Ink,
-    /// Space is down: the nib moves the sheet instead of writing on it.
+    /// The nib moves the sheet.
     Pan,
-    /// Option is down: the nib's vertical travel zooms, up closer and down further away.
+    /// Moving the nib up zooms in and moving it down zooms out.
     Zoom,
 }
 
 impl Gesture {
     /// Which gesture a pen reading belongs to.
     ///
-    /// Pan wins over option, because a reader who is panning may put their other hand on option without
-    /// meaning to change what the pen is doing; and neither key means anything while something other than
-    /// the sheet has the pen (see [`crate::app`]), which is why `sheet_is_front` is asked here rather than
-    /// by the caller.
-    pub fn of(held: Held, sheet_is_front: bool) -> Self {
+    /// Pan takes precedence when both gestures are requested. The sheet must
+    /// own the pen for either gesture to start.
+    pub fn of(held: GestureKeys, sheet_is_front: bool) -> Self {
         if !sheet_is_front {
             return Self::Ink;
         }
 
-        if held.space {
+        if held.pan {
             Self::Pan
-        } else if held.option {
+        } else if held.zoom {
             Self::Zoom
         } else {
             Self::Ink
@@ -201,11 +167,6 @@ impl PenJitter {
 
         settled
     }
-}
-
-/// Global keyboard access is optional. The pen source can still provide modifiers.
-pub fn keys() -> Option<DeviceState> {
-    DeviceState::checked_new()
 }
 
 #[cfg(test)]

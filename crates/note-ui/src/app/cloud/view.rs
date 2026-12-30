@@ -498,7 +498,7 @@ impl NoteApp {
             .disabled(busy)
             .tooltip(format!(
                 "Refresh server notes  {}",
-                keys::label("secondary-r")
+                keys::label("secondary-r", cx.platform_info().os)
             ))
             .on_click(cx.listener(|app, _, _, cx| app.transfer(Task::Refresh, cx)));
         let mut header = layout
@@ -517,7 +517,10 @@ impl NoteApp {
                     layout.width < 31.,
                 )
                 .primary()
-                .tooltip(format!("New server note  {}", keys::label("secondary-n")))
+                .tooltip(format!(
+                    "New server note  {}",
+                    keys::label("secondary-n", cx.platform_info().os)
+                ))
                 .disabled(blocked)
                 .on_click(cx.listener(|app, _, window, cx| app.begin_create(window, cx))),
             );

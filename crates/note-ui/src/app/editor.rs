@@ -8,7 +8,6 @@ use super::{
 use crate::{
     canvas::PAPER_COLORS,
     ink::Tool,
-    keys,
     ui::{caption, choice, heading, icons, mark},
 };
 use gpui_kit::{
@@ -257,7 +256,7 @@ impl NoteApp {
             .child(icon_button(
                 "undo",
                 IconName::Undo2,
-                keys::tooltip::UNDO.as_str(),
+                self.shortcuts.undo.clone(),
                 self.ink.can_undo(),
                 cx,
                 Self::undo,
@@ -265,7 +264,7 @@ impl NoteApp {
             .child(icon_button(
                 "redo",
                 IconName::Redo2,
-                keys::tooltip::REDO.as_str(),
+                self.shortcuts.redo.clone(),
                 self.ink.can_redo(),
                 cx,
                 Self::redo,
@@ -304,7 +303,7 @@ impl NoteApp {
                 } else {
                     IconName::Bookmark
                 },
-                keys::tooltip::MARK.as_str(),
+                self.shortcuts.mark.clone(),
                 marked,
                 cx,
                 Self::toggle_bookmark,
@@ -312,7 +311,7 @@ impl NoteApp {
             .child(icon_button(
                 "page-marks",
                 icons::BOOKMARKS,
-                keys::tooltip::MARKED.as_str(),
+                self.shortcuts.marked.clone(),
                 true,
                 cx,
                 Self::show_marks,
@@ -321,7 +320,7 @@ impl NoteApp {
                 g.child(icon_button(
                     "page-contents",
                     icons::CONTENTS,
-                    keys::tooltip::CONTENTS.as_str(),
+                    self.shortcuts.contents.clone(),
                     self.pdf.has_outline(),
                     cx,
                     Self::show_outline,
@@ -344,7 +343,7 @@ impl NoteApp {
             .child(icon_button(
                 "show-bar",
                 IconName::PanelTopClose,
-                keys::tooltip::BAR.as_str(),
+                self.shortcuts.bar.clone(),
                 true,
                 cx,
                 |app, cx| app.set_toolbar_shown(false, cx),
@@ -595,7 +594,7 @@ impl NoteApp {
             .child(icon_button(
                 "page-turn-ccw",
                 IconName::RotateCcw,
-                keys::tooltip::TURN_PAGE_CCW.as_str(),
+                self.shortcuts.turn_page_ccw.clone(),
                 true,
                 cx,
                 |app, cx| app.turn_page(-1, cx),
@@ -603,7 +602,7 @@ impl NoteApp {
             .child(icon_button(
                 "page-turn-cw",
                 IconName::RotateCw,
-                keys::tooltip::TURN_PAGE_CW.as_str(),
+                self.shortcuts.turn_page_cw.clone(),
                 true,
                 cx,
                 |app, cx| app.turn_page(1, cx),
@@ -612,7 +611,7 @@ impl NoteApp {
             .child(icon_button(
                 "pages-turn-ccw",
                 IconName::RotateCcwSquare,
-                keys::tooltip::TURN_PAGES_CCW.as_str(),
+                self.shortcuts.turn_pages_ccw.clone(),
                 true,
                 cx,
                 |app, cx| app.turn_every_page(-1, cx),
@@ -620,7 +619,7 @@ impl NoteApp {
             .child(icon_button(
                 "pages-turn-cw",
                 IconName::RotateCwSquare,
-                keys::tooltip::TURN_PAGES_CW.as_str(),
+                self.shortcuts.turn_pages_cw.clone(),
                 true,
                 cx,
                 |app, cx| app.turn_every_page(1, cx),
@@ -796,7 +795,7 @@ impl NoteApp {
 fn tool_button(
     id: &'static str,
     icon: IconName,
-    label: &'static str,
+    label: impl Into<SharedString>,
     active: bool,
     cx: &mut Context<NoteApp>,
     handler: impl Fn(&mut NoteApp, &mut Context<NoteApp>) + 'static,
@@ -810,11 +809,12 @@ fn tool_button(
 fn icon_button(
     id: &'static str,
     icon: IconName,
-    label: &'static str,
+    label: impl Into<SharedString>,
     enabled: bool,
     cx: &mut Context<NoteApp>,
     handler: impl Fn(&mut NoteApp, &mut Context<NoteApp>) + 'static,
 ) -> Button {
+    let label = label.into();
     Button::new(id)
         .icon(icon)
         .ghost()
@@ -822,7 +822,7 @@ fn icon_button(
         .px_0()
         .flex_none()
         .disabled(!enabled)
-        .accessibility_label(label)
+        .accessibility_label(label.clone())
         .tooltip(label)
         .on_click(cx.listener(move |app, _, _, cx| handler(app, cx)))
 }

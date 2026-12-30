@@ -1,5 +1,5 @@
-//! One visibility decision for both cursor paths. AppKit moves the mouse image,
-//! while Metal draws the changing pose and pressure of a tablet pen.
+//! Cursor visibility, proximity and tilt from normalized pen readings.
+//! The host supplies focus and maps native events into physical client pixels.
 
 mod tilt;
 
@@ -8,11 +8,9 @@ use std::time::{Duration, Instant};
 
 use tilt::Motion;
 
-use note_ui::cursor::{Mark, PenCursor};
-use note_ui::input::{Phase, Point, Reading, Tilt};
-use note_ui::platform::{GhostFeed, Screen};
-use objc2::MainThreadMarker;
-use objc2_app_kit::NSApplication;
+use crate::cursor::{Mark, PenCursor};
+use crate::input::{Phase, Point, Reading, Tilt};
+use crate::platform::{GhostFeed, Screen};
 
 const TILT_FRAME_INTERVAL: Duration = Duration::from_millis(8);
 /// Suppress brief out/in cycles at the digitizer boundary. The pen inbox
@@ -35,7 +33,7 @@ impl State {
             return;
         };
 
-        // Proximity has no pose. Restoring AppKit's cursor rects after a
+        // Proximity has no pose. Restoring native cursor regions after a
         // real departure also generates MouseEntered with a stationary
         // pointer. Only an actual mouse move or click can take over then.
         if new.phase == Phase::Enter
@@ -152,7 +150,7 @@ impl Ghost {
         Self::default()
     }
 
-    /// Device zero is reserved for the mouse. Sensor readings always use Metal.
+    /// Device zero is reserved for the mouse. Sensor readings always use the canvas.
     fn mouse(sample: Reading) -> bool {
         sample.id == 0
             && sample.tilt.is_none()
@@ -166,7 +164,7 @@ impl Ghost {
     }
 
     /// Motion alone must leave the cached cursor image unchanged.
-    pub(super) fn mouse_mark(&self) -> Option<Mark> {
+    pub fn mouse_mark(&self) -> Option<Mark> {
         let state = self.state.lock().ok()?;
         let mut sample = state.visible()?;
         let screen = state.screen;
@@ -180,22 +178,20 @@ impl Ghost {
         ))
     }
 
-    /// Whether this app is the one in front.
-    ///
-    /// Read on the reading rather than observed from a notification: the answer is needed then anyway, and
-    /// a pen left behind in another app's window is a mark on a page that is not ours.
-    fn app_is_active() -> bool {
-        MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive())
+    /// Discard the last pose and any scheduled animation after focus loss.
+    pub fn clear(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.clear();
+        }
     }
 }
 
 impl GhostFeed for Ghost {
     fn offer(&self, readings: &[Reading]) {
-        let active = Self::app_is_active();
         if let Ok(mut state) = self.state.lock() {
             let now = Instant::now();
             for &reading in readings {
-                state.set_sample(active.then_some(reading), now);
+                state.set_sample(Some(reading), now);
             }
         }
     }
@@ -222,7 +218,7 @@ impl GhostFeed for Ghost {
 
 #[test]
 fn stationary_pen_survives_page_and_palette_transitions() {
-    use note_ui::platform::ControlRect;
+    use crate::platform::ControlRect;
     let ghost = Ghost::new();
     let mut screen = Screen {
         suppressed: false,
@@ -242,7 +238,7 @@ fn stationary_pen_survives_page_and_palette_transitions() {
         assert_eq!(ghost.canvas_cursor(), !suppressed);
     }
     let pen = ghost.mark().unwrap();
-    screen.tool = note_ui::ink::Tool::Lasso;
+    screen.tool = crate::ink::Tool::Lasso;
     ghost.set_screen(screen);
     let lasso = ghost.mark().unwrap();
     assert_eq!(pen.cursor, lasso.cursor);
@@ -264,7 +260,7 @@ fn stationary_pen_survives_page_and_palette_transitions() {
 
 #[test]
 fn mouse_motion_reuses_the_pose_and_hit_tests_at_the_real_position() {
-    use note_ui::platform::ControlRect;
+    use crate::platform::ControlRect;
     let ghost = Ghost::new();
     let mut screen = Screen {
         suppressed: false,
@@ -290,7 +286,7 @@ fn mouse_motion_reuses_the_pose_and_hit_tests_at_the_real_position() {
     assert_ne!(hover, down);
     assert_eq!(mouse(Phase::Move, 210.), Some(down));
     assert_eq!(mouse(Phase::Up, 220.), Some(hover));
-    screen.tool = note_ui::ink::Tool::Highlighter;
+    screen.tool = crate::ink::Tool::Highlighter;
     ghost.set_screen(screen);
     assert_ne!(ghost.mouse_mark().unwrap(), hover);
     screen.suppressed = true;
@@ -305,7 +301,7 @@ fn mouse_motion_reuses_the_pose_and_hit_tests_at_the_real_position() {
 }
 
 #[test]
-fn tablet_readings_stay_on_metal_with_their_fractional_position() {
+fn tablet_readings_stay_on_the_canvas_with_their_fractional_position() {
     let ghost = Ghost::new();
     ghost.set_screen(Screen {
         scale: 2.,
@@ -370,6 +366,25 @@ mod motion_tests {
             phase,
             ..Reading::default()
         }
+    }
+
+    #[test]
+    fn losing_focus_clears_both_motion_and_proximity_grace() {
+        let ghost = Ghost::new();
+        ghost.set_screen(state().screen);
+        ghost.offer(&[pen(6., 2.), pen(-6., 2.)]);
+        assert!(ghost.next_cursor_frame(Instant::now()).is_some());
+        ghost.clear();
+        assert_eq!(ghost.mark(), None);
+        assert_eq!(ghost.next_cursor_frame(Instant::now()), None);
+
+        ghost.offer(&[pen(2., 6.), edge(Phase::Leave)]);
+        assert!(ghost.next_cursor_frame(Instant::now()).is_some());
+        ghost.clear();
+        assert_eq!(ghost.next_cursor_frame(Instant::now()), None);
+        assert!(!ghost.canvas_cursor());
+        ghost.offer(&[edge(Phase::Enter)]);
+        assert_eq!(ghost.mark(), None);
     }
 
     #[test]
@@ -454,7 +469,7 @@ mod motion_tests {
             assert_eq!(ghost.next_cursor_frame(before), Some(until));
         }
         assert_eq!(draw(until), None);
-        // AppKit refreshes tracking areas when the arrow returns.
+        // A host may refresh tracking areas when the arrow returns.
         offer(Reading::at(Phase::Enter, Point::new(10., 20.)), until);
         assert_eq!(ghost.mouse_mark(), None);
         assert_eq!(draw(until), None);

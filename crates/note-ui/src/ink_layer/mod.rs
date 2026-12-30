@@ -1,12 +1,13 @@
 //! What the canvas is asked to paint: the desk, the paper, the page's picture, and the ink.
 //!
-//! The view builds a canvas description each frame. The installed ink surface
-//! paints it on a Metal layer underneath the interface.
+//! The view builds a canvas description each frame. The installed surface uses [`plan`] to
+//! reuse finished ink while the page moves underneath the interface.
 //!
 //! The colours are [`Hsla`](gpui_kit::Hsla) because the view computes them from the theme; they are
 //! converted to whatever the renderer wants at the far end of the seam.
 
 pub mod canvas;
+pub mod plan;
 
 pub use canvas::{Canvas, Ink, Page, Rect};
 

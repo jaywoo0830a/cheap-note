@@ -7,10 +7,12 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use crate::platform::ghost::Ghost;
+use device_query::{DeviceState, Keycode};
+use note_ui::cursor::Ghost;
 use note_ui::input::{PenInbox, PenStats, Phase, Point, Reading, Tilt};
-use note_ui::platform::PenSource;
-use objc2_app_kit::{NSEvent, NSEventModifierFlags};
+use note_ui::platform::{GestureKeys, GhostFeed, PenSource};
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags};
 use pen_macos::Pen;
 use raw_window_handle::HasWindowHandle;
 
@@ -18,6 +20,7 @@ use raw_window_handle::HasWindowHandle;
 pub struct PenService {
     /// The monitor, for as long as the service lives. Dropping it removes the callback.
     pen: Option<Pen>,
+    keyboard: Option<DeviceState>,
     /// The queue between the monitor and the view — the only thing between them.
     inbox: Arc<PenInbox>,
     /// What the device says it can report, from the last proximity report.
@@ -53,35 +56,56 @@ impl PenService {
 
             // The ghost goes first, and from the same reading: it follows the pen rather than the frame, so
             // the disc and the stroke it belongs to are never a frame apart.
-            note_ui::platform::GhostFeed::offer(&*ghost, std::slice::from_ref(&reading));
+            if MainThreadMarker::new()
+                .is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive())
+            {
+                ghost.offer(std::slice::from_ref(&reading));
+            } else {
+                ghost.clear();
+            }
 
             tapped.push(&[reading]);
         });
 
-        match Pen::attach(window, tap) {
-            Some(pen) => PenService {
-                pen: Some(pen),
-                inbox,
-                capabilities,
-                status: String::new(),
-            },
-            None => PenService {
-                pen: None,
-                inbox,
-                capabilities,
-                status: String::from("no pen capture: the window has no AppKit view"),
-            },
+        let pen = Pen::attach(window, tap);
+        let status = if pen.is_some() {
+            String::new()
+        } else {
+            String::from("no pen capture: the window has no AppKit view")
+        };
+        Self {
+            pen,
+            inbox,
+            capabilities,
+            status,
+            keyboard: DeviceState::checked_new(),
         }
     }
 }
 
-fn option_down(flags: NSEventModifierFlags) -> bool {
-    flags.contains(NSEventModifierFlags::Option)
+fn gesture_keys(
+    keys: Option<&[Keycode]>,
+    local_space: bool,
+    flags: NSEventModifierFlags,
+) -> GestureKeys {
+    GestureKeys {
+        pan: keys.map_or(local_space, |keys| keys.contains(&Keycode::Space)),
+        zoom: flags.contains(NSEventModifierFlags::Option)
+            || keys.is_some_and(|keys| {
+                keys.iter().any(|key| {
+                    matches!(
+                        key,
+                        Keycode::LOption | Keycode::ROption | Keycode::LAlt | Keycode::RAlt
+                    )
+                })
+            }),
+    }
 }
 
 impl PenSource for PenService {
-    fn option_down(&self) -> bool {
-        option_down(NSEvent::modifierFlags_class())
+    fn gesture_keys(&self, local_space: bool) -> GestureKeys {
+        let keys = self.keyboard.as_ref().map(DeviceState::query_keymap);
+        gesture_keys(keys.as_deref(), local_space, NSEvent::modifierFlags_class())
     }
 
     fn inbox(&self) -> Arc<PenInbox> {
@@ -182,7 +206,33 @@ fn phase_of(phase: pen_macos::Phase) -> Phase {
 
 #[test]
 fn only_option_requests_pen_zoom() {
-    assert!(option_down(NSEventModifierFlags::Option));
-    assert!(!option_down(NSEventModifierFlags::Command));
-    assert!(!option_down(NSEventModifierFlags::empty()));
+    let flags = NSEventModifierFlags::empty();
+    assert!(gesture_keys(None, false, NSEventModifierFlags::Option).zoom);
+    assert!(!gesture_keys(None, false, NSEventModifierFlags::Command).zoom);
+    for key in [
+        Keycode::LOption,
+        Keycode::ROption,
+        Keycode::LAlt,
+        Keycode::RAlt,
+    ] {
+        assert!(gesture_keys(Some(&[key]), false, flags).zoom);
+    }
+    for key in [
+        Keycode::Command,
+        Keycode::RCommand,
+        Keycode::LMeta,
+        Keycode::RMeta,
+        Keycode::Space,
+        Keycode::A,
+    ] {
+        assert!(!gesture_keys(Some(&[key]), false, flags).zoom);
+    }
+}
+
+#[test]
+fn the_local_space_state_is_only_a_fallback() {
+    let flags = NSEventModifierFlags::empty();
+    assert!(gesture_keys(None, true, flags).pan);
+    assert!(!gesture_keys(Some(&[]), true, flags).pan);
+    assert!(gesture_keys(Some(&[Keycode::Space]), false, flags).pan);
 }

@@ -7,19 +7,20 @@
 //!
 //! | Module | What it lends the view |
 //! |---|---|
-//! | [`platform::pen`] | `pen-macos`: the digitizer's position, pressure and tilt |
-//! | [`platform::pointer`] | `NSCursor`, so the system pointer can be put away while a ghost is up |
-//! | [`platform::canvas`] | the desk, the paper and the ink: Metal geometry, drawn by the platform |
+//! | [`cheap_note_macos::platform::pen`] | `pen-macos`: the digitizer's position, pressure and tilt |
+//! | [`cheap_note_macos::platform::pointer`] | `NSCursor`, so the system pointer can be put away while a ghost is up |
+//! | [`cheap_note_macos::platform::canvas`] | the desk, the paper and the ink: Metal geometry, drawn by the platform |
 //!
 //! Plus `main`, which assembles them and installs the one hook the release profile needs.
 //!
 //! The modules themselves live in the crate's library ([`cheap_note_macos::platform`]), because the
-//! measurement adapter (`src/bin/adapter.rs`) draws through the same surface and reads the same counters;
+//! measurement adapter (`src/bin/adapter/main.rs`) draws through the same surface and reads the same counters;
 //! a binary cannot see another binary's modules.
 
-use cheap_note_macos::platform;
-
+#[cfg(target_os = "macos")]
 fn main() {
+    use cheap_note_macos::platform;
+
     // The release profile is `panic = "abort"`, and the pen's readings arrive inside an AppKit callback,
     // where a panic cannot unwind: the process then dies with "panic in a function that cannot unwind" and
     // whatever actually went wrong is never printed. This hook is what prints it — the message, the place
@@ -163,6 +164,7 @@ fn main() {
 /// process's CPU time and the Metal surface), so a line that carried it on every platform would advertise a
 /// flag that answers "unknown" — the exact mismatch `-h` exists to avoid. Each flag's own `--help` has the
 /// detail (see `note_ui::memory_report::usage` and `note_ui::bench::USAGE`).
+#[cfg(target_os = "macos")]
 fn usage() -> String {
     String::from(
         "usage: cheap-note [--memory-report <note> ... | --bench | --power-report] [-h | --help]\n\n\
@@ -172,4 +174,10 @@ fn usage() -> String {
          --power-report     what a rebuild costs, in CPU time and joules\n\n\
          Each report prints its own usage when given `--help`.\n",
     )
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() -> std::process::ExitCode {
+    eprintln!("{} requires macOS", env!("CARGO_BIN_NAME"));
+    std::process::ExitCode::from(2)
 }

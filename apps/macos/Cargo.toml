@@ -18,11 +18,11 @@ path = "src/main.rs"
 # be reachable by a typo in a window's command line.
 [[bin]]
 name = "cheap-note-adapter"
-path = "src/bin/adapter.rs"
+path = "src/bin/adapter/main.rs"
 
 # The platform half of the view: every module here implements a trait `note-ui` declared, and nothing in
 # this crate is imported by anything above it.
-[dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
 note-ui = { path = "../../crates/note-ui" }
 note-format = { path = "../../crates/note-format" }
 gpui-kit.workspace = true
@@ -43,7 +43,9 @@ sysinfo = "=0.40.3"
 # proc_pidinfo supplies the thread count on macOS.
 libc = "0.2"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+# Global keyboard state is optional. The UI also supplies window-local Space.
+device_query = "4"
+
 # The system pointer, and the view the ink is drawn in.
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSBitmapImageRep", "NSCursor", "NSColor", "NSEvent", "NSGraphics", "NSImage", "NSImageRep", "NSView", "NSWindow", "NSScreen", "block2"] }
 objc2 = "0.6.5"

@@ -55,7 +55,7 @@
 //! The format owns the on-disk representation and has no dependency on the view.
 //!
 //! The macOS app implements the platform traits for AppKit and Metal.
-//! Both run the same [`bench`] workloads and supply their own backend timings.
+//! Each renderer can run the shared [`bench`] workloads and supply its own timings.
 //!
 //! ## The documents
 //!

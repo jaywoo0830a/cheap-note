@@ -4,6 +4,11 @@ mod pdfium;
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    // Cargo runs this script on the host, even when building for another OS.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
+
     pdfium::stage("dylib");
     let source = "src/platform/canvas.metal";
     println!("cargo:rerun-if-changed={source}");

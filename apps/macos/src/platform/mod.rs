@@ -3,7 +3,6 @@
 pub mod bench;
 pub mod canvas;
 mod drawables;
-pub mod ghost;
 pub mod metal;
 pub mod pen;
 pub mod pointer;
@@ -16,10 +15,10 @@ use gpui_kit::{Window, WindowBackgroundAppearance};
 use note_ui::platform::{GhostFeed, Installer, Platform, SystemPointer};
 
 use crate::platform::canvas::InkCanvas;
-use crate::platform::ghost::Ghost;
 use crate::platform::pen::PenService;
 use crate::platform::pointer::SystemCursor;
 use crate::platform::vitals::ProcessStats;
+use note_ui::cursor::Ghost;
 
 /// What this platform hands the view.
 pub static INSTALLER: Installer = install;

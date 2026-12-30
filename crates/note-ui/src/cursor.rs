@@ -21,6 +21,8 @@
 //! no body shows at all; laid flat, the body is at its longest. So the *direction* of the ghost is
 //! the compass bearing of the lean, and its *length* is the angle.
 //!
+mod ghost;
+pub use ghost::Ghost;
 mod mark;
 pub mod raster;
 mod stylus;

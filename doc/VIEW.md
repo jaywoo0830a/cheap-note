@@ -720,9 +720,11 @@ the pen nor the key has to be lifted and pressed again. A gesture never opens a 
 the paper is never disturbed, and a gesture that begins over the bar is not a gesture at all — the bar is where
 presses belong to controls.
 
-The view checks held keys once per pen batch. On macOS, AppKit supplies Option
-through `NSEvent.modifierFlags` even when Accessibility access is unavailable. When `device_query` is unavailable,
-the focused sheet tracks Space presses and releases locally and clears Space on focus loss. Other platforms keep their Space and Alt bindings.
+The view asks `PenSource::gesture_keys` for pan and zoom once per pen batch.
+On macOS the pen service reads Option through `NSEvent.modifierFlags` even without
+Accessibility access. When `device_query` is unavailable, the focused sheet tracks
+Space locally and clears it on focus loss. The default pen source uses this local
+Space state. Each host can supply its own zoom and pan bindings.
 
 The numbers behind that are all *derived* rather than picked:
 

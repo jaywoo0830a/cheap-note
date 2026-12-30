@@ -1,40 +1,49 @@
-# Documentation
+# Cheap Note 사용법
 
-[Run cheap-note](../README.md#run-the-app) · [Workspace packages](../README.md#workspace-members) · [Set up Pdfium](../vendor/README.md)
+[설치와 실행](../README.md) · [코드 구조](ARCHITECTURE.md) · [성능 측정과 로그](CLI.md)
 
-## Find an answer
+**필기는 이 Mac에 자동 저장됩니다.** 다른 기기로 옮기려면 ZIP으로 내보내거나 서버에 저장하세요.
 
-| I want to… | Start here | Next step |
-|---|---|---|
-| Learn the controls | [Keyboard shortcuts](VIEW.md#6-the-keyboard) | [Pen tools](VIEW.md#5-the-pens-rules) or [gestures](VIEW.md#9-gestures) |
-| Move a note to another machine | [Export a note](STORE.md#8-moving-a-note-to-another-machine) | [Compatibility checks](STORE.md#9-versioning-integrity-and-old-notes) |
-| Diagnose a slow page or missing ink | [Look up a symptom](STATUS.md#11-what-to-look-at-when-something-feels-wrong) | [Read the log](STATUS.md#10-reading-statuslog) |
-| Measure memory or rendering cost | [Choose a command](CLI.md) | [Read JSON output](CLI.md#machine-readable-output) |
-| Change the size of a control | [Choose a design token](DESIGN.md#4-the-tokens) | [Apply the scale](DESIGN.md#7-the-rules-for-wiring-it-in) |
-| Change how a stroke reaches the screen | [Follow a pen reading](ARCHITECTURE.md#3-a-reading-from-the-digitizer-to-the-screen) | [Canvas drawing](VIEW.md#11-painting-the-canvas) |
-| Compare two builds on a large note | [Run the harness](LONG-NOTES.md#run-a-comparison) | [Understand coverage](LONG-NOTES.md#adapter-coverage) |
-| Debug macOS behavior | [Native services](MACOS.md#4-the-platform-services-one-each) | [Acceptance checks](MACOS.md#7-acceptance-checklist-for-the-mac) |
+## 필기와 이동
 
-## Where to document a change
+- **Home**에서 ⌘N으로 빈 노트를 만들거나 ⌘O로 PDF를 엽니다. 최근 노트는 더블 클릭합니다.
+- **Ink**에서 도구와 굵기를, **Page**에서 용지와 회전을, **View**에서 화면 표시를 바꿉니다.
+- **Space**를 누르고 펜을 움직이면 종이가 이동합니다. **Option**을 누르고 위로 움직이면 확대되고 아래로 움직이면 축소됩니다.
+- **⇧⌘C**로 펜 끝에 팔레트를 엽니다. 방향키로 색을 고르고 Enter로 적용할 수 있습니다.
+- **Esc**는 열린 메뉴를 닫거나 선택을 해제합니다. 선택이 없으면 목록으로 돌아갑니다.
 
-Keep each rule in the guide that owns it. Link to that section when another guide needs context.
-
-| Guide | What belongs here |
+| 편집기 단축키 | 동작 |
 |---|---|
-| [Architecture](ARCHITECTURE.md) | Threads, data flow, module boundaries and invariants shared by features |
-| [View](VIEW.md) | What an action does, how controls behave and when the screen updates |
-| [Design](DESIGN.md) | Layout units, scale steps, spacing, typography and rounding rules |
-| [Storage](STORE.md) | The working folder, on-disk format, writes, recovery and export |
-| [Status](STATUS.md) | Live indicators, trace fields, logs and symptoms in the running app |
-| [CLI](CLI.md) | Supported commands, measurement boundaries, output fields and exit codes |
-| [macOS](MACOS.md) | Native setup, input, rendering, packaging and limitations |
+| ⌘Z / ⇧⌘Z | 실행 취소 / 다시 실행 |
+| Delete | 선택한 획 삭제 |
+| ← / → | 이전 / 다음 페이지 |
+| ⌘B / ⇧⌘B | 북마크 전환 / 북마크 목록 |
+| ⌘↑ / ⌘↓ | 이전 / 다음 북마크 |
+| ⇧⌘O | PDF 목차 |
+| ⌘R / ⇧⌘R | 현재 페이지 시계 / 반시계 방향 회전. Option을 함께 누르면 전체 페이지에 적용 |
+| `⌘\` | 도구 모음 표시 또는 숨기기 |
 
-For example, when a PDF page looks blurry, [Status](STATUS.md#4-the-page-cache) explains what
-`placeholder` counts. [View](VIEW.md#8-the-document) explains when the app asks for a new bitmap.
-[Architecture](ARCHITECTURE.md#5-the-document-path) explains where that work runs.
+## 백업과 가져오기
 
-## Tests and historical results
+로컬 노트에서 **⌘S**를 누르면 ZIP으로 내보냅니다. 여러 노트는 **Home**에서 체크한 뒤 **Export ZIP**을 누르세요.
 
-[Large-note qualification](LONG-NOTES.md) defines the test procedure and proposed release criteria.
-See [Past measurements](MEASUREMENTS.md) for results from earlier macOS runs.
-Use the [CLI guide](CLI.md) to repeat a measurement with your own build and workload.
+**Import ZIP은 일치하는 로컬 노트를 교체합니다.** 먼저 기존 노트를 내보내세요.
+열려 있는 노트의 데이터베이스 파일을 직접 복사하거나 동기화하지 마세요.
+**Remove from recent notes**는 최근 목록에서만 항목을 지웁니다.
+
+## 서버에서 이어 쓰기
+
+1. **Server notes**에서 서버의 HTTPS 주소로 로그인합니다. **Open**으로 열거나 **Resume**으로 연결된 로컬 사본을 이어 씁니다.
+2. **Save to server** 또는 **⌘S**로 수정본을 올립니다. 서버 노트를 ZIP으로 내보낼 때는 **⇧⌘S**를 누릅니다.
+3. 다른 컴퓨터에서 같은 계정으로 로그인하고 **Refresh**로 최신 버전을 확인합니다.
+
+| 상황 | 할 일 |
+|---|---|
+| 로컬 노트를 서버에 올리기 | 홈에서 노트를 체크하고 **Upload**로 대상을 확인한 뒤 저장합니다. |
+| 서버 노트를 따로 보관하기 | **Download copy**로 별도의 로컬 사본을 만듭니다. |
+| 다른 기기에서 먼저 수정함 | **Save as new**로 내 수정본을 새 서버 노트에 연결하고 기존 노트의 최신 버전을 확인합니다. 자동 병합은 지원하지 않습니다. |
+| 전송 중 연결이 끊김 | **Refresh**로 저장 여부를 확인한 뒤 재시도합니다. |
+| 서버 노트 삭제 | **Delete**는 서버에서 영구 삭제합니다. 내려받은 로컬 사본은 남습니다. |
+
+홈에서 **⇧⌘L**을 누르면 서버 목록이나 체크한 노트의 업로드 화면이 열립니다.
+서버 목록에서는 **⌘N**으로 새 노트를 만들고 **⌘R**로 새로고침합니다.

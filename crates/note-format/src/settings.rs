@@ -11,7 +11,7 @@
 //! Two files live outside a note. The *index* of what has been opened is a cache of the notes folder,
 //! not a setting (see the app's `recent` module). The interface's size is a setting, but it is the
 //! *person's* and the machine's rather than a note's, so it lives beside the notes in `prefs.json`
-//! (see the app's `prefs` module, and [DESIGN.md](../../doc/DESIGN.md) §7.2).
+//! (see the app's `prefs` module).
 //!
 //! **A blank sheet that is closed on loses the choice made on it.** With no note open there is nowhere
 //! to write an answer: the app starts on the shipped sheet, and a note made from a blank page is told

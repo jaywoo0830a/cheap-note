@@ -662,8 +662,7 @@ mod tests {
     ///
     /// The fixture is deliberately *irregular* — 1-2 px steps, a slowly turning heading, a different
     /// shape for every stroke — because a page of identical strokes compresses to almost nothing and
-    /// would flatter the format. These are the numbers `doc/STORE.md` quotes, and this test is what
-    /// keeps them true:
+    /// would flatter the format. The fixture sizes below are approximate.
     ///
     /// ```text
     ///  10 strokes   445 points    1.9 KB of arrays   1.7 KB of chunk    21 KB of JSON

@@ -651,8 +651,6 @@ fn a_pill_laid_out_at_no_width_covers_only_its_own_point() {
     );
 }
 
-/// **The four strokes NEXT-STEP.md asks for**, asked of the ownership rule without a window.
-///
 /// Each row is one of the reported cases: a tap on a control, writing where a control is *not*, a hand
 /// that starts on a control and slides onto the paper, and a line that starts on the paper and lifts over
 /// a control. The rule that satisfies all four is one decision per stroke, made on the `Down`.
@@ -1157,8 +1155,7 @@ fn the_ring_offers_every_tool_the_bar_carries() {
 /// the ring behind them is the pen's, whose colours put the *pen* back in hand
 /// (`NoteApp::palette_colour`) — a hand that meant to erase would be one press from writing a new
 /// stroke instead, and a hand that meant to take a loop of ink would have the lasso dropped for a pen.
-/// So both go with the pick, and the next contact does what they were chosen for
-/// ([`OPT-MOVEMENT.md`](../../../OPT-MOVEMENT.md)).
+/// So both go with the pick, and the next contact does what they were chosen for.
 #[test]
 fn a_tool_that_lays_no_ink_answers_the_palette_and_the_ones_that_write_a_colour_do_not() {
     for tool in [Tool::Eraser, Tool::Lasso] {

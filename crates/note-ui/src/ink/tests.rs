@@ -3714,7 +3714,7 @@ fn the_prepared_loop_answers_what_a_plain_walk_answers() {
 ///
 /// Every page that has been written on is held in memory so a turn back to it is instant. Without a
 /// bound that is unbounded: the derived geometry is 71x a stroke's points at 1:1 and 5.6x that again at
-/// 8x, so a long note grows without limit (`doc/VIEW.md`, "What the note holds in memory"). The bound is
+/// 8x, so a long note grows without limit. The bound is
 /// [`PAGES_KEPT`], and what it gives up is the page left *longest ago* — never the one in front, and
 /// never one the reader is about to turn back to.
 ///

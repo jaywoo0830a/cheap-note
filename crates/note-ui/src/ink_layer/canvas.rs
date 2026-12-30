@@ -135,14 +135,9 @@ pub struct Ink {
     pub edit: u64,
     /// What the page's last edit did, when the caller has one to hand.
     ///
-    /// The [explicit-rebuild](../EXPLICIT-REBUILD.md) contract: a renderer is told *what changed* as
-    /// well as that something did, so a stroke appended at the end of a page costs that stroke rather
-    /// than the page. `None` is a caller that cannot say — a first frame after a page was read, a
-    /// renderer whose change went by unread — and a renderer answers it by building the page, which is
-    /// the answer that is never wrong.
-    ///
-    /// See [`crate::ink::PageDelta`]: the revision it carries is `before`/`after` against
-    /// [`Ink::revision`], which is what lets a renderer tell a change it has from one it has missed.
+    /// [`super::plan::InkState`] can append a stroke when [`crate::ink::PageDelta`]
+    /// connects the last drawn revision to [`Ink::edit`]. If the revision changed
+    /// without a matching delta, rebuild the page.
     pub delta: Option<crate::ink::PageDelta>,
     /// The part of the sheet that is on screen, in the paper's own units: what a frame culls against
     /// (see [`Stroke::visible_in`]).

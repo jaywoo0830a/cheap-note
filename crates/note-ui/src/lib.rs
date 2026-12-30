@@ -59,15 +59,8 @@
 //!
 //! ## The documents
 //!
-//! [`doc/ARCHITECTURE.md`](../../doc/ARCHITECTURE.md) is the picture of the whole program: which
-//! thread owns what, what crosses a thread boundary, and what may wait for what.
-//! [`doc/VIEW.md`](../../doc/VIEW.md) is why the view is the way it is,
-//! [`doc/DESIGN.md`](../../doc/DESIGN.md) is the interface's one scale, and
-//! [`doc/STORE.md`](../../doc/STORE.md) follows one stroke to the disk and back.
-//!
-//! A note is a folder under the user's application data — a SQLite file, the document, and anything
-//! attached to it — and it is written as the pen moves; `Save` writes the single file a person carries
-//! to another machine. **`doc/STORE.md` explains that arrangement in full.**
+//! See `doc/ARCHITECTURE.md` for the input, drawing and storage paths.
+//! The user guide and keyboard shortcuts are in `doc/README.md`.
 //!
 //! The window opens on a list of what has already been written in — the [`home`] screen — and one
 //! Escape from any note returns to it. The list is a *cache* beside the notes, which a launch reads

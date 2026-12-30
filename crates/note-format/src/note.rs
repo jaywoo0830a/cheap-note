@@ -1878,7 +1878,7 @@ mod tests {
     /// A zip that is not a note is refused — including one in the shape a note used to have.
     ///
     /// A note *was* a zip holding `document.pdf` and a `notes.json`, and this build has no reader for
-    /// that shape any more (see §9 of `doc/STORE.md`), so an old note is now the same case as any
+    /// that shape any more, so an old note is now the same case as any
     /// other foreign zip: refused by name, with nothing written. The refusal is part of the deletion
     /// rather than an accident of it — a zip unpacked "in case" would put a stranger's files in the
     /// notes folder.

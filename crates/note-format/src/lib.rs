@@ -27,9 +27,7 @@
 //! | [`note`]: the folder, the zip it is carried in, the writer thread's job queue | the bar's *Save* |
 //! | [`error`]: what the format refuses, and why | what the status line says |
 //!
-//! The documents that go with each half are in the repository: `doc/STORE.md` is one stroke's
-//! journey to the disk and back, which is this crate; `doc/VIEW.md` is the frame loop, the sheet and
-//! the pen's rules, which are the app's.
+//! See `doc/ARCHITECTURE.md` for the writer, working folder and ZIP export.
 //!
 //! ## Two test suites, and why both
 //!

@@ -500,7 +500,7 @@ pub fn to_contract(report: &Report, platform: &'static str) -> crate::report::Re
 /// ## The scenarios, and why each is here
 ///
 /// The document half is only half the app's memory. The ink half is the larger one — a note's page holds
-/// 71x its readings in derived geometry (`doc/VIEW.md`, "What the note holds in memory") — and it has
+/// 71x its readings in derived geometry — and it has
 /// bounds that a report about opening PDFs can never see go wrong. So the run measures both, in this
 /// order:
 ///
@@ -525,8 +525,7 @@ pub fn to_contract(report: &Report, platform: &'static str) -> crate::report::Re
 /// the notes does not help, and was measured making it worse (+50 → +65 MiB after a close): the allocator's
 /// state before the first document is part of what Pdfium's figure depends on. The rows remain the
 /// instrument for a real leak, which is the thing that *climbs* — the same note opened three times costs
-/// `+69 → +17 → +17 MiB` and settles, and `leaks --atExit` finds 0 bytes on an ink-only run. See
-/// `doc/CLI.md`, "The two halves, and why each has its own allowance".
+/// `+69 → +17 → +17 MiB` and settles, and `leaks --atExit` finds 0 bytes on an ink-only run.
 pub fn collect(
     paths: &[PathBuf],
     stats: &mut dyn crate::platform::SystemStats,

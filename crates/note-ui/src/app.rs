@@ -5,11 +5,7 @@
 //! own (see [`crate::ink_layer`]), described here and painted elsewhere; what holds the screens
 //! together is the element tree that [`Render for NoteApp`] builds.
 //!
-//! Everything this module decides at length — why the bar floats over the canvas, what the frame loop
-//! may and may not wait for, why the status line is not on a clock, what a rung of detail and a
-//! rasterised page are worth, and every rule the pen obeys — is written out in `doc/VIEW.md`, which is
-//! the map of this module; `doc/ARCHITECTURE.md` is the map of the whole program. What is left here is
-//! the line-long "why" a reader wants where they are reading.
+//! See `doc/ARCHITECTURE.md` for the input and drawing paths.
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -178,7 +174,7 @@ const PALETTE_RADIUS: f32 = PALETTE_RING_RADIUS + PALETTE_DISC / 2.0 + PALETTE_P
 /// The palette's geometry is its own because a palette is a ring; the bar's swatches are a row, but
 /// they are the same kind of thing and they must not stay 16 px while the buttons beside them grow.
 /// The chip, the white gap and the corners follow the step; the hairline edge and the selection ring
-/// are marks and do not (see `doc/DESIGN.md` §7.5).
+/// are marks and do not.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SwatchGeometry {
     unit: f32,
@@ -231,7 +227,7 @@ const SWATCH_CHIP_CORNER: f32 = 4.0;
 ///
 /// The step is the same one [`LayoutMetrics`] holds, so the palette and the bar beside it are drawn at
 /// one interface scale. A platform's own physical density is not part of it: the windowing system
-/// already turns logical pixels into physical ones (see `doc/DESIGN.md` §1).
+/// already turns logical pixels into physical ones.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct PaletteGeometry {
     /// How large the design's logical pixel is at this step: `1.0` at 100%, `0.75` at 75%.
@@ -490,7 +486,7 @@ fn page_of_write(ink: &Notes) -> u64 {
 ///   after it was saved would otherwise never be written out at all.
 ///
 /// Nothing else needs a rewrite. A page that has only gained strokes is a longer version of the one on disk,
-/// and appending to it is the cheap way to say so (see [STORE.md](../../doc/STORE.md)).
+/// and appending to it is the cheap way to say so.
 fn page_owes_a_rewrite(count: usize, sent: usize, shift: u64, written: u64) -> bool {
     count < sent || shift > written
 }
@@ -820,12 +816,7 @@ struct Palette {
 
 /// The tools the palette's inner ring offers, in the order a clock face reads them.
 ///
-/// All four the bar carries. The lasso was left off this ring once, on the argument that a *sweep* has
-/// no place among buttons a tap is aimed at — but a sweep begins with a choice like any other tool, and
-/// the choice is what was missing: a reader who had hidden the bar to write had no way to reach the
-/// lasso at all without bringing it back, which is a trip across the window to take up a tool the hand
-/// already knows the name of. Choosing it is a tap; sweeping with it is the same sweep as from the bar
-/// ([`OPT-MOVEMENT.md`](../../../OPT-MOVEMENT.md)).
+/// Keep every tool reachable when the toolbar is hidden.
 const PALETTE_TOOLS: [Tool; 4] = [Tool::Pen, Tool::Highlighter, Tool::Eraser, Tool::Lasso];
 
 /// What a press on the palette landed on.
@@ -1211,7 +1202,7 @@ pub struct NoteApp {
     ///
     /// One snapshot rather than a token read per use: the bar, the desk's row, the sheet's margins
     /// and the slack around a pill are all the *same* scale, so none of them can disagree with its
-    /// neighbour by a pixel (`doc/DESIGN.md` §7.1). The framework boundary is [`window_px`].
+    /// neighbour by a pixel. The framework boundary is [`window_px`].
     ///
     /// It is computed once from [`Self::prefs`] when the app starts and replaced in one transaction
     /// when the scale changes ([`Self::set_interface_scale`]); the step inside it is also what the
@@ -2733,7 +2724,7 @@ impl NoteApp {
         self.finish_setting(cx);
     }
 
-    /// Changes how large the interface is drawn, in one transaction (`doc/DESIGN.md` §7.3).
+    /// Changes how large the interface is drawn, in one transaction.
     ///
     /// The preference belongs to the *machine*, so it is written to `prefs.json` rather than to the
     /// note (see [`Prefs`]); a write that fails is reported and does not undo the choice, because
@@ -3330,7 +3321,7 @@ impl NoteApp {
         cursor.set_screen(Screen {
             scale: self.scale,
             // The interface scale, for the ghost's body only. The nib mark is the ink's width, and
-            // ink does not follow the interface (see `doc/DESIGN.md` §7.5).
+            // ink does not follow the interface.
             unit: self.metrics.scale.factor(),
             tool: self.ink.mode(),
             colour: self.ink_colour_in_hand(),
@@ -3418,7 +3409,7 @@ impl NoteApp {
     ///
     /// A page taken back is not a *shorter* page, so an undo is always a rewrite: the strokes that survive are in a
     /// different order than the ones on disk — a stroke put back in the middle takes its place in the middle — and
-    /// an append can only add to the end (see [STORE.md](../../doc/STORE.md), §6).
+    /// an append can only add to the end.
     fn undo(&mut self, cx: &mut Context<Self>) {
         if !self.ink.can_undo() {
             // The session's own history has run out. The *note* keeps a deeper one, and an undo the reader asks for
@@ -3768,8 +3759,7 @@ impl NoteApp {
     ///
     /// Split from [`Self::turn_to`] because the two commands that move the *page list* itself —
     /// `add_page` and `delete_page` — close the page they are leaving **before** the pages are
-    /// renamed, which is the order the design states (see [VIEW.md](../../doc/VIEW.md), "Turning a
-    /// page"). A close that ran after the rename closed a page nobody was on: it compacted the page
+    /// renamed. A close that ran after the rename closed a page nobody was on: it compacted the page
     /// that took the place of the one being left, and — while a write was filed under the view's
     /// index rather than the ink's page — it wrote the ink of the page being left under that page's
     /// name, which is what put one page's writing on the next page's sheet.
@@ -6418,7 +6408,7 @@ const PAGE_SHADOW: [(f32, f32, u32); 3] = [
 /// GPUI lays a window out in `f32` logical pixels, while [`LayoutPx`] is a whole number of them
 /// behind a type. This is the one place the design module's type is opened, which is what keeps a
 /// design unit from reaching a framework API unscaled and an already-scaled length from being
-/// multiplied a second time (`doc/DESIGN.md` §7.4).
+/// multiplied a second time.
 pub(crate) fn window_px(length: LayoutPx) -> f32 {
     length.get() as f32
 }

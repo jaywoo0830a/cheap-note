@@ -2002,7 +2002,7 @@ impl Loop {
 /// would be a pause on the way in and would lose that page's undo history (see [`Notes`]). The *points*
 /// are cheap — 2,400 bytes for a stroke of 200 readings — but the geometry derived from them is not: 71x
 /// the points for ordinary handwriting, and 5.6x that again at 8x zoom, so a page of thirty strokes is
-/// 5.8 MB at 1:1 and 33 MB at 8x (`doc/VIEW.md`, "What the note holds in memory").
+/// 5.8 MB at 1:1 and 33 MB at 8x.
 ///
 /// So the geometry is what is bounded, and the pages themselves are not. Past this many, the page the
 /// reader has left longest ago is given up entirely — the points with the geometry — and read back out of

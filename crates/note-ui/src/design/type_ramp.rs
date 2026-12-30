@@ -3,7 +3,7 @@
 //! ## Why this is not in [`LayoutMetrics`](crate::design::LayoutMetrics)
 //!
 //! Type is not a four-unit length. Font sizes are authored as a base plus a few roles, and the
-//! values do not need to divide by four (`doc/DESIGN.md` §7.6). The two systems share
+//! values do not need to divide by four. The two systems share
 //! [`ScaleStep`], not arithmetic: layout is exact whole pixels, type is a deliberate size at a
 //! given step.
 //!
@@ -25,8 +25,7 @@
 //! the person who chose 50% is the person least able to read it. Each role therefore has a
 //! [`MINIMUM`] it never goes below, and the floor bites only at the steps that would otherwise
 //! fall through it — [`ScaleStep::P75`] and [`ScaleStep::P50`] today. Above the floor the ramp is
-//! still the exact proportion `doc/DESIGN.md` §7.6 promises, so a 150% role is still exactly 1.5
-//! times its 100% value.
+//! proportional, so a 150% role is exactly 1.5 times its 100% value.
 //!
 //! This is the one place the module departs from "every length follows the step", and it is the
 //! same distinction §7.5 draws for hairlines, the pen's nib mark and selection rings: a thing that

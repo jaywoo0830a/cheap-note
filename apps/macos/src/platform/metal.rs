@@ -205,7 +205,7 @@ pub struct Surface {
     /// The polygon and sweep a fill reuses, stroke after stroke.
     ///
     /// Both are buffers whose capacity a long stroke earns and the next one spends; keeping them on the
-    /// surface is what stops a rebuild from making and freeing one set per stroke (`OPT-MAC.md`).
+    /// surface is what stops a rebuild from making and freeing one set per stroke.
     scratch: Vec<(f32, f32)>,
     sweep: Sweep,
     /// The document's page on the GPU, and the identity of the rasterisation it holds.
@@ -920,7 +920,7 @@ impl Surface {
     /// The stage most of a rebuild's wall time goes into at page size, and the one with a surprise in
     /// it: `StorageModeShared` is memory both the CPU and the GPU read, and on Apple silicon writing it
     /// is not a `memcpy` — the 137 MB a page of 8 182 strokes makes costs several times what copying
-    /// the same bytes in ordinary heap does (measured; see `OPT-MAC.md`). So the copy is worth *not*
+    /// the same bytes in ordinary heap does. So the copy is worth *not*
     /// doing when the slot already has the list, which is what the caller's `filled[slot] == ink.len()`
     /// check is for.
     fn upload_ink(&mut self, slot: usize) {
@@ -1384,7 +1384,7 @@ fn fill(
 /// The sweep over the boundary finds the boundary's edges again, sorts them, and walks a band at a time;
 /// the pieces already say what they are, so there is nothing to find and nothing to sort. Measured on a
 /// page of 8,182 strokes: 395 trapezoids a stroke became 125 quads, and the fill's share of a rebuild fell
-/// with it (`OPT-MAC.md`).
+/// with it.
 ///
 /// A quad here is the trapezoid between two readings, whose four corners are that pair's outer tangent
 /// points — always convex, and always wound the same way as the pen. A fan is a wedge of a disc.
@@ -1495,7 +1495,7 @@ fn tessellate(vertices: &mut Vec<Vertex>, polygon: &[(f32, f32)], colour: gpui_k
 ///
 /// A rebuild fills a polygon per stroke — thousands on a page — and each call used to make and then free
 /// four `Vec`s of its own. Nothing here depends on which polygon it is, so the surface keeps one set and
-/// every stroke in a rebuild spends it (`OPT-MAC.md`).
+/// every stroke in a rebuild spends it.
 #[derive(Default)]
 struct Sweep {
     bands: Vec<f32>,
@@ -4359,13 +4359,8 @@ mod fill_tests {
         );
     }
 
-    /// Two strokes over the same place are two layers; one stroke over itself is still one.
-    ///
-    /// Which is the line `HIGHLIGHTER-BUG.md` draws, and the one thing a stencil that simply marked "coloured"
-    /// would get wrong: it would make the second band invisible, though the reader drew it twice and expects
-    /// the darker mark that follows. The stencil is cleared of its mark as each stroke colours, so the second
-    /// stroke starts from nothing and composes — `1 − 0.65²`, about 58% — while the pieces *within* either
-    /// stroke still count once.
+    /// Clear stencil marks between strokes so each highlighter stroke adds
+    /// one layer, even where its own pieces overlap.
     #[test]
     fn two_strokes_over_the_same_point_are_two_layers() {
         let Some(device) = objc2_metal::MTLCreateSystemDefaultDevice() else {

@@ -12,7 +12,7 @@
 //!
 //! `interface_scale` is [`ScaleStep::index()`], an integer from 0 to 6. It is deliberately not a
 //! percentage, a floating-point factor, or a platform's DPI: the index is stable, small, and
-//! cannot name a scale the interface does not have (`doc/DESIGN.md` §7.2). The percentage is only
+//! cannot name a scale the interface does not have. The percentage is only
 //! what the chooser shows a person.
 //!
 //! ## A file that cannot be read is not an error

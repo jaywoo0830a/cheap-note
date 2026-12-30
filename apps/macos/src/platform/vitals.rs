@@ -9,11 +9,7 @@
 //!
 //! sysinfo derives CPU usage from successive process samples and elapsed time.
 //!
-//! ## Why it is not in `note-ui`
-//!
-//! Because `sysinfo` declares `[target.…]` dependencies, and a crate on the view's own dependency edges
-//! must not (`doc/MACOS.md` §6). The view gets [`Vitals`] — a plain struct of three numbers — and the
-//! seam trait answers it; gathering them happens here, where an operating system is allowed to be named.
+//! The view receives [`Vitals`] through the shared [`SystemStats`] interface.
 
 use note_ui::platform::SystemStats;
 use note_ui::platform::Vitals;

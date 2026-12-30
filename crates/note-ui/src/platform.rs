@@ -141,13 +141,7 @@ pub trait SystemPointer {
 /// [`Vitals`](crate::timing::Vitals)), so this trait is deliberately as small as it can be — one call,
 /// one optional answer, no configuration.
 ///
-/// ## Why it is a trait rather than a crate the view depends on
-///
-/// Because gathering these figures is an operating-system job and `note-ui` may not name one
-/// (`doc/MACOS.md` §6). A crate that wraps both platforms would still have to be listed in *this*
-/// manifest, which is the thing the rule forbids: the view would be carrying an OS dependency even
-/// though it never calls it directly. So the platform answers the question and the view decides what to
-/// do with the answer.
+/// The host reads native process counters and reports them in shared units.
 ///
 /// ## Cost, and why the caller must not call it often
 ///

@@ -263,9 +263,7 @@ fn every_type_step_above_the_floor_is_the_same_proportion() {
 /// No step may take any role below its floor, and the floor bites exactly where a plain proportion
 /// would fall through it.
 ///
-/// This is the test the old contract did not have: `doc/DESIGN.md` §7.6 once promised that every
-/// step was the same proportion. A 50% ramp would then be 6.5/5.0/5.5/7.5 px, and the smallest
-/// label would be a five-pixel string nobody can read.
+/// Without the floor, the smallest label at 50% would be five pixels tall.
 #[test]
 fn no_type_step_goes_below_the_floor() {
     for step in ScaleStep::ALL {

@@ -1,70 +1,45 @@
 # cheap-note
 
-Write on a blank sheet or annotate a PDF with a pen on macOS. The app writes ink
-to the local note as you draw. **Save** exports a portable copy.
+Write on blank pages or annotate PDFs with a pen on macOS. Ink saves locally as
+you write. **Save** exports a ZIP. For a linked server note, **Save to server**
+publishes your edits and **⇧⌘S** exports a ZIP.
 
-[Documentation by task](doc/README.md) · [Keyboard shortcuts](doc/VIEW.md#6-the-keyboard) · [Troubleshooting](doc/STATUS.md#11-what-to-look-at-when-something-feels-wrong)
+[사용법과 단축키](doc/README.md) · [Architecture](doc/ARCHITECTURE.md) · [Benchmarks and diagnostics](doc/CLI.md)
 
-## Run the app
+## Run on macOS
 
-Use Rust via rustup with the [pinned toolchain](rust-toolchain.toml). The canvas requires
-a [Metal GPU](doc/ARCHITECTURE.md#12-requirements-building-running).
-For PDF support, [install Pdfium](vendor/README.md#where-it-comes-from) before building.
-Blank notes work without it.
-
-Run the app from the repository root.
+Use a Metal-capable Mac with Xcode Command Line Tools and rustup. The repository
+[pins the Rust toolchain](rust-toolchain.toml). Blank notes work without PDFium.
+For PDFs, [set up PDFium](vendor/README.md) before building or use the installer below.
 
 ```sh
-cargo run --release -p cheap-note-macos --bin cheap-note
+cargo run --locked --release -p cheap-note-macos --bin cheap-note
 ```
 
-Append `-- "path/to/file.pdf"` to open a document directly. Press **Esc** to return to
-the note list. See [macOS setup and packaging](doc/MACOS.md#2-build-and-run-on-the-mac).
+From **Home**, press **⌘N** for a blank note or **⌘O** to open a file.
+Hold **Space** and drag to pan. Hold **Option** and drag vertically to zoom.
+Press **Esc** to leave the editor. **Import ZIP** replaces matching local notes,
+so export a backup first.
 
-## Test and measure
+## Package the app
+
+From the repository root, run the [installer](scripts/macos/install-desktop.sh)
+with Python 3 available. This command builds, tests and benchmarks the app,
+downloads missing PDFium if necessary, and writes the app and ZIP to `dist/`.
 
 ```sh
-cargo test --workspace
+./scripts/macos/install-desktop.sh --require-pdfium --no-install
 ```
 
-The workspace tests cover the shared crates and the macOS app. The [measurement commands](doc/CLI.md)
-check memory use, frame times and CPU time or energy.
+To install on the Desktop, quit Cheap Note and omit `--no-install`. Use
+`--dry-run` to preview the steps. The bundle is ad hoc signed for local use.
 
-## Workspace members
+## Test
 
-| Package | Responsibility |
-|---|---|
-| [note-format](crates/note-format) | Ink geometry, page history, SQLite storage and portable archives |
-| [note-ui](crates/note-ui) | Interaction, page cache, frame loop and measurement reports |
-| [macOS app](apps/macos) | Metal rendering, AppKit integration and macOS entry points |
-| [pen-macos](apps/macos/pen-macos) | Tablet events and stroke boundaries |
+```sh
+cargo test --locked --workspace
+python3 -m unittest discover -s tests -p 'test_*.py'
+```
 
-The app implements the [platform interfaces](crates/note-ui/src/platform.rs) and uses the helpers for
-[Pdfium staging and process sampling](apps/shared). For module ownership and thread
-boundaries, see [Architecture](doc/ARCHITECTURE.md).
-
-## Editing a note
-
-Use **Ink** for drawing settings, **Page** for paper and rotation, and **View** for
-interface scale and display options. The page and zoom controls stay visible when you
-hide the toolbar. Use **Bookmarks** or a PDF's **Contents** to jump between pages.
-The first toolbar button returns to your local or server library.
-
-## Home and server library
-
-**Home** shows recent notes on this computer. Filter by **Notebooks** or **PDFs**,
-or search by name, document or path. Double-click a row or press Enter to open it.
-Use the row menu to rename a note or remove it from the list. Check notes to
-**Export ZIP** or review them in **Upload**. **Import ZIP** replaces matching local notes.
-
-Choose **Server notes** and sign in to the same HTTPS address on each computer.
-**New server note** opens a linked working copy. Use **Save to server** to publish edits,
-then press Escape to return to the library.
-
-- **Server notes** offers Open or Resume, Download copy, and a menu for Rename and Delete.
-- **Upload** lists notes on this computer. Save a local note, update a linked version or save a new copy.
-- Check multiple notes to transfer them together. Downloads always create separate local copies.
-- A stale version cannot replace a newer server copy. Save local edits as a new note to preserve both.
-
-See the [Korean walkthrough and shortcuts](doc/SERVER-KO.md) and the sibling
-cheap-note-server README for Docker setup and backup.
+PDF tests can skip when PDFium is missing. After a packaging change, open an
+actual PDF in the packaged app, add ink, close the note and reopen it.

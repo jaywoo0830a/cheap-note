@@ -2,7 +2,7 @@
 #
 # Pinned to a *version* rather than to the `stable` channel: a channel moves under the project, so
 # two people saying "it builds on stable" can mean two different compilers — and this workspace is
-# held to a standard where a warning is a defect (see doc/ARCHITECTURE.md), which a compiler upgrade
+# held to a standard where a warning is a defect, which a compiler upgrade
 # can break without a line of the project's own code changing. A `rustup` run in this directory
 # installs and selects exactly this one.
 #

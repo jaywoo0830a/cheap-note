@@ -108,6 +108,10 @@ impl InkSurface for InkCanvas {
             .draw_interactive(canvas, self.ghost.mark().as_ref()))
     }
 
+    fn discard_pdf_texture(&mut self) {
+        self.surface.discard_pdf_texture();
+    }
+
     fn refinement_due(&self, now: std::time::Instant) -> bool {
         self.surface.refinement_due(now)
     }

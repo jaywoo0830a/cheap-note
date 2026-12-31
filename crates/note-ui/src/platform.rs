@@ -134,22 +134,22 @@ pub trait SystemPointer {
     fn follow(&mut self, pen_has_its_own_cursor: bool);
 }
 
-/// The machine, as far as this process can see it.
-///
-/// The fourth thing a platform knows and the view cannot: how much memory and processor the app is
-/// actually using. Everything about what those numbers *mean* stays in the view (see
-/// [`Vitals`](crate::timing::Vitals)), so this trait is deliberately as small as it can be — one call,
-/// one optional answer, no configuration.
-///
-/// The host reads native process counters and reports them in shared units.
-///
-/// ## Cost, and why the caller must not call it often
-///
-/// This reads the process's own counters, which is cheap but not free — measured at
-/// tens to a couple of hundred microseconds depending on the platform's bookkeeping. It is therefore
-/// sampled on the once-a-second status refresh (`STATUS_REFRESH_INTERVAL`) and never per frame, and the
-/// app does not ask at all while the status line is hidden.
+/// System-wide pressure reported by the host, independent of process counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MemoryPressure {
+    #[default]
+    Normal,
+    Warning,
+    Critical,
+}
+
+/// Native measurements. Sample process counters only when the status line is shown.
 pub trait SystemStats {
+    /// Read the most recent pressure signal without sampling process statistics.
+    fn memory_pressure(&self) -> MemoryPressure {
+        MemoryPressure::Normal
+    }
+
     /// What this process is using, or `None` when the platform cannot say.
     ///
     /// `None` is *nothing to report* — a sandbox, a platform without the counters, a process the system
@@ -205,6 +205,9 @@ pub trait InkSurface {
     fn refinement_due(&self, _now: Instant) -> bool {
         false
     }
+
+    /// Release a hidden page when the host needs memory. Keep ink independent.
+    fn discard_pdf_texture(&mut self) {}
 
     /// Whether frames wait for the display's own clock before they are shown.
     ///

@@ -66,4 +66,4 @@ CHEAP_NOTE_TRACE=1 "$app"
 | Writing stutters | Compare worst `render` and `canvas` times with the refresh budget. The live `present` rate counts submissions, unlike the benchmark's GPU duration. |
 | Wrong pen angle or two cursors | Look for `pen:`, `lean` and `no pointer hook` in the trace. Test entry, exit and contact separately. |
 | PDF unavailable | Verify [PDFium](../vendor/README.md) is bundled. A blank note can work without it. |
-| PDF stays blurry | Check placeholders, cancelled renders and Lean mode. If zoom has no effect, check the zoom lock. |
+| PDF stays blurry | Check **View → PDF Quality** for Economical or a temporary reduction. Check for cancelled renders. If zoom has no effect, check the zoom lock. |

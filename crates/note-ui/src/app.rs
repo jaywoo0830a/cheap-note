@@ -32,6 +32,7 @@ use crate::design::{LayoutMetrics, LayoutPx, ScaleStep, TypeRamp};
 mod cloud;
 mod editor;
 pub(crate) mod library;
+mod pdf_quality;
 use crate::home::Home;
 use crate::ink::{InkTransform, Notes, Stroke, Tool};
 use crate::ink_layer::{Canvas, Ink, Page, Rect};
@@ -1134,6 +1135,7 @@ pub struct NoteApp {
     outline: Outline,
     /// The PDF being annotated, if any.
     pdf: PdfDocumentView,
+    pdf_quality: pdf_quality::PdfQuality,
     shortcuts: keys::Shortcuts,
     /// The pen capture and its queue.
     pen: Box<dyn PenSource>,
@@ -1356,12 +1358,8 @@ pub struct NoteApp {
     /// Not a display mode — see [`FrameCap`] — so it sits with the render options rather than with the
     /// paper: what it caps is the canvas's own work.
     frame_select: Entity<SelectState<Vec<String>>>,
-    /// The bar's memory-mode chooser: whether a document may spend memory freely or has to be lean.
-    ///
-    /// Beside the frame cap because it is the same kind of answer — an allocation the reader is choosing
-    /// how much of to spend — and a chooser rather than a switch because there are two named modes with
-    /// different costs, not one thing that is on or off. See [`MemoryMode`].
-    memory_select: Entity<SelectState<Vec<String>>>,
+    /// Per-note PDF quality. Temporary pressure limits never change this selection.
+    pdf_quality_select: Entity<SelectState<Vec<String>>>,
     /// The bar's interface-scale chooser: how large every layout token is drawn.
     ///
     /// The labels are percentages; what the preference file holds is
@@ -1491,12 +1489,11 @@ impl NoteApp {
             cx,
         );
 
-        // The memory mode's labels are its own names — `Room` and `Lean` — and the list order is
-        // `MemoryMode::ALL`, which starts at `Room` because that is the default a fresh note gets.
-        let memory_select = choice_of(
+        // Keep the on-disk Room and Lean identifiers independent of the UI.
+        let pdf_quality_select = choice_of(
             MemoryMode::ALL
                 .iter()
-                .map(|mode| mode.label().to_string())
+                .map(|&mode| pdf_quality::label(mode).to_string())
                 .collect(),
             MemoryMode::ALL
                 .iter()
@@ -1567,6 +1564,7 @@ impl NoteApp {
             marks: Marks::new(window, cx),
             outline: Outline::new(window, cx),
             pdf: PdfDocumentView::empty(),
+            pdf_quality: pdf_quality::PdfQuality::default(),
             pen,
             shortcuts: keys::Shortcuts::new(cx.platform_info().os),
             space_down: false,
@@ -1631,7 +1629,7 @@ impl NoteApp {
             pen_select,
             highlighter_select,
             frame_select,
-            memory_select,
+            pdf_quality_select,
             scale_select,
             open_chooser: None,
             home: Home::open(window, cx),
@@ -1678,9 +1676,9 @@ impl NoteApp {
             cx,
         );
         Self::bind_chooser(
-            &app.memory_select,
-            |_, label| MemoryMode::from_label(label),
-            Self::set_memory_mode,
+            &app.pdf_quality_select,
+            |_, label| pdf_quality::from_label(label),
+            Self::set_pdf_quality,
             cx,
         );
         Self::bind_chooser(
@@ -2116,22 +2114,19 @@ impl NoteApp {
                     app.end_edge_swipe();
                 }
 
-                // The counters are the one part of the line that moves on its own. Rebuild it
-                // once a second while a note is in front, so a person watching a stroke sees the
-                // numbers move; the rest of the line still waits for a change the reader made.
-                if !app.home_is_open()
-                    && now.saturating_duration_since(app.status_refreshed_at)
-                        >= STATUS_REFRESH_INTERVAL
+                // Pressure notifications are independent of status visibility.
+                if now.saturating_duration_since(app.status_refreshed_at) >= STATUS_REFRESH_INTERVAL
                 {
                     app.status_refreshed_at = now;
-                    // The machine's own counters, sampled here and nowhere else: this is the one wake
-                    // that is already about numbers moving on their own (see [`Self::sample_vitals`]).
-                    app.sample_vitals();
-                    let before = app.status.clone();
-                    app.touch_status();
-                    app.status_log.write(&app.status);
-                    if app.status != before {
-                        cx.notify();
+                    let limits_changed = app.refresh_pdf_limits(now);
+                    if !app.home_is_open() {
+                        app.sample_vitals();
+                        let before = app.status.clone();
+                        app.touch_status();
+                        app.status_log.write(&app.status);
+                        if limits_changed || app.status != before {
+                            cx.notify();
+                        }
                     }
                 }
 
@@ -2787,17 +2782,6 @@ impl NoteApp {
         }
     }
 
-    /// Hands the note's memory mode to the cache, which is the one part of the app that holds memory in
-    /// bulk. See [`MemoryMode`].
-    ///
-    /// Separate from [`Self::set_memory_mode`] because it runs on the *loading* path, where the choice has
-    /// not changed — it has just been read from a note — and where there is no context to notify. The
-    /// method that changes it calls this and then does the things a change needs.
-    fn apply_memory_mode(&mut self) {
-        self.pdf
-            .set_budget(self.settings.memory_mode.cache_budget_bytes());
-    }
-
     /// Turns the pen gesture's own tremor correction on or off. See [`Settings::pen_jitter`].
     ///
     /// Nothing is redrawn and no gesture in flight is disturbed: the answer is read when the nib goes down,
@@ -2814,32 +2798,13 @@ impl NoteApp {
         self.finish_setting(cx);
     }
 
-    /// Spends what the sheet is worth, or as little as the app can manage. See [`MemoryMode`].
-    ///
-    /// Two things happen here beyond storing the choice. The cache's budget moves with the mode, and
-    /// whatever the old budget allowed but the new one does not is **dropped now** rather than at the
-    /// next page turn — turning the mode on to stop a machine swapping and then keeping every bitmap
-    /// until the reader happens to turn a page is not the mode working.
-    ///
-    /// The bitmaps that survive are dropped too, by the page being invalidated below: they were drawn at
-    /// the old mode's scale, and a page rendered at 1.0 shown on a 2.0 screen is visibly soft. Rendering
-    /// it again is the price of the change, paid once.
-    fn set_memory_mode(&mut self, mode: MemoryMode, cx: &mut Context<Self>) {
-        if self.settings.memory_mode == mode {
+    fn set_pdf_quality(&mut self, mode: MemoryMode, cx: &mut Context<Self>) {
+        if self.settings.memory_mode == mode || !self.pdf.is_loaded() {
             return;
         }
-
+        let old = self.pdf_limits();
         self.settings.memory_mode = mode;
-        self.apply_memory_mode();
-
-        // The rung on screen was sized for the other mode. Clearing the plan is what asks for the new
-        // one: `serve_pdf` plans whatever the current request is on its next wake, which is the same
-        // rule a zoom follows, and until it arrives the page keeps drawing at the detail it has.
-        if self.pdf.is_loaded() {
-            self.pdf.abandon();
-            self.pending_pdf = None;
-        }
-
+        self.apply_pdf_limits(old);
         self.finish_setting(cx);
     }
 
@@ -4338,41 +4303,23 @@ impl NoteApp {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| folder.clone());
 
-        // Every setting in hand is replaced by the note's own — read *before* the document is opened and
-        // before the viewport is built, because the paper's width is what a page is rasterised at (see
-        // [`Self::pdf_render_pixel_width`]) and the zoom is where the reader was.
-        //
-        // `read_settings` fills in only what the note actually says, so a note that has never been told
-        // anything keeps what is in hand — which is why a blank sheet starts on the shipped set (see
-        // [`Settings::to_shipped`] and [`Self::new_blank_sheet`]): a note made from one inherits the
-        // shipped set rather than the last note's. The whole set is then written back, so from here the
-        // answers travel with *it* and not with whoever was written in last.
-        note.store().read_settings(&mut self.settings)?;
-        note.store_mut().set_settings(&self.settings)?;
-
-        // The note's own answer for vertical sync, handed to the surface now: the layer that presents
-        // is the platform's, and a note opened asking for something the surface already offers stops
-        // offering it at the next frame.
-        self.apply_vsync();
-
-        // A whole note, not a page turn: the pan is reset with the zoom, because the sheet that was
-        // being looked at is not the sheet in hand any more.
-        self.view = Viewport::new(self.settings.zoom);
-        // And the pages of the note that has just gone are not the pages of this one: a place remembered for *their*
-        // page 4 means nothing on this note's page 4, which nobody has looked at yet.
-        self.pans.clear();
+        let settings = settings_for_note(note.store(), &self.settings)?;
+        let view = Viewport::new(settings.zoom);
 
         // The writer's connection is opened here, before its thread runs, so that a note that cannot
         // be written is something the user is told about rather than something they discover the next
         // time they look for their ink.
         let writer = NoteWriter::spawn(note.dir())?;
 
+        // The first render must respect pressure already reported by the host.
+        self.refresh_pdf_limits(Instant::now());
+        let limits = self.pdf_quality.limits(settings.memory_mode);
         let pdf = match note.document()? {
             Some((name, bytes)) => PdfDocumentView::open_bytes(
                 name,
                 bytes,
-                self.pdf_render_pixel_width(),
-                self.settings.memory_mode.cache_budget_bytes(),
+                limits.pixel_width(settings.page_display_width * view.zoom(), self.scale),
+                limits.cache_bytes,
             )?,
             // A note without a document was written on a blank sheet, and reopening it puts the app
             // back on a blank sheet: leaving whatever document happened to be open behind it would
@@ -4391,6 +4338,13 @@ impl NoteApp {
         let marks = note.store().bookmarks()?;
         let open_page = note.store().open_page()?.unwrap_or(0) as usize;
 
+        // Keep the current note's settings intact if the new PDF could not open.
+        note.store_mut().set_settings(&settings)?;
+        self.settings = settings;
+        self.apply_vsync();
+        self.view = view;
+        self.pans.clear();
+        self.pending_pdf = None;
         self.pdf = pdf;
         self.pages = Pages::restore(
             (!layout.is_empty()).then_some(layout),
@@ -4852,6 +4806,7 @@ impl NoteApp {
 
         self.note = None;
         self.writer = None;
+        self.pending_pdf = None;
         self.pdf = PdfDocumentView::empty();
         self.pages = Pages::default();
         self.bookmarks = Bookmarks::default();
@@ -5341,21 +5296,10 @@ impl NoteApp {
             })
             .unwrap_or_else(|| self.settings.canvas_size.display_size(width))
     }
-    /// The bitmap width a page is rendered at, in device pixels.
-    ///
-    /// Three things decide it, in this order: the sheet's width times the zoom (what the page is drawn
-    /// at), the screen's scale (how many device pixels each logical pixel is), and the note's
-    /// [`MemoryMode`] (whether the app may spend those pixels). The mode supplies the last multiplier
-    /// rather than a constant here, because it is the one the reader chose — see [`MemoryMode::render_scale`],
-    /// which is 2.0 in `Room` and 1.0 in `Lean`.
-    ///
-    /// The result is then clamped to the mode's own ceiling ([`MemoryMode::pixel_ceiling`]), because a
-    /// zoomed-in page would otherwise ask for a bitmap the lean cache could not hold even one of.
+    /// The same effective width is used for opening and progressive renders.
     fn pdf_render_pixel_width(&self) -> u32 {
         let logical = self.settings.page_display_width * self.view.zoom();
-        let wanted = logical * self.scale.max(1.0) * self.settings.memory_mode.render_scale();
-
-        quantise_width(wanted).min(self.settings.memory_mode.pixel_ceiling())
+        self.pdf_limits().pixel_width(logical, self.scale)
     }
 
     /// The rendered page for the current index, when a PDF is open.
@@ -5620,17 +5564,22 @@ impl NoteApp {
             }
         ));
 
-        // The memory mode, said only when it is the lean one: `Room` is what the app always did and
-        // naming it every second would be noise. `Lean` is a state a reader chose for a reason and may
-        // need to be reminded of — it is why a page looks soft at 200% and why `MiB` stopped climbing,
-        // and both of those are questions this line is the answer to (see [`MemoryMode`]).
-        if self.settings.memory_mode.is_lean() {
-            parts.push(format!(
-                "memory {} ({:.0} MiB cache, {} px)",
-                self.settings.memory_mode.label(),
-                self.settings.memory_mode.cache_budget_bytes() as f64 / (1024.0 * 1024.0),
-                self.settings.memory_mode.pixel_ceiling()
-            ));
+        if self.pdf.is_loaded() {
+            let limits = self.pdf_limits();
+            let preference = self.settings.memory_mode;
+            if preference.is_lean() || limits.cache_bytes != preference.cache_budget_bytes() {
+                let automatic = if limits.mode != preference {
+                    ", automatic"
+                } else {
+                    ""
+                };
+                parts.push(format!(
+                    "PDF {} ({} MiB cache, {} px{automatic})",
+                    pdf_quality::label(limits.mode),
+                    limits.cache_bytes / (1024 * 1024),
+                    limits.mode.pixel_ceiling()
+                ));
+            }
         }
 
         // The measurement session, in front of the live meters rather than instead of them: the meters are
@@ -5935,7 +5884,7 @@ impl NoteApp {
                 chosen_index(&FrameCap::ALL, self.settings.frame_cap),
             ),
             (
-                self.memory_select.clone(),
+                self.pdf_quality_select.clone(),
                 chosen_index(&MemoryMode::ALL, self.settings.memory_mode),
             ),
             (
@@ -6850,6 +6799,20 @@ fn pinch_zoom_factor(delta: f32) -> f32 {
     }
 
     (1.0 + delta).clamp(0.2, 5.0)
+}
+
+/// Carry over the current tools. A PDF without a saved quality starts at High
+/// even if the previous document used Economical.
+fn settings_for_note(
+    store: &note_format::store::NoteStore,
+    current: &Settings,
+) -> Result<Settings> {
+    let mut settings = Settings {
+        memory_mode: Settings::default().memory_mode,
+        ..current.clone()
+    };
+    store.read_settings(&mut settings)?;
+    Ok(settings)
 }
 
 /// The smallest width on [`PDF_PIXEL_WIDTHS`] that is at least `wanted`, or the largest one.

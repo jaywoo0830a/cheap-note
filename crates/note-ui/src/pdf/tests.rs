@@ -399,10 +399,7 @@ use note_format::mapped::MappedBytes;
 
 /// Lowering the budget drops what is over it *now*, rather than at the next insert.
 ///
-/// This is the half of the lean mode that has to work when a reader turns it on: the bitmaps already
-/// cached were rendered under the old budget, and keeping them until the next page turn is the mode
-/// failing at the one moment it was asked for. Note that the bitmap in use goes too — `set_budget` is
-/// not `insert`, and a budget too small for the page on screen honestly holds nothing.
+/// With no visible page the cache can release every bitmap.
 #[test]
 fn lowering_the_budget_drops_what_does_not_fit() {
     let _pdfium = exclusive();
@@ -423,7 +420,7 @@ fn lowering_the_budget_drops_what_does_not_fit() {
     assert!(view.stats().bytes > 0, "something is cached to drop");
 
     // Now a budget that cannot hold even the one bitmap: everything goes, including the page in use.
-    view.set_budget(first / 2);
+    view.set_budget(first / 2, None);
 
     assert_eq!(view.stats().bytes, 0, "nothing is over the budget any more");
     assert_eq!(view.budget(), first / 2, "the budget is the one asked for");
@@ -432,6 +429,68 @@ fn lowering_the_budget_drops_what_does_not_fit() {
         "every bitmap went, and each was counted: {}",
         view.stats().evicted
     );
+}
+
+#[test]
+fn pressure_keeps_the_visible_bitmap_until_the_smaller_one_is_ready() {
+    let _pdfium = exclusive();
+    let Some(path) = a_one_page_pdf() else {
+        eprintln!("skipping: PDFium is unavailable");
+        return;
+    };
+    let mut pdf = open_fixture(&path, 3456).unwrap();
+    let large = PageRequest::new(0, 3456);
+    let small = PageRequest::new(0, 1536);
+    let visible = pdf.page_for_frame(large).unwrap();
+    let bookmark = Arc::downgrade(&visible.image);
+    let id = visible.image.id;
+    drop(visible);
+    // An unrelated, newer image must not displace the page still on screen.
+    pdf.render_page(PageRequest::new(0, 1024)).unwrap();
+    let before = pdf.rasterised();
+    pdf.set_budget(32 * 1024 * 1024, Some(id));
+    assert_eq!(pdf.cache_len(), 1);
+    assert_eq!(pdf.page_for_frame(large).unwrap().image.id, id);
+    assert_eq!(pdf.plan(large), None);
+    assert_eq!(pdf.rasterised(), before);
+
+    pdf.set_budget(16 * 1024 * 1024, Some(id));
+    assert_eq!(pdf.page_for_frame(small).unwrap().image.id, id);
+    assert_eq!(pdf.plan(small), Some(small));
+    let smaller = pdf.render_page(small).unwrap();
+    assert_eq!(smaller.pixels, 1536);
+    assert_eq!(pdf.stats().bytes, weight(&smaller));
+    assert!(pdf.stats().bytes <= pdf.budget());
+    assert!(bookmark.upgrade().is_none());
+
+    pdf.set_budget(CACHE_BUDGET_BYTES, Some(smaller.image.id));
+    assert_eq!(
+        pdf.page_for_frame(large).unwrap().image.id,
+        smaller.image.id
+    );
+    assert_eq!(pdf.plan(large), Some(large));
+    assert_eq!(pdf.rasterised(), before + 1);
+}
+
+#[test]
+fn hidden_pages_release_bitmaps_and_jobs_but_can_resume() {
+    let _pdfium = exclusive();
+    let Some(path) = a_one_page_pdf() else {
+        eprintln!("skipping: PDFium is unavailable");
+        return;
+    };
+    let mut pdf = open_fixture(&path, 1024).unwrap();
+    let budget = pdf.budget();
+    let request = PageRequest::new(0, 1536);
+    pdf.begin(request).unwrap();
+    pdf.discard_bitmaps();
+    assert!(!pdf.rendering());
+    assert_eq!(pdf.cache_len(), 0);
+    assert_eq!(pdf.stats().bytes, 0);
+    assert_eq!(pdf.stats().cancelled, 1);
+    assert_eq!(pdf.budget(), budget);
+    assert!(pdf.is_loaded());
+    assert_eq!(pdf.render_page(request).unwrap().pixels, 1536);
 }
 
 /// A budget large enough for everything drops nothing.
@@ -451,7 +510,7 @@ fn a_budget_that_fits_drops_nothing() {
     let kept = view.stats().bytes;
     let evicted = view.stats().evicted;
 
-    view.set_budget(1024 * 1024 * 1024);
+    view.set_budget(1024 * 1024 * 1024, None);
 
     assert_eq!(view.stats().bytes, kept, "the cache is untouched");
     assert_eq!(

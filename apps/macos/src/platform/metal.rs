@@ -1039,6 +1039,10 @@ impl Surface {
         (Some(buffer), Some(copied))
     }
 
+    pub(super) fn discard_pdf_texture(&mut self) {
+        self.page_texture = None;
+    }
+
     /// The page's texture, uploaded when the document hands over a new rasterisation of it.
     fn page_texture(
         &mut self,
@@ -1870,6 +1874,7 @@ impl Surface {
             };
             Some((page_quad(page.rect, scale), texture))
         } else {
+            self.discard_pdf_texture();
             None
         };
 

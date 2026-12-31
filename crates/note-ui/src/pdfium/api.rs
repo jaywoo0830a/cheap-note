@@ -412,7 +412,13 @@ fn library_candidates() -> Vec<PathBuf> {
     let executable = std::env::current_exe().ok();
     let working_directory = std::env::current_dir().ok();
 
-    candidates_for(executable.as_deref(), working_directory.as_deref())
+    let mut candidates = candidates_for(executable.as_deref(), working_directory.as_deref());
+    // Cargo may run tests from a deeply nested target directory with the
+    // crate as its working directory. Let those tests use the workspace PDFium.
+    if cfg!(test) {
+        candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/lib"));
+    }
+    candidates
 }
 
 /// The places a library is looked for, given the two things that say where this process is.

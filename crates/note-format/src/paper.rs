@@ -114,25 +114,8 @@ impl FrameCap {
     }
 }
 
-/// Whether the app may spend memory freely, or has to make do with little.
-///
-/// ## Why this exists
-///
-/// A student reading a textbook scans hundreds of pages at fifty megabytes each. The app's default is
-/// generous — page bitmaps at the display's full detail, a cache wide enough to hold two of them, and a
-/// GPU texture for every bitmap on screen — because that is what makes a pen feel immediate on the sheet
-/// in front of you. On a laptop with a dozen other tabs open, that generosity is the thing using the
-/// memory, and nothing about *reading* a PDF needs it: a page you are looking at, not drawing on, can be
-/// the blurrier of two pictures and no one will know.
-///
-/// So this is a **switch and not a dial**. There are two answers rather than three, because a reader who
-/// is short of memory is short of memory — a mode that saves a third of it would buy a student one more
-/// tab, and the question they are answering is not "how much may I spend" but "is this app the reason my
-/// machine is swapping". `Lean` therefore makes every memory decision the app has, all at once.
-///
-/// ## What it changes
-///
-/// Three things, and it is the combination that matters — any one alone is not worth a switch:
+/// The note's preferred PDF quality. Existing notes use `Room` for High
+/// and `Lean` for Economical. Temporary pressure limits stay in the view.
 ///
 /// | | [`Room`](Self::Room) | [`Lean`](Self::Lean) |
 /// |---|---|---|
@@ -162,7 +145,7 @@ impl MemoryMode {
     /// Every mode the settings offer, in the order they offer them.
     pub const ALL: [MemoryMode; 2] = [MemoryMode::Room, MemoryMode::Lean];
 
-    /// The label on this mode's option.
+    /// Stable value stored in the note database.
     pub fn label(self) -> &'static str {
         match self {
             MemoryMode::Room => "Room",
@@ -170,9 +153,7 @@ impl MemoryMode {
         }
     }
 
-    /// The mode a label names, for a chooser carrying a choice back as the text that was showing.
-    ///
-    /// Looked up by name rather than by position, for the reason [`CanvasSize::from_label`] gives.
+    /// Read the stored value independently of the toolbar wording.
     pub fn from_label(label: &str) -> Option<MemoryMode> {
         MemoryMode::ALL
             .iter()

@@ -23,6 +23,24 @@ use gpui_kit::ElementId;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+#[test]
+fn a_new_pdf_starts_at_high_and_a_saved_choice_wins() {
+    use super::{settings_for_note, MemoryMode, Settings};
+    let mut store = note_format::store::NoteStore::open(std::path::Path::new(":memory:")).unwrap();
+    let previous = Settings {
+        memory_mode: MemoryMode::Lean,
+        ink_color: 0xAB_C0_01,
+        ..Settings::default()
+    };
+    let fresh = settings_for_note(&store, &previous).unwrap();
+    assert_eq!(fresh.memory_mode, MemoryMode::Room);
+    assert_eq!(fresh.ink_color, previous.ink_color);
+
+    store.set_settings(&previous).unwrap();
+    let reopened = settings_for_note(&store, &fresh).unwrap();
+    assert_eq!(reopened.memory_mode, MemoryMode::Lean);
+}
+
 /// A destructive command is reachable only through an answer.
 ///
 /// The whole of the rule the box exists for, checked here because it can be checked without a window: "yes" means

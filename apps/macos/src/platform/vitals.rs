@@ -11,13 +11,18 @@
 //!
 //! The view receives [`Vitals`] through the shared [`SystemStats`] interface.
 
-use note_ui::platform::SystemStats;
-use note_ui::platform::Vitals;
+mod pressure;
+
+use note_ui::platform::{MemoryPressure, SystemStats, Vitals};
 #[path = "../../../shared/process.rs"]
 mod process;
 pub use process::ProcessStats;
 
 impl SystemStats for ProcessStats {
+    fn memory_pressure(&self) -> MemoryPressure {
+        pressure::current()
+    }
+
     fn vitals(&mut self) -> Option<Vitals> {
         self.sample(thread_count)
     }

@@ -506,13 +506,27 @@ impl NoteApp {
                 cx,
                 Self::set_pen_jitter,
             ))
-            .child(setting_switch(
-                "gray-pages",
-                "Grayscale PDF",
-                self.settings.grayscale_pages,
-                cx,
-                Self::set_pdf_grayscale,
-            ))
+            .when(self.pdf.is_loaded(), |row| {
+                row.child(toolbar_divider(cx.theme().border))
+                    .child(self.chooser(
+                        "chooser-pdf-quality",
+                        "PDF Quality",
+                        "PDF Quality",
+                        &self.pdf_quality_select,
+                        rems(9.5),
+                        cx,
+                    ))
+                    .when(self.pdf_limits().mode != self.settings.memory_mode, |row| {
+                        row.child(control_label("Temporarily reduced", cx))
+                    })
+                    .child(setting_switch(
+                        "gray-pages",
+                        "Grayscale PDF",
+                        self.settings.grayscale_pages,
+                        cx,
+                        Self::set_pdf_grayscale,
+                    ))
+            })
             .child(toolbar_divider(cx.theme().border))
             .child(self.chooser(
                 "chooser-frames",
@@ -528,14 +542,6 @@ impl NoteApp {
                 self.settings.vsync,
                 cx,
                 Self::set_vsync,
-            ))
-            .child(self.chooser(
-                "chooser-memory",
-                "Memory",
-                "Memory mode",
-                &self.memory_select,
-                rems(6.),
-                cx,
             ))
     }
 

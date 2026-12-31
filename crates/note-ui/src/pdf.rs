@@ -396,9 +396,7 @@ impl PdfDocumentView {
     /// document is open, and mapping them is what makes closing the note return the memory to the
     /// machine rather than to the allocator's free list (see [`note_format::mapped`]).
     ///
-    /// `budget` is the note's [`MemoryMode::cache_budget_bytes`], taken here rather than set afterwards
-    /// because the first page is rendered on the line below: a budget applied after that render would be
-    /// one the first page was never bounded by, which on a lean note is the one page that must be.
+    /// Apply the effective cache budget and resolution before rendering the first page.
     pub fn open_bytes(
         name: String,
         bytes: MappedBytes,
@@ -680,30 +678,34 @@ impl PdfDocumentView {
         self.cache.len()
     }
 
-    /// Sets how much memory the cache may hold, dropping bitmaps until it fits.
-    ///
-    /// Called when the note's [`MemoryMode`] changes (see [`crate::app`]). Lowering the budget has to
-    /// *drop* what is over it rather than wait for the next insert: a reader who turned the mode on to
-    /// stop their machine swapping would otherwise keep every bitmap the old budget allowed until they
-    /// happened to turn a page.
-    ///
-    /// The bitmap in use goes too, if it is over on its own — this is not [`Self::insert`], where the
-    /// page just asked for must survive. A budget that cannot hold it cannot hold it, and the honest
-    /// answer is an empty cache that renders the next page rather than one holding a page it said it
-    /// would not.
-    pub fn set_budget(&mut self, bytes: u64) {
-        self.budget = bytes;
+    /// Give up hidden pages without closing the source document or losing
+    /// the cache target for the next time the editor becomes visible.
+    pub fn discard_bitmaps(&mut self) {
+        self.abandon();
+        self.stats.evicted += self.cache.len() as u64;
+        self.stats.bytes = 0;
+        self.order.clear();
+        self.cache.clear();
+    }
 
-        // Oldest first, which is the order `self.order` already holds.
+    /// Evict old bitmaps immediately, keeping a visible page as a placeholder
+    /// even if that single image exceeds the new target. Inserting its
+    /// replacement makes the old one eligible for eviction again.
+    pub fn set_budget(&mut self, bytes: u64, visible: Option<gpui_kit::ImageId>) {
+        self.budget = bytes;
+        self.trim(visible);
+    }
+
+    fn trim(&mut self, protected: Option<gpui_kit::ImageId>) {
         while self.stats.bytes > self.budget {
-            let Some(oldest) = self.order.first().copied() else {
-                // Nothing left to drop and still over: the byte counter is tracking something the
-                // cache does not hold, which cannot happen while the two are written together. Leave
-                // rather than spin.
+            let Some(index) = self.order.iter().position(|key| {
+                self.cache
+                    .get(key)
+                    .is_none_or(|page| Some(page.image.id) != protected)
+            }) else {
                 break;
             };
-
-            self.order.remove(0);
+            let oldest = self.order.remove(index);
             if let Some(dropped) = self.cache.remove(&oldest) {
                 self.stats.bytes = self.stats.bytes.saturating_sub(weight(&dropped));
                 self.stats.evicted += 1;
@@ -711,10 +713,6 @@ impl PdfDocumentView {
         }
     }
 
-    /// What the cache may hold, in bytes.
-    ///
-    /// Read by the tests that check `set_budget` took the number it was given; the app does not ask,
-    /// because the status line states the mode's own budget rather than the one a view happens to hold.
     #[cfg(test)]
     pub fn budget(&self) -> u64 {
         self.budget
@@ -801,6 +799,7 @@ impl PdfDocumentView {
         self.touch(key);
 
         let bytes = weight(&page);
+        let image = page.image.id;
         if let Some(previous) = self.cache.insert(key, page) {
             self.stats.bytes = self.stats.bytes.saturating_sub(weight(&previous));
         }
@@ -808,20 +807,10 @@ impl PdfDocumentView {
 
         // The last key is never evicted: it is the one that was just asked for, and dropping it
         // would mean a cache that cannot hold even the bitmap whose render it just paid for.
-        while self.stats.bytes > self.budget && self.order.len() > 1 {
-            let oldest = self.order.remove(0);
-            if let Some(dropped) = self.cache.remove(&oldest) {
-                self.stats.bytes = self.stats.bytes.saturating_sub(weight(&dropped));
-                self.stats.evicted += 1;
-            }
-        }
+        self.trim(Some(image));
     }
 
-    /// The closest rung of the ladder already rendered for this page and document.
-    ///
-    /// Closest by *ratio*, not by difference: the ladder is geometric, so this treats 1024 and 2304
-    /// as equally far from 1536 — picking by difference would always prefer the larger rung and its
-    /// larger bitmap, which is the more expensive mistake of the two.
+    /// Find a placeholder for the requested page with matching drawing options.
     fn nearest_key(&self, key: PageKey) -> Option<PageKey> {
         self.cache
             .keys()

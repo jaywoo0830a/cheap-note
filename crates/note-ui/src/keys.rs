@@ -32,6 +32,7 @@ pub mod chord {
     pub const MARKED: &str = "secondary-shift-b";
     /// The document's own table of contents.
     pub const CONTENTS: &str = "secondary-shift-o";
+    pub const EXPORT_PDF: &str = "secondary-e";
     /// Show or hide the bar across the top of the window.
     pub const BAR: &str = "secondary-\\";
 
@@ -40,7 +41,7 @@ pub mod chord {
     /// Test-only on purpose: the interface names these chords one at a time, and a list nothing reads
     /// would be a list that drifts out of date. Only a test reads it, so only a test gets it.
     #[cfg(test)]
-    pub const ALL: [&str; 13] = [
+    pub const ALL: [&str; 14] = [
         UNDO,
         REDO,
         REDO_ALT,
@@ -53,6 +54,7 @@ pub mod chord {
         MARK,
         MARKED,
         CONTENTS,
+        EXPORT_PDF,
         BAR,
     ];
 }
@@ -114,6 +116,7 @@ pub struct Shortcuts {
     pub mark: SharedString,
     pub marked: SharedString,
     pub contents: SharedString,
+    pub export_pdf: SharedString,
     pub bar: SharedString,
 }
 
@@ -137,6 +140,7 @@ impl Shortcuts {
             mark: named("Bookmark this page", chord::MARK),
             marked: named("The bookmarked pages", chord::MARKED),
             contents: named("The document's own contents", chord::CONTENTS),
+            export_pdf: named("Export PDF", chord::EXPORT_PDF),
             bar: named("Show or hide the bar", chord::BAR),
         }
     }

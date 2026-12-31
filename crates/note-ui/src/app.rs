@@ -1104,6 +1104,8 @@ pub struct NoteApp {
     note: Option<Note>,
     /// The note's writer: its own connection, on its own thread.
     writer: Option<NoteWriter>,
+    /// Includes the save dialog so repeated shortcuts cannot start duplicate exports.
+    exporting_pdf: bool,
     /// How many strokes of each page have been handed to the writer as *appends*.
     saved: BTreeMap<u64, usize>,
     /// How many times each page had been *shifted* when it was last written: see [`page_owes_a_rewrite`].
@@ -1512,6 +1514,7 @@ impl NoteApp {
             ink: Notes::new(),
             note: None,
             writer: None,
+            exporting_pdf: false,
             saved: BTreeMap::new(),
             shifted: BTreeMap::new(),
             rewritten: BTreeSet::new(),
@@ -4915,6 +4918,7 @@ impl NoteApp {
             }
             "n" => self.new_blank_sheet(cx),
             "o" => self.prompt_for_pdf(cx),
+            "e" if !keystroke.modifiers.shift && !keystroke.modifiers.alt => self.export_pdf(cx),
             "s" if self.cloud.editor.is_some() && !keystroke.modifiers.shift => {
                 self.save_server_note(cx)
             }
@@ -4983,6 +4987,105 @@ impl NoteApp {
         }
     }
 
+    fn export_pdf(&mut self, cx: &mut Context<Self>) {
+        if self.exporting_pdf {
+            return;
+        }
+        if self.note.is_none() {
+            self.persist(Instant::now(), SaveTrigger::Flush);
+        }
+        let Some(folder) = self.note.as_ref().map(|note| note.dir().to_owned()) else {
+            self.report("Start writing to create a note".into());
+            cx.notify();
+            return;
+        };
+        let suffix = if self.pdf.is_loaded() { " - notes" } else { "" };
+        let suggested = format!("{}{suffix}.pdf", self.note_stem());
+        let window = cx.active_window();
+        let receiver = cx.prompt_for_new_path(&self.export_directory(), Some(&suggested));
+        self.exporting_pdf = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let choice = receiver.await;
+            this.update(cx, |app, cx| {
+                app.exporting_pdf = false;
+                cx.notify();
+                if app.note.as_ref().map(Note::dir) != Some(&folder) {
+                    return;
+                }
+                match choice {
+                    Ok(Ok(Some(path))) => app.write_pdf(folder, path, window, cx),
+                    Ok(Ok(None)) => {}
+                    _ => app.report("Could not open the PDF save dialog".into()),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn write_pdf(
+        &mut self,
+        folder: PathBuf,
+        path: PathBuf,
+        window: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        self.persist(Instant::now(), SaveTrigger::Flush);
+        let Some(writer) = &self.writer else { return };
+        let pending = writer.before_read();
+        let layout = self.pages.layout().to_vec();
+        let settings = self.settings.clone();
+        self.exporting_pdf = true;
+        self.report(format!("Exporting {}…", file_label(&path)));
+        cx.spawn(async move |this, cx| {
+            let source = folder.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::pdf_export::write(&source, &path, &layout, &settings, pending)
+                })
+                .await;
+            // Failures must be visible even with the status line hidden, or
+            // if the user has already returned to the library.
+            if let (Err(error), Some(window)) = (&result, window) {
+                let _ = window.update(cx, |_, window, cx| {
+                    drop(window.prompt(
+                        PromptLevel::Warning,
+                        "Could not export PDF",
+                        Some(&format!("{error:#}")),
+                        &[PromptButton::ok("OK")],
+                        cx,
+                    ));
+                });
+            }
+            this.update(cx, |app, cx| {
+                app.exporting_pdf = false;
+                cx.notify();
+                if app.note.as_ref().map(Note::dir) != Some(&folder) {
+                    return;
+                }
+                match result {
+                    Ok(file) => {
+                        app.settings.export_dir = file.parent().map(Path::to_owned);
+                        app.save_note_state();
+                        app.report(format!("Exported {}", file_label(&file)));
+                    }
+                    Err(error) => app.report(format!("PDF export failed · {error:#}")),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn export_directory(&self) -> PathBuf {
+        self.settings
+            .export_dir
+            .clone()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+    }
+
     /// Writes the note out as one file, asking where it should go.
     fn save(&mut self, cx: &mut Context<Self>) {
         if self.note.is_none() {
@@ -4992,13 +5095,7 @@ impl NoteApp {
         }
 
         let suggested = format!("{}.zip", self.note_stem());
-        let directory = self
-            .settings
-            .export_dir
-            .clone()
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-
-        let receiver = cx.prompt_for_new_path(&directory, Some(&suggested));
+        let receiver = cx.prompt_for_new_path(&self.export_directory(), Some(&suggested));
 
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = receiver.await {
@@ -5077,13 +5174,7 @@ impl NoteApp {
             format!("cheap-note-selection-{count}.zip")
         };
 
-        let directory = self
-            .settings
-            .export_dir
-            .clone()
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-
-        let receiver = cx.prompt_for_new_path(&directory, Some(&suggested));
+        let receiver = cx.prompt_for_new_path(&self.export_directory(), Some(&suggested));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = receiver.await {
                 this.update(cx, |app, cx| app.write_export(folders, path, cx))

@@ -209,6 +209,17 @@ pub struct NoteStore {
 }
 
 impl NoteStore {
+    /// Pin the committed pages for one export. The first read after BEGIN fixes the
+    /// WAL snapshot until this connection drops, even if the user keeps editing.
+    pub fn open_snapshot(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(sql)?;
+        conn.execute_batch("BEGIN").map_err(sql)?;
+        let store = Self { conn };
+        store.check_version(path)?;
+        Ok(store)
+    }
+
     /// Opens a note's database, creating it if it is not there yet.
     ///
     /// The PRAGMAs come first, and one of them has to: `page_size` is only read when a database is

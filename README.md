@@ -3,6 +3,7 @@
 Write on blank pages or annotate PDFs with a pen on macOS. Ink saves locally as
 you write. **Save** exports a ZIP. For a linked server note, **Save to server**
 publishes your edits and **⇧⌘S** exports a ZIP.
+Use **Export PDF** (**⌘E**) in the editor to share or print the entire note with its handwriting.
 
 [사용법과 단축키](doc/README.md) · [Architecture](doc/ARCHITECTURE.md) · [Benchmarks and diagnostics](doc/CLI.md)
 

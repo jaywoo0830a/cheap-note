@@ -9,10 +9,13 @@ use std::time::{Duration, Instant};
 use tilt::Motion;
 
 use crate::cursor::{Mark, PenCursor};
+use crate::ink::Tool;
 use crate::input::{Phase, Point, Reading, Tilt};
 use crate::platform::{GhostFeed, Screen};
 
 const TILT_FRAME_INTERVAL: Duration = Duration::from_millis(8);
+/// Avoid allocating and rebuilding large native mouse bitmaps during zoom.
+const MAX_MOUSE_RADIUS: f32 = 48.0;
 /// Suppress brief out/in cycles at the digitizer boundary. The pen inbox
 /// still receives Leave immediately and closes the stroke.
 const PROXIMITY_GRACE: Duration = Duration::from_millis(50);
@@ -93,7 +96,7 @@ impl State {
         if self.sample.is_some_and(|s| s.id != id) {
             return;
         }
-        let Some(mut last) = self.tablet_at(now) else {
+        let Some(mut last) = self.canvas_at(now).filter(|s| !Ghost::mouse(*s)) else {
             self.clear();
             return;
         };
@@ -114,15 +117,20 @@ impl State {
         Some(sample)
     }
 
-    fn tablet_at(&self, now: Instant) -> Option<Reading> {
+    fn native_mouse(&self, sample: Reading) -> bool {
+        Ghost::mouse(sample)
+            && (self.screen.tool != Tool::Eraser || self.screen.erase_radius <= MAX_MOUSE_RADIUS)
+    }
+
+    fn canvas_at(&self, now: Instant) -> Option<Reading> {
         if self.leave_at.is_some_and(|end| now >= end) {
             return None;
         }
-        self.visible().filter(|s| !Ghost::mouse(*s))
+        self.visible().filter(|s| !self.native_mouse(*s))
     }
 
     fn mark_at(&mut self, now: Instant) -> Option<Mark> {
-        let mut sample = self.tablet_at(now)?;
+        let mut sample = self.canvas_at(now)?;
         // Until the first measured tilt only the nib has a known shape.
         sample.tilt.get_or_insert(Tilt::default());
         if let Some(motion) = &self.motion {
@@ -168,7 +176,7 @@ impl Ghost {
         let state = self.state.lock().ok()?;
         let mut sample = state.visible()?;
         let screen = state.screen;
-        if !Self::mouse(sample) {
+        if !state.native_mouse(sample) {
             return None;
         }
         sample.pixel = Point::default();
@@ -205,7 +213,7 @@ impl GhostFeed for Ghost {
     fn canvas_cursor(&self) -> bool {
         self.state
             .lock()
-            .is_ok_and(|state| state.tablet_at(Instant::now()).is_some())
+            .is_ok_and(|state| state.canvas_at(Instant::now()).is_some())
     }
 
     fn next_cursor_frame(&self, last: Instant) -> Option<Instant> {
@@ -298,6 +306,32 @@ fn mouse_motion_reuses_the_pose_and_hit_tests_at_the_real_position() {
     for phase in [Phase::Cancel, Phase::Leave, Phase::Idle] {
         assert_eq!(mouse(phase, 250.), None);
     }
+}
+
+#[test]
+fn zooming_an_eraser_moves_a_large_mouse_cursor_to_the_canvas_and_back() {
+    let ghost = Ghost::new();
+    ghost.offer(&[Reading::at(Phase::Hover, Point::new(46., 128.))]);
+    let screen = |erase_radius| Screen {
+        tool: Tool::Eraser,
+        erase_radius,
+        scale: 2.,
+        suppressed: false,
+        ..Screen::default()
+    };
+    ghost.set_screen(screen(14.));
+    let mouse = ghost.mouse_mark().unwrap();
+    assert!(!ghost.canvas_cursor());
+    ghost.set_screen(screen(21.));
+    assert_ne!(ghost.mouse_mark().unwrap(), mouse);
+    ghost.set_screen(screen(224.));
+    assert!(ghost.mouse_mark().is_none());
+    assert!(ghost.canvas_cursor());
+    assert_eq!(ghost.mark().unwrap().cursor.position(), [23., 64.]);
+    ghost.set_screen(screen(14.));
+    assert_eq!(ghost.mouse_mark(), Some(mouse));
+    assert!(!ghost.canvas_cursor());
+    assert!(ghost.mark().is_none());
 }
 
 #[test]

@@ -1553,6 +1553,45 @@ fn the_eraser_removes_only_what_it_touches() {
     assert_eq!(ink.stats().erased_strokes, 1);
 }
 
+#[test]
+fn eraser_hits_the_edge_of_its_preview_even_on_a_short_drag() {
+    for hardware in [false, true] {
+        let mut ink = InkDocument::default();
+        let mut s = settings();
+        s.erase_radius = 10.;
+        let transform = InkTransform {
+            scale: 2.,
+            zoom: 3.,
+            ..id()
+        };
+        // One page pixel spans six physical pixels. The stroke is 11 page pixels away.
+        ink.consume(
+            &[
+                reading(7, Phase::Down, 180., 246., Some(0.5)),
+                reading(7, Phase::Up, 300., 246., None),
+            ],
+            &transform,
+            &s,
+        );
+        if !hardware {
+            ink.set_mode(Tool::Eraser);
+        }
+        let erase = |phase, y| Reading {
+            eraser: hardware,
+            ..reading(7, phase, 240., y, None)
+        };
+        ink.consume(&[erase(Phase::Down, 180.)], &transform, &s);
+        assert_eq!(ink.stroke_count(), 1);
+        ink.consume(&[erase(Phase::Move, 186.)], &transform, &s);
+        assert_eq!(ink.stroke_count(), 0);
+        ink.consume(&[erase(Phase::Up, 186.)], &transform, &s);
+        assert!(ink.undo());
+        s.erase_radius = 11.;
+        ink.consume(&[erase(Phase::Down, 180.)], &transform, &s);
+        assert_eq!(ink.stroke_count(), 0);
+    }
+}
+
 /// The two directions of the conversion are inverses: a paper point placed on the sheet comes back
 /// as itself, at every zoom, every turn, and with the window's scale in it.
 ///

@@ -1350,6 +1350,7 @@ pub struct NoteApp {
     /// The pen's chooser's twin, and built the same way — each box is the band's thickness in millimetres
     /// ([`HighlighterWeight::describe`]) rather than a word.
     highlighter_select: Entity<SelectState<Vec<String>>>,
+    eraser_input: Entity<InputState>,
     /// The frame cap for reading and cursor hover.
     ///
     /// Not a display mode — see [`FrameCap`] — so it sits with the render options rather than with the
@@ -1628,6 +1629,7 @@ impl NoteApp {
             rule_select,
             pen_select,
             highlighter_select,
+            eraser_input: Self::new_eraser_input(window, cx),
             frame_select,
             pdf_quality_select,
             scale_select,
@@ -2890,6 +2892,8 @@ impl NoteApp {
     fn step_zoom(&mut self) {
         self.settings.zoom = self.view.zoom();
         self.settle_view();
+        // Pinch and pen zoom can draw the new page before the next UI frame.
+        self.publish_cursor();
     }
 
     /// Moves `self.sheet` to where the view has just put the sheet, without a frame to lay it out again.
@@ -3289,6 +3293,7 @@ impl NoteApp {
             dark_paper: relative_luminance(self.settings.page_color) <= 0.5,
             // Page zoom scales the ink independently of the toolbar.
             nib_radius: nib_radius_for_width(self.nib_width() * self.view.zoom()),
+            erase_radius: self.settings.eraser_radius() * self.view.zoom(),
             // The boxes drawn over the page, each with its own four edges, in physical pixels: the bar's,
             // the page pill's and the zoom pill's. The ghost draws everywhere else — the paper between
             // the pills included — which is the same answer the ink gives (see [`Self::ui_at`]). There is
@@ -3338,7 +3343,7 @@ impl NoteApp {
             .cursor
             .as_ref()
             .is_some_and(|feed| feed.canvas_cursor());
-        // Keep the native mouse image until the first tablet frame is submitted.
+        // Keep the native mouse image until the first canvas cursor is submitted.
         if !next || self.submitted_cursor {
             if let Some(system_cursor) = &mut self.system_cursor {
                 system_cursor.follow(self.submitted_cursor);
@@ -5907,6 +5912,15 @@ impl NoteApp {
         let typing = self.zoom_input.read(cx).focus_handle(cx).is_focused(window);
         if !typing {
             self.show_zoom(window, cx);
+        }
+        if self.ink.mode() == Tool::Eraser
+            && !self
+                .eraser_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        {
+            self.show_eraser_size(window, cx);
         }
     }
 

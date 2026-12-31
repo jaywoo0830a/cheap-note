@@ -40,6 +40,8 @@ pub struct Screen {
     /// Published for the same reason the colour is — the view is the only thing that knows the pen's
     /// weight — and it is what makes the mark a preview of the ink rather than a point.
     pub nib_radius: f32,
+    /// Eraser radius in zoomed window coordinates, including for an inverted pen.
+    pub erase_radius: f32,
     /// The boxes drawn over the sheet, in physical client pixels: the bar's, and the two pills at the
     /// desk's foot.
     ///
@@ -109,6 +111,7 @@ impl Default for Screen {
             dark_paper: false,
             tool: crate::ink::Tool::Pen,
             nib_radius: crate::cursor::NIB_RADIUS_MIN,
+            erase_radius: crate::settings::Settings::DEFAULT_ERASE_RADIUS,
             controls: ControlRects::default(),
             suppressed: true,
         }
@@ -119,7 +122,7 @@ impl Default for Screen {
 pub trait GhostFeed: Send + Sync {
     fn offer(&self, readings: &[Reading]);
     fn set_screen(&self, screen: Screen);
-    /// Whether the next canvas submission contains a tablet mark.
+    /// Whether the next canvas submission contains a pointer mark.
     fn canvas_cursor(&self) -> bool;
     /// Next redraw for animation or expiry if no new input arrives.
     fn next_cursor_frame(&self, last: Instant) -> Option<Instant>;

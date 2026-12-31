@@ -541,8 +541,8 @@ pub struct InkDocument {
     mode: Tool,
     /// The last reading consumed, for the time step a smoother needs.
     last_sample: Option<Reading>,
-    /// Where the eraser last removed ink, so a slow drag is not rescanned per reading.
-    last_erase: Option<(f32, f32)>,
+    /// Last tested eraser disk in page coordinates, for repeated samples.
+    last_erase: Option<(f32, f32, f32)>,
     /// The detail the finished strokes' outlines were built for, if they have been built.
     ///
     /// A stroke's outline depends on the zoom it is drawn at — not its shape, but how finely the
@@ -1034,7 +1034,7 @@ impl InkDocument {
 
     /// Forgets where the eraser last removed ink, because the ink under it has just changed.
     ///
-    /// The eraser's cheap path skips a rescan when the nib has barely moved; that path is only sound while the
+    /// The eraser skips a rescan when the disk is unchanged. That is only sound while the
     /// strokes under the nib are the ones it scanned, and an undo or a redo changes them.
     fn forget_erase(&mut self) {
         self.last_erase = None;
@@ -1519,17 +1519,12 @@ impl InkDocument {
     /// Erasing at stroke granularity (rather than splitting strokes) is the prototype's
     /// trade-off: it is predictable, cheap, and never leaves stray fragments.
     fn erase_at(&mut self, x: f32, y: f32, settings: &Settings) {
-        // A slow drag revisits the same few pixels for many readings; rescanning every stroke
-        // for each of them is wasted work.
-        if let Some((last_x, last_y)) = self.last_erase {
-            let dx = x - last_x;
-            let dy = y - last_y;
-            let step = settings.erase_radius * 0.5;
-            if dx * dx + dy * dy < step * step {
-                return;
-            }
+        // Even a small move can put a new stroke inside the visible disk.
+        let radius = settings.eraser_radius();
+        if self.last_erase == Some((x, y, radius)) {
+            return;
         }
-        self.last_erase = Some((x, y));
+        self.last_erase = Some((x, y, radius));
 
         // One pass. The hit test is not free — a stroke that overlaps the nib is *walked*, reading by reading,
         // until one of them is close enough — so asking it twice for every stroke the eraser touches is half the
@@ -1547,7 +1542,7 @@ impl InkDocument {
         let mut removed: Vec<(usize, Arc<Stroke>)> = Vec::new();
 
         for (index, stroke) in self.finished.iter().enumerate() {
-            if stroke.hits(x, y, settings.erase_radius) {
+            if stroke.hits(x, y, radius) {
                 removed.push((index, Arc::clone(stroke)));
             }
         }

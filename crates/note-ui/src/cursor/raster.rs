@@ -226,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn eraser_and_lasso_have_no_surrounding_marks() {
+    fn eraser_is_one_translucent_gray_disk_throughout_contact() {
         for phase in [
             Phase::Enter,
             Phase::Hover,
@@ -234,13 +234,23 @@ mod tests {
             Phase::Move,
             Phase::Up,
         ] {
-            for (tool, bounds) in [
-                (Tool::Eraser, (57, 57, 63, 63)),
-                (Tool::Lasso, (58, 58, 62, 62)),
-            ] {
-                let surface = render(Screen { tool, ..screen() }, phase);
-                assert_eq!(drawn(&surface), Some(bounds));
-                assert_ne!(surface.pixels()[60 * 121 + 60], 0);
+            for dark_paper in [false, true] {
+                let surface = render(
+                    Screen {
+                        tool: Tool::Eraser,
+                        erase_radius: 14.,
+                        dark_paper,
+                        ..screen()
+                    },
+                    phase,
+                );
+                assert_eq!(drawn(&surface), Some((46, 46, 74, 74)));
+                let centre = 60 * 121 + 60;
+                let [alpha, r, g, b] = surface.pixels()[centre].to_be_bytes();
+                assert_eq!(alpha, 89);
+                assert!(r > 0 && r == g && g == b);
+                assert_eq!(surface.pixels()[centre + 13], surface.pixels()[centre]);
+                assert_eq!(surface.pixels()[centre + 12 * 121 + 12], 0);
             }
         }
     }

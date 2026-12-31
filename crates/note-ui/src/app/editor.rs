@@ -27,6 +27,7 @@ use gpui_kit::{
     *,
 };
 
+mod eraser;
 mod footer;
 
 /// Temporary view state, independent of note settings and the current tool.
@@ -422,7 +423,13 @@ impl NoteApp {
         } else {
             self.settings.ink_color
         };
-        let mut options = h_flex().child(self.colors(
+        let mut options = h_flex();
+        if tool == Tool::Eraser {
+            options = options
+                .child(self.eraser_size_control(cx))
+                .child(toolbar_divider(cx.theme().border));
+        }
+        options = options.child(self.colors(
             palette_colours(tool),
             selected,
             true,

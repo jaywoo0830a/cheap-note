@@ -1,4 +1,4 @@
-//! One projected stylus and one solid tip, shared by both native renderers.
+//! Projected stylus and tool feedback shared by both native renderers.
 
 use super::{PenCursor, StylusVertex, NIB_ALPHA, NIB_RADIUS_MAX, NIB_RADIUS_MIN};
 use crate::canvas::relative_luminance;
@@ -31,7 +31,8 @@ impl Mark {
         let radius = match tool {
             Tool::Pen => screen.nib_radius.clamp(NIB_RADIUS_MIN, 9.0),
             Tool::Highlighter => screen.nib_radius.clamp(3.0, NIB_RADIUS_MAX),
-            Tool::Eraser | Tool::Lasso => 0.0,
+            Tool::Eraser => screen.erase_radius,
+            Tool::Lasso => 0.0,
         };
         Self {
             cursor,
@@ -59,7 +60,33 @@ impl Mark {
         self.paint_tip(nib, scale, emit);
     }
 
-    /// Keep one filled mark at the sample even with a vertical pen or no tilt sensor.
+    /// The lasso has no nib. Fade out its mouse crosshair as the pen becomes visible.
+    fn paint_lasso_pointer(&self, nib: Point, scale: f32, mut emit: impl FnMut([StylusVertex; 3])) {
+        let alpha = (255.0 * (1.0 - self.cursor.body_fade())).round() as u8;
+        if alpha == 0 {
+            return;
+        }
+        let rgb = if self.dark_paper {
+            0x91_C1_FF
+        } else {
+            PRIMARY_RGB
+        };
+        let [_, r, g, b] = rgb.to_be_bytes();
+        let unit = self.unit.max(0.85) * scale;
+        let vertex = |x: f32, y: f32| StylusVertex {
+            position: [nib[0] + x * unit, nib[1] + y * unit],
+            colour: [r, g, b, alpha],
+        };
+        let mut rect = |l, t, r, b| {
+            emit([vertex(l, t), vertex(r, t), vertex(r, b)]);
+            emit([vertex(l, t), vertex(r, b), vertex(l, b)]);
+        };
+        rect(-5., -0.6, 5., 0.6);
+        rect(-0.6, -5., 0.6, -0.6);
+        rect(-0.6, 0.6, 0.6, 5.);
+    }
+
+    /// Draw the ink preview or the eraser's full hit area at the input position.
     pub(super) fn paint_tip(
         &self,
         nib: Point,
@@ -96,15 +123,15 @@ impl Mark {
             }
             Tool::Highlighter if !down => (self.radius * scale, ink(), HIGHLIGHTER_ALPHA),
             Tool::Highlighter => (1.8 * unit, ink(), NIB_ALPHA),
-            Tool::Eraser => (3.2 * unit, neutral, 1.0),
-            Tool::Lasso => {
-                let blue = if self.dark_paper {
-                    0x91_C1_FF
+            Tool::Eraser => {
+                let gray = if self.dark_paper {
+                    0xBB_BB_BB
                 } else {
-                    PRIMARY_RGB
+                    0x80_80_80
                 };
-                (2.5 * unit, blue, 1.0)
+                (self.radius * scale, gray, 0.35)
             }
+            Tool::Lasso => return self.paint_lasso_pointer(nib, scale, emit),
         };
         let [_, r, g, b] = rgb.to_be_bytes();
         let colour = [r, g, b, (255.0 * alpha).round() as u8];
@@ -112,17 +139,24 @@ impl Mark {
             position: [nib[0] + x, nib[1] + y],
             colour,
         };
-        const STEPS: usize = 24;
+        // Large zoomed erasers need more edges. Reuse the same unit circle at every size.
+        const STEPS: usize = 192;
         static CIRCLE: std::sync::LazyLock<[Point; STEPS]> = std::sync::LazyLock::new(|| {
             std::array::from_fn(|i| {
                 let (sin, cos) = (i as f32 * std::f32::consts::TAU / STEPS as f32).sin_cos();
                 [cos, sin]
             })
         });
+        let stride = match radius {
+            r if r <= 32. => 8,
+            r if r <= 128. => 4,
+            r if r <= 512. => 2,
+            _ => 1,
+        };
         let centre = vertex(0., 0.);
-        let [x, y] = CIRCLE[STEPS - 1];
+        let [x, y] = CIRCLE[STEPS - stride];
         let mut prev = vertex(x * radius, y * radius);
-        for &[x, y] in CIRCLE.iter() {
+        for &[x, y] in CIRCLE.iter().step_by(stride) {
             let next = vertex(x * radius, y * radius);
             emit([centre, prev, next]);
             prev = next;

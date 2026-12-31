@@ -526,7 +526,7 @@ pub struct Settings {
     /// The stroke width for a pen with no pressure sensor, in logical pixels.
     pub no_pressure_width: f32,
 
-    /// The radius, in logical pixels, within which the eraser removes a stroke.
+    /// Distance from the eraser centre to a stroke's centreline, in page pixels.
     pub erase_radius: f32,
 
     /// Where the note was last written out, so the next export is offered in the same place.
@@ -601,7 +601,7 @@ impl Default for Settings {
             min_width: 1.0,
             max_width: 4.5,
             no_pressure_width: 2.0,
-            erase_radius: 14.0,
+            erase_radius: Self::DEFAULT_ERASE_RADIUS,
             // No place yet: the first export of a note is offered in the directory the app was started
             // in, which is where a person looks first.
             export_dir: None,
@@ -612,6 +612,18 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Page-space radius used by existing notes without an eraser setting.
+    pub const DEFAULT_ERASE_RADIUS: f32 = 14.0;
+
+    /// Keep the hit test and preview in sync even for an invalid stored number.
+    pub fn eraser_radius(&self) -> f32 {
+        if self.erase_radius.is_finite() && self.erase_radius > 0.0 {
+            self.erase_radius
+        } else {
+            Self::DEFAULT_ERASE_RADIUS
+        }
+    }
+
     /// Back to the set the app ships with, keeping only what is not the note's to choose.
     ///
     /// This is what a *blank sheet* starts on. With no note open there is nowhere to have written an

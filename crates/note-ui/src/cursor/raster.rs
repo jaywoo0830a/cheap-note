@@ -208,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn highlighter_has_one_flat_preview_and_a_small_contact_point() {
+    fn highlighter_has_a_round_preview_and_a_small_round_contact_point() {
         let marker = Screen {
             tool: Tool::Highlighter,
             nib_radius: 18.,
@@ -219,8 +219,10 @@ mod tests {
         let centre = 60 * 121 + 60;
         assert_eq!(hover.pixels()[centre] >> 24, 89);
         assert_eq!(hover.pixels()[centre + 17], hover.pixels()[centre]);
-        assert_eq!(drawn(&hover), Some((42, 59, 78, 61)));
-        assert_eq!(drawn(&down), Some((58, 59, 62, 61)));
+        assert_eq!(hover.pixels()[centre + 17 * 121], hover.pixels()[centre]);
+        assert_eq!(hover.pixels()[centre + 15 * 121 + 15], 0);
+        assert_eq!(drawn(&hover), Some((42, 42, 78, 78)));
+        assert_eq!(drawn(&down), Some((58, 58, 62, 62)));
     }
 
     #[test]
@@ -233,8 +235,8 @@ mod tests {
             Phase::Up,
         ] {
             for (tool, bounds) in [
-                (Tool::Eraser, (57, 59, 63, 61)),
-                (Tool::Lasso, (59, 59, 61, 61)),
+                (Tool::Eraser, (57, 57, 63, 63)),
+                (Tool::Lasso, (58, 58, 62, 62)),
             ] {
                 let surface = render(Screen { tool, ..screen() }, phase);
                 assert_eq!(drawn(&surface), Some(bounds));

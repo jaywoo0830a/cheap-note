@@ -82,35 +82,28 @@ impl Mark {
                 self.colour
             }
         };
-        let (tip, rgb, alpha) = match self.tool {
+        let (radius, rgb, alpha) = match self.tool {
             Tool::Pen => {
                 let r = self.radius * scale;
                 let visible = self.cursor.tilt().map_or(1., |_| self.cursor.body_fade());
                 let patch = (0.28 * r + unit * (0.22 + 0.48 * self.cursor.force))
                     .clamp(0.72 * unit, 1.65 * unit);
                 (
-                    Tip::Dot(r + (patch - r) * visible),
+                    r + (patch - r) * visible,
                     ink(),
                     if down { NIB_ALPHA } else { 0.90 },
                 )
             }
-            Tool::Highlighter if !down => {
-                // Preview the width with the flat face of the nib.
-                (
-                    Tip::Flat(self.radius * scale, 1.5 * unit),
-                    ink(),
-                    HIGHLIGHTER_ALPHA,
-                )
-            }
-            Tool::Highlighter => (Tip::Flat(1.8 * unit, unit), ink(), NIB_ALPHA),
-            Tool::Eraser => (Tip::Flat(3.2 * unit, 0.8 * unit), neutral, 1.0),
+            Tool::Highlighter if !down => (self.radius * scale, ink(), HIGHLIGHTER_ALPHA),
+            Tool::Highlighter => (1.8 * unit, ink(), NIB_ALPHA),
+            Tool::Eraser => (3.2 * unit, neutral, 1.0),
             Tool::Lasso => {
                 let blue = if self.dark_paper {
                     0x91_C1_FF
                 } else {
                     PRIMARY_RGB
                 };
-                (Tip::Dot(1.5 * unit), blue, 1.0)
+                (2.5 * unit, blue, 1.0)
             }
         };
         let [_, r, g, b] = rgb.to_be_bytes();
@@ -119,38 +112,20 @@ impl Mark {
             position: [nib[0] + x, nib[1] + y],
             colour,
         };
-        match tip {
-            Tip::Flat(w, h) => {
-                let a = vertex(-w, -h);
-                let b = vertex(w, h);
-                emit([a, vertex(w, -h), b]);
-                emit([a, b, vertex(-w, h)]);
-            }
-            Tip::Dot(radius) => {
-                const STEPS: usize = 24;
-                static CIRCLE: std::sync::LazyLock<[Point; STEPS]> =
-                    std::sync::LazyLock::new(|| {
-                        std::array::from_fn(|i| {
-                            let (sin, cos) =
-                                (i as f32 * std::f32::consts::TAU / STEPS as f32).sin_cos();
-                            [cos, sin]
-                        })
-                    });
-                let centre = vertex(0., 0.);
-                let [x, y] = CIRCLE[STEPS - 1];
-                let mut prev = vertex(x * radius, y * radius);
-                for &[x, y] in CIRCLE.iter() {
-                    let next = vertex(x * radius, y * radius);
-                    emit([centre, prev, next]);
-                    prev = next;
-                }
-            }
+        const STEPS: usize = 24;
+        static CIRCLE: std::sync::LazyLock<[Point; STEPS]> = std::sync::LazyLock::new(|| {
+            std::array::from_fn(|i| {
+                let (sin, cos) = (i as f32 * std::f32::consts::TAU / STEPS as f32).sin_cos();
+                [cos, sin]
+            })
+        });
+        let centre = vertex(0., 0.);
+        let [x, y] = CIRCLE[STEPS - 1];
+        let mut prev = vertex(x * radius, y * radius);
+        for &[x, y] in CIRCLE.iter() {
+            let next = vertex(x * radius, y * radius);
+            emit([centre, prev, next]);
+            prev = next;
         }
     }
-}
-
-/// Radius or half-extents in device pixels.
-enum Tip {
-    Dot(f32),
-    Flat(f32, f32),
 }

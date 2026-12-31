@@ -31,8 +31,6 @@ pub struct Screen {
     pub unit: f32,
     /// The selected tool. An inverted stylus can override it between frames.
     pub tool: crate::ink::Tool,
-    /// Route mouse-like pen contact through the same frame as its ink.
-    pub sync_tip: bool,
     /// The colour the ghost's mark is drawn in, as `0xRRGGBB`.
     pub colour: u32,
     /// Determines the contrast of the tip and the shading of the stylus.
@@ -112,7 +110,6 @@ impl Default for Screen {
             colour: 0x00_00_00,
             dark_paper: false,
             tool: crate::ink::Tool::Pen,
-            sync_tip: false,
             nib_radius: crate::cursor::NIB_RADIUS_MIN,
             erase_radius: crate::settings::Settings::DEFAULT_ERASE_RADIUS,
             controls: ControlRects::default(),

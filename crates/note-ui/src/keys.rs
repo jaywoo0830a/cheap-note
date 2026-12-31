@@ -35,15 +35,12 @@ pub mod chord {
     /// Show or hide the bar across the top of the window.
     pub const BAR: &str = "secondary-\\";
 
-    /// Switch between the saved reading zoom and tablet writing zoom.
-    pub const WRITING_ZOOM: &str = "secondary-j";
-
     /// Every chord above, for the test that none of them is misspelled.
     ///
     /// Test-only on purpose: the interface names these chords one at a time, and a list nothing reads
     /// would be a list that drifts out of date. Only a test reads it, so only a test gets it.
     #[cfg(test)]
-    pub const ALL: [&str; 14] = [
+    pub const ALL: [&str; 13] = [
         UNDO,
         REDO,
         REDO_ALT,
@@ -57,7 +54,6 @@ pub mod chord {
         MARKED,
         CONTENTS,
         BAR,
-        WRITING_ZOOM,
     ];
 }
 

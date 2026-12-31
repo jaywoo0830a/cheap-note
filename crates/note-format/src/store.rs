@@ -93,7 +93,7 @@ use crate::error::{Error, Result, Variant};
 use crate::history::{Edit, History, HistoryUpdate};
 use crate::ink::{Bounds, Stroke};
 use crate::paper::{CanvasSize, CanvasStyle, FrameCap, MemoryMode, RuleSettings, RuleWeight};
-use crate::settings::{HighlighterWeight, InkPrediction, PenWeight, Settings};
+use crate::settings::{HighlighterWeight, PenWeight, Settings};
 
 /// The schema version this build writes, in `PRAGMA user_version`.
 ///
@@ -1220,8 +1220,7 @@ impl NoteStore {
     pub fn read_settings(&self, into: &mut Settings) -> Result<()> {
         let conn = &self.conn;
 
-        let ink_color = row_maybe(conn, "ink_color", colour_of)?;
-        into.ink_color = ink_color.unwrap_or(into.ink_color);
+        into.ink_color = row_value(conn, "ink_color", into.ink_color, colour_of)?;
         into.highlighter_color =
             row_value(conn, "highlighter_color", into.highlighter_color, colour_of)?;
         into.page_color = row_value(conn, "page_color", into.page_color, colour_of)?;
@@ -1246,18 +1245,7 @@ impl NoteStore {
         )?;
         into.vsync = row_value(conn, "vsync", into.vsync, flag_of)?;
         into.pen_jitter = row_value(conn, "pen_jitter", into.pen_jitter, flag_of)?;
-        // Existing notes already chose a pressure pen. A fresh store has no pen rows.
-        let fade = row_maybe(conn, "pressure_fades", flag_of)?;
-        into.pressure_fades = fade.unwrap_or(into.pressure_fades);
-        let new_pen = ink_color.is_none() && fade.is_none();
-        into.ballpoint = row_value(conn, "ballpoint", new_pen && into.ballpoint, flag_of)?;
-        into.sync_tip = row_value(conn, "sync_tip", into.sync_tip, flag_of)?;
-        into.ink_prediction = row_value(
-            conn,
-            "ink_prediction",
-            into.ink_prediction,
-            InkPrediction::from_label,
-        )?;
+        into.pressure_fades = row_value(conn, "pressure_fades", into.pressure_fades, flag_of)?;
         into.canvas_size = row_value(
             conn,
             "canvas_size",
@@ -1345,9 +1333,6 @@ impl NoteStore {
         put_row(&tx, "memory_mode", settings.memory_mode.label())?;
         put_flag(&tx, "vsync", settings.vsync)?;
         put_flag(&tx, "pen_jitter", settings.pen_jitter)?;
-        put_flag(&tx, "ballpoint", settings.ballpoint)?;
-        put_flag(&tx, "sync_tip", settings.sync_tip)?;
-        put_row(&tx, "ink_prediction", settings.ink_prediction.label())?;
         put_flag(&tx, "pressure_fades", settings.pressure_fades)?;
         put_row(&tx, "canvas_size", settings.canvas_size.label())?;
         let style = settings.canvas_style;
@@ -2454,9 +2439,6 @@ mod tests {
             vsync: false,
             pen_jitter: false,
             pressure_fades: false,
-            ballpoint: false,
-            ink_prediction: InkPrediction::Off,
-            sync_tip: false,
             canvas_size: CanvasSize::A5,
             canvas_style: CanvasStyle::Ruled,
             rules: RuleSettings {
@@ -2492,9 +2474,6 @@ mod tests {
             vsync: true,
             pen_jitter: true,
             pressure_fades: true,
-            ballpoint: true,
-            ink_prediction: InkPrediction::Ms6,
-            sync_tip: true,
             canvas_size: CanvasSize::Square,
             canvas_style: CanvasStyle::Grid,
             rules: RuleSettings::default(),
@@ -2535,36 +2514,6 @@ mod tests {
 
         cleanup(&ruled_path);
         cleanup(&grid_path);
-    }
-
-    #[test]
-    fn legacy_pen_settings_and_each_prediction_choice_survive_reopening() {
-        let (mut store, path) = store_for("pen-mode");
-        let mut read = Settings::default();
-        store.read_settings(&mut read).unwrap();
-        assert!(read.ballpoint);
-        assert_eq!(read.ink_prediction, InkPrediction::Ms4);
-        put_row(&store.conn, "ink_color", read.ink_color).unwrap();
-        let mut old_pen = Settings::default();
-        store.read_settings(&mut old_pen).unwrap();
-        assert!(!old_pen.ballpoint);
-        for fade in [true, false] {
-            put_flag(&store.conn, "pressure_fades", fade).unwrap();
-            let mut legacy = Settings::default();
-            store.read_settings(&mut legacy).unwrap();
-            assert!(!legacy.ballpoint);
-            assert_eq!(legacy.pressure_fades, fade);
-        }
-        for choice in InkPrediction::ALL {
-            read.ballpoint = true;
-            read.pressure_fades = false;
-            read.ink_prediction = choice;
-            store.set_settings(&read).unwrap();
-            let mut other = Settings::default();
-            store.read_settings(&mut other).unwrap();
-            assert_eq!(other, read);
-        }
-        cleanup(&path);
     }
 
     /// A flag written as `1` or `0` is read rather than refused — the note this app could not open.

@@ -1,4 +1,4 @@
-//! Machine preferences for the interface scale and tablet calibration.
+//! The one preference that belongs to the machine rather than to a note: the interface scale.
 //!
 //! ## Why this file exists
 //!
@@ -13,8 +13,7 @@
 //! `interface_scale` is [`ScaleStep::index()`], an integer from 0 to 6. It is deliberately not a
 //! percentage, a floating-point factor, or a platform's DPI: the index is stable, small, and
 //! cannot name a scale the interface does not have. The percentage is only
-//! what the chooser shows a person. `writing_zoom` is the optional zoom factor
-//! calibrated for the current tablet mapping.
+//! what the chooser shows a person.
 //!
 //! ## A file that cannot be read is not an error
 //!
@@ -61,7 +60,8 @@ pub struct Prefs {
     path: PathBuf,
     /// The interface scale, already checked against the steps this build has.
     scale: ScaleStep,
-    /// Optional tablet mapping and fields from other builds.
+    /// Fields this build does not know, kept so a newer build's preference is not lost when this
+    /// one saves the scale.
     rest: BTreeMap<String, Value>,
 }
 
@@ -98,49 +98,19 @@ impl Prefs {
         true
     }
 
-    /// A single mapping for this machine's current display and driver setup.
-    pub(crate) fn writing_zoom(&self) -> Option<f32> {
-        let zoom = self.rest.get("writing_zoom")?.as_f64()? as f32;
-        (crate::view::MIN_ZOOM..=crate::view::MAX_ZOOM)
-            .contains(&zoom)
-            .then_some(zoom)
-    }
-
-    /// Another window can change its calibration while this window is inactive.
-    pub(crate) fn refresh_writing_zoom(&mut self) -> bool {
-        let before = self.writing_zoom();
-        self.rest = File::read(&self.path).rest;
-        before != self.writing_zoom()
-    }
-
-    pub(crate) fn save_writing_zoom(&mut self, zoom: Option<f32>) -> Result<()> {
-        let mut file = File::read(&self.path);
-        if let Some(zoom) = zoom {
-            file.rest.insert("writing_zoom".into(), Value::from(zoom));
-        } else {
-            file.rest.remove("writing_zoom");
-        }
-        self.write(&file)?;
-        self.rest = file.rest;
-        Ok(())
-    }
-
     /// Writes the file: a temporary file and a rename, so a crash mid-write cannot leave half a
     /// preference behind.
     pub fn save(&self) -> Result<()> {
-        // Another window may have calibrated the tablet since we opened.
-        let mut file = File::read(&self.path);
-        file.interface_scale = self.scale.index();
-        self.write(&file)
-    }
-
-    fn write(&self, file: &File) -> Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
 
+        let file = File {
+            interface_scale: self.scale.index(),
+            rest: self.rest.clone(),
+        };
         let temporary = self.path.with_extension("json.tmp");
-        std::fs::write(&temporary, serde_json::to_string_pretty(file)?)?;
+        std::fs::write(&temporary, serde_json::to_string_pretty(&file)?)?;
         std::fs::rename(&temporary, &self.path)?;
         Ok(())
     }

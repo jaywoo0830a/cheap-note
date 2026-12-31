@@ -29,7 +29,6 @@ use gpui_kit::{
 
 mod footer;
 mod paper;
-mod tablet;
 mod tool_size;
 pub(super) use paper::PaperEditor;
 pub(super) use tool_size::SizePicker;
@@ -155,9 +154,6 @@ impl NoteApp {
                             && self.settings.canvas_style != CanvasStyle::Plain,
                         |bar| bar.child(self.rule_options(cx)),
                     )
-                    .when(self.panel == Panel::View, |bar| {
-                        bar.child(self.tablet_options(cx))
-                    })
                     .when(
                         self.settings.show_status && self.panel == Panel::View,
                         |bar| bar.child(self.status_details(layout, cx)),
@@ -441,48 +437,22 @@ impl NoteApp {
                 .child(self.tool_size_control(control, cx))
                 .child(toolbar_divider(cx.theme().border));
         }
-        if tool == Tool::Pen {
-            options = options
-                .child(setting_switch(
-                    "ballpoint",
-                    "Ballpoint",
-                    self.settings.ballpoint,
-                    cx,
-                    Self::set_ballpoint,
-                ))
-                .when(!self.settings.ballpoint, |row| {
-                    row.child(setting_switch(
-                        "pressure-fades",
-                        "Soft ink",
-                        self.settings.pressure_fades,
-                        cx,
-                        Self::set_pressure_fades,
-                    ))
-                })
-                .child(setting_switch(
-                    "sync-tip",
-                    "Tip sync",
-                    self.settings.sync_tip,
-                    cx,
-                    Self::set_sync_tip,
-                ))
-                .child(self.chooser(
-                    "chooser-prediction",
-                    "Predict",
-                    "Predictive ink",
-                    &self.prediction_select,
-                    rems(5.5),
-                    cx,
-                ))
-                .child(toolbar_divider(cx.theme().border));
-        }
-        options.child(self.colors(
+        options = options.child(self.colors(
             palette_colours(tool),
             Some(selected),
             true,
             cx,
             Self::choose_ink_color,
-        ))
+        ));
+        options
+            .child(toolbar_divider(cx.theme().border))
+            .child(setting_switch(
+                "pressure-fades",
+                "Soft ink",
+                self.settings.pressure_fades,
+                cx,
+                Self::set_pressure_fades,
+            ))
     }
 
     fn page_options(&self, cx: &mut Context<Self>) -> Div {

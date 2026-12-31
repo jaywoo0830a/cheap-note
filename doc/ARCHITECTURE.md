@@ -29,13 +29,6 @@ needs its own implementations. The shared crates can be tested independently wit
    holds a departing pose for up to 50 ms. The ink queue gets the exit immediately.
 3. `NoteApp` routes input to controls, gestures or the page. GPUI draws controls.
    AppKit moves the mouse image. Metal draws the tablet cursor with the ink.
-4. The pen captures ballpoint mode at contact. [Prediction](../crates/note-ui/src/app/prediction.rs)
-   extends only the frame's copy of an open pen stroke. A real sample can replace
-   a predicted point at the same point count, so Metal also checks the final point.
-5. Tip sync uses the last point of that display copy in logical window coordinates.
-   [Tablet calibration](../crates/note-ui/src/app/tablet.rs) consumes ruler strokes before
-   the ink model and stores the writing zoom in machine preferences. Switching to it
-   leaves the note's reading zoom intact.
 
 Keep interface scale, page zoom and pixel density separate. Control hit tests use
 physical client pixels. Strokes stay in page coordinates through pan and rotation.

@@ -48,8 +48,7 @@
 //! | `frame_cap` | a name: `60 Hz`, `144 Hz`, `180 Hz`, `240 Hz`, `360 Hz`, `Unlimited` |
 //! | `vsync` | a flag |
 //! | `pen_jitter` | a flag |
-//! | `ballpoint`, `pressure_fades`, `sync_tip` | flags |
-//! | `ink_prediction` | Off, 2 ms, 4 ms, 6 ms, or 8 ms |
+//! | `pressure_fades` | a flag |
 //! | `zoom` | a number, where `1.0` is the size the paper asks for |
 //! | `show_toolbar`, `show_status` | flags |
 //! | `export_dir` | a path, or no row at all |
@@ -369,42 +368,6 @@ fn millimetres_from_label(label: &str) -> Option<f32> {
     label.trim().strip_suffix("mm")?.trim().parse().ok()
 }
 
-/// How far the live pen preview may extend beyond the last measured point.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u8)]
-pub enum InkPrediction {
-    Off = 0,
-    Ms2 = 2,
-    #[default]
-    Ms4 = 4,
-    Ms6 = 6,
-    Ms8 = 8,
-}
-
-impl InkPrediction {
-    pub const ALL: [Self; 5] = [Self::Off, Self::Ms2, Self::Ms4, Self::Ms6, Self::Ms8];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::Ms2 => "2 ms",
-            Self::Ms4 => "4 ms",
-            Self::Ms6 => "6 ms",
-            Self::Ms8 => "8 ms",
-        }
-    }
-
-    pub fn from_label(label: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|setting| setting.label() == label)
-    }
-
-    pub fn milliseconds(self) -> u8 {
-        self as u8
-    }
-}
-
 /// Everything a note remembers: how its paper is set up, and how the pen in hand behaves.
 ///
 /// One struct, because there is one place these answers live — the note (see the module docs). The app
@@ -514,14 +477,6 @@ pub struct Settings {
     /// because the tremor is the price of the hardware and a stroke is the reader's own line. Only the two
     /// gestures — the sheet moving under a held modifier — are corrected.
     pub pen_jitter: bool,
-
-    /// Fix the width at contact and keep the selected colour fully opaque.
-    /// The pressure pen retains its own soft ink preference while inactive.
-    pub ballpoint: bool,
-    /// Applies only to the display copy of an open pen stroke.
-    pub ink_prediction: InkPrediction,
-    /// Draw the contact mark at the visible end of the open pen stroke.
-    pub sync_tip: bool,
 
     /// Whether a light touch lays a *pale* line as well as a thin one — the pencil's other half.
     ///
@@ -643,9 +598,6 @@ impl Default for Settings {
             // On: the tremor is the hardware's, not the reader's, and a gesture that showed it was showing
             // the hardware. See [`Settings::pen_jitter`].
             pen_jitter: true,
-            ballpoint: true,
-            ink_prediction: InkPrediction::default(),
-            sync_tip: true,
             // A light touch writes pale as well as thin: the pencil every hand already knows. See
             // [`Settings::pressure_fades`] for why it is a switch at all.
             pressure_fades: true,
@@ -1143,9 +1095,6 @@ mod tests {
             vsync: false,
             pen_jitter: false,
             pressure_fades: false,
-            ballpoint: false,
-            ink_prediction: InkPrediction::Off,
-            sync_tip: false,
             zoom: 2.0,
             zoom_locked: true,
             resample_spacing: 0.1,
@@ -1164,9 +1113,6 @@ mod tests {
         blank.to_shipped();
 
         let shipped = Settings::default();
-        assert!(blank.ballpoint);
-        assert!(blank.sync_tip);
-        assert_eq!(blank.ink_prediction, InkPrediction::Ms4);
         assert_eq!(blank.pen_width_mm, None);
         assert_eq!(blank.highlighter_width_mm, None);
 

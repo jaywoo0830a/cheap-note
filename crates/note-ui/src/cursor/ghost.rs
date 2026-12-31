@@ -122,8 +122,7 @@ impl State {
             && match self.screen.tool {
                 Tool::Eraser => self.screen.erase_radius <= MAX_MOUSE_RADIUS,
                 Tool::Highlighter => self.screen.nib_radius <= MAX_MOUSE_RADIUS,
-                Tool::Pen => !(self.screen.sync_tip && sample.phase.is_touching()),
-                Tool::Lasso => true,
+                Tool::Pen | Tool::Lasso => true,
             }
     }
 
@@ -677,46 +676,4 @@ mod motion_tests {
             assert!(s.motion.is_none());
         }
     }
-}
-
-#[test]
-fn tip_sync_handles_tablet_and_mouse_contact_without_changing_hover_or_eraser() {
-    let ghost = Ghost::new();
-    let mut screen = Screen {
-        suppressed: false,
-        sync_tip: true,
-        ..Screen::default()
-    };
-    ghost.set_screen(screen);
-    let mut r = Reading::at(Phase::Hover, Point::new(50., 60.));
-    let tip = Some([55., 63.]);
-    ghost.offer(&[r]);
-    assert!(ghost.mouse_mark().is_some());
-    r.phase = Phase::Down;
-    ghost.offer(&[r]);
-    assert!(ghost.mouse_mark().is_none());
-    let contact = ghost.mark().unwrap().at_ink_tip(tip);
-    assert_eq!(contact.cursor.position(), tip.unwrap());
-    assert_eq!(ghost.mark().unwrap().cursor.position(), [50., 60.]);
-    r.phase = Phase::Up;
-    ghost.offer(&[r]);
-    assert!(ghost.mouse_mark().is_some());
-    r.id = 1;
-    r.tilt = Some(Tilt::new(25., 45.));
-    r.phase = Phase::Hover;
-    ghost.offer(&[r]);
-    let hover = ghost.mark().unwrap();
-    assert_eq!(hover, hover.at_ink_tip(tip));
-    r.phase = Phase::Down;
-    ghost.offer(&[r]);
-    let preset = ghost.mark().unwrap();
-    let mut before = 0;
-    let mut after = 0;
-    preset.paint([0.; 2], 1., |_| before += 1);
-    preset.at_ink_tip(tip).paint([0.; 2], 1., |_| after += 1);
-    assert!(after > 0 && after < before);
-    screen.tool = Tool::Eraser;
-    ghost.set_screen(screen);
-    let eraser = ghost.mark().unwrap();
-    assert_eq!(eraser, eraser.at_ink_tip(tip));
 }

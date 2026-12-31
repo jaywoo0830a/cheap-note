@@ -1231,6 +1231,10 @@ impl NoteStore {
             into.highlighter_weight,
             HighlighterWeight::from_scale,
         )?;
+        into.pen_width_mm =
+            row_maybe(conn, "pen_width_mm", number_of)?.filter(|mm| Settings::PEN_MM.contains(mm));
+        into.highlighter_width_mm = row_maybe(conn, "highlighter_width_mm", number_of)?
+            .filter(|mm| Settings::HIGHLIGHTER_MM.contains(mm));
         into.grayscale_pages = row_value(conn, "grayscale_pages", into.grayscale_pages, flag_of)?;
         into.frame_cap = row_value(conn, "frame_cap", into.frame_cap, FrameCap::from_label)?;
         into.memory_mode = row_value(
@@ -1305,6 +1309,15 @@ impl NoteStore {
             "highlighter_weight",
             settings.highlighter_weight.scale(),
         )?;
+        for (key, width) in [
+            ("pen_width_mm", settings.pen_width_mm),
+            ("highlighter_width_mm", settings.highlighter_width_mm),
+        ] {
+            match width {
+                Some(mm) => put_row(&tx, key, mm)?,
+                None => drop_row(&tx, key)?,
+            }
+        }
         put_flag(&tx, "grayscale_pages", settings.grayscale_pages)?;
         put_row(&tx, "frame_cap", settings.frame_cap.label())?;
         put_row(&tx, "memory_mode", settings.memory_mode.label())?;
@@ -2390,6 +2403,8 @@ mod tests {
             page_color: 0xF5_F0_E6,
             pen_weight: PenWeight::Fine,
             highlighter_weight: HighlighterWeight::Fine,
+            pen_width_mm: Some(0.37),
+            highlighter_width_mm: Some(7.25),
             grayscale_pages: true,
             memory_mode: MemoryMode::Lean,
             frame_cap: FrameCap::Hz60,
@@ -2417,6 +2432,8 @@ mod tests {
             page_color: 0x20_20_24,
             pen_weight: PenWeight::Heavy,
             highlighter_weight: HighlighterWeight::Bold,
+            pen_width_mm: None,
+            highlighter_width_mm: None,
             grayscale_pages: false,
             memory_mode: MemoryMode::Room,
             frame_cap: FrameCap::Hz240,

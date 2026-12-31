@@ -3185,6 +3185,32 @@ fn the_band_is_as_wide_as_the_marker_in_hand() {
     }
 }
 
+#[test]
+fn custom_marker_uses_its_starting_width_at_every_pressure() {
+    let mut s = settings();
+    s.highlighter_width_mm = Some(6.25);
+    let expected = 6.25 * note_format::paper::PIXELS_PER_MM;
+    let mut ink = InkDocument::default();
+    ink.set_mode(Tool::Highlighter);
+    ink.consume(&[reading(7, Phase::Down, 10., 20., Some(0.1))], &id(), &s);
+    s.highlighter_width_mm = Some(2.0);
+    ink.consume(
+        &[
+            reading(7, Phase::Move, 50., 20., Some(1.)),
+            reading(7, Phase::Up, 60., 20., None),
+        ],
+        &id(),
+        &s,
+    );
+    let band = &ink.finished()[0];
+    assert!(band.points.len() >= 2);
+    assert!(band
+        .points
+        .iter()
+        .all(|point| (point.width - expected).abs() < 1e-4));
+    assert!((alpha_of(band.color) - HIGHLIGHTER_ALPHA).abs() < 0.01);
+}
+
 /// A highlight keeps the width it was laid at when the marker is changed afterwards.
 ///
 /// The reason the width is stamped per point rather than read from the setting at draw time: a note

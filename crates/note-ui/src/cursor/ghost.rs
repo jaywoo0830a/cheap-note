@@ -119,7 +119,11 @@ impl State {
 
     fn native_mouse(&self, sample: Reading) -> bool {
         Ghost::mouse(sample)
-            && (self.screen.tool != Tool::Eraser || self.screen.erase_radius <= MAX_MOUSE_RADIUS)
+            && match self.screen.tool {
+                Tool::Eraser => self.screen.erase_radius <= MAX_MOUSE_RADIUS,
+                Tool::Highlighter => self.screen.nib_radius <= MAX_MOUSE_RADIUS,
+                Tool::Pen | Tool::Lasso => true,
+            }
     }
 
     fn canvas_at(&self, now: Instant) -> Option<Reading> {
@@ -332,6 +336,26 @@ fn zooming_an_eraser_moves_a_large_mouse_cursor_to_the_canvas_and_back() {
     assert_eq!(ghost.mouse_mark(), Some(mouse));
     assert!(!ghost.canvas_cursor());
     assert!(ghost.mark().is_none());
+}
+
+#[test]
+fn oversized_marker_preview_does_not_allocate_a_native_mouse_bitmap() {
+    let ghost = Ghost::new();
+    ghost.offer(&[Reading::at(Phase::Hover, Point::new(120., 100.))]);
+    ghost.set_screen(Screen {
+        tool: Tool::Highlighter,
+        nib_radius: 90.,
+        suppressed: false,
+        ..Screen::default()
+    });
+    assert!(ghost.mouse_mark().is_none());
+    let mut right = 0.0f32;
+    ghost.mark().unwrap().paint_tip([120., 100.], 1., |tri| {
+        for v in tri {
+            right = right.max(v.position[0]);
+        }
+    });
+    assert_eq!(right, 210.);
 }
 
 #[test]

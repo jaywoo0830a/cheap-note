@@ -101,7 +101,7 @@ use serde::{Deserialize, Serialize};
 use crate::history::{Edit, History};
 use crate::pages::Quarters;
 use crate::paint::finite_or_one;
-use crate::settings::{HighlighterWeight, Settings};
+use crate::settings::Settings;
 
 /// The ink itself, from the format crate — and the geometry that is arithmetic over it.
 ///
@@ -364,52 +364,9 @@ pub enum Tool {
     Lasso,
 }
 
-/// How wide the highlighter's nib is when a note says nothing, in logical pixels.
-///
-/// Kept as the name the tests and the documentation use for "the shipped band"; the note's own answer
-/// is [`crate::settings::HighlighterWeight::width`], of which this is the plain one. Spelled out as
-/// [`crate::settings::HighlighterWeight::TIP`] rather than as `18.0`, so the two cannot drift apart.
-///
-/// `cfg(test)` because nothing in the app reads it any more: the band's width comes from the note
-/// (see [`is_band`] and the `Tool::Highlighter` branch of `consume`), and this is what those are
-/// checked against.
+/// Width of the default marker in page pixels.
 #[cfg(test)]
 pub const HIGHLIGHTER_WIDTH: f32 = crate::settings::HighlighterWeight::TIP;
-
-/// Whether a stroke is a highlighter's band rather than a pen's line.
-///
-/// The question a stroke being added to has to answer, because a band lays every point at one width and
-/// a pen's line follows the pressure — and the tool in hand cannot answer it, since the tool may have
-/// been changed since the stroke was begun.
-///
-/// Three things say it, and all three are about the stroke:
-///
-/// * its ink is translucent (a highlighter's colour is stamped with [`HIGHLIGHTER_ALPHA`]);
-/// * **its width is one of the marker's tips** ([`HighlighterWeight::ALL`]). This is what the check used
-///   to be — equality with one constant — and it is kept as a *set* now that the tip is a setting. It is
-///   the part that tells a band from the pencil: a fine pen is translucent too (see
-///   [`crate::settings::PenWeight::alpha`]), and its own width is a pen's size, not a marker's;
-/// * **its width has not moved**. A band whose points had drifted apart would be one the hand was
-///   shaping, which is the one thing a marker does not do to its line.
-fn is_band(stroke: &Stroke) -> bool {
-    if alpha_of(stroke.color) >= 1.0 {
-        return false;
-    }
-
-    let Some(first) = stroke.points.first() else {
-        return false;
-    };
-
-    let on_a_tip = HighlighterWeight::ALL
-        .iter()
-        .any(|weight| (first.width - weight.width()).abs() < 1e-3);
-
-    on_a_tip
-        && stroke
-            .points
-            .iter()
-            .all(|point| (point.width - first.width).abs() < 1e-3)
-}
 
 /// How much of the page a highlighter's stroke lets through: the alpha its colour is stamped with.
 ///
@@ -1340,7 +1297,7 @@ impl InkDocument {
                             Tool::Highlighter => {
                                 self.open_id = self.open_id.wrapping_add(1);
                                 self.open = Some(Stroke::new(
-                                    InkPoint::new(x, y, settings.highlighter_weight.width()),
+                                    InkPoint::new(x, y, settings.highlighter_width()),
                                     with_alpha(settings.highlighter_color, HIGHLIGHTER_ALPHA),
                                 ));
                             }
@@ -1499,6 +1456,7 @@ impl InkDocument {
                 stroke,
                 &mut self.stats,
                 Landing { alpha, x, y },
+                self.active_tool,
                 sample,
                 settings,
                 force,
@@ -1706,6 +1664,7 @@ impl InkDocument {
                     loop_stroke,
                     &mut self.stats,
                     Landing { alpha, x, y },
+                    Tool::Lasso,
                     sample,
                     settings,
                     false,
@@ -1733,6 +1692,7 @@ impl InkDocument {
                         &mut loop_stroke,
                         &mut self.stats,
                         Landing { alpha, x, y },
+                        Tool::Lasso,
                         sample,
                         settings,
                         true,
@@ -1818,6 +1778,7 @@ fn add_point(
     stroke: &mut Stroke,
     stats: &mut InkStats,
     landing: Landing,
+    tool: Tool,
     sample: &Reading,
     settings: &Settings,
     force: bool,
@@ -1839,26 +1800,14 @@ fn add_point(
             }
         }
     }
-    // The lift reports no applied force (`applied_pressure()` is `None` off the surface), so an existing
-    // point's width is reused rather than letting the stroke change width in its last pixel.
-    //
-    // A highlighter never follows the pressure at all: a marker has one tip, and a translucent band that thinned
-    // out under a light touch would show the writing through in stripes. Which of the two this is comes from the
-    // *stroke* rather than from the tool in hand, because a stroke knows what it was drawn with and the tool may
-    // have been changed since.
-    //
-    // Being translucent is *not* what makes it a highlighter. A fine pen is translucent too — it is the pencil,
-    // and a pencil that stopped answering pressure would be a thin marker (see `PenWeight::alpha`). What a
-    // highlighter has and a pen does not is a **width the hand does not move**: its points are all laid at the
-    // one tip's thickness, whatever that tip was chosen to be. See [`is_band`].
-    let fixed = is_band(stroke);
-
-    let width = if fixed {
+    // The tool is captured on pen down. A marker keeps its first width for
+    // the entire stroke, even if the selected size changes in the meantime.
+    let width = if tool == Tool::Highlighter {
         stroke
             .points
             .last()
             .map(|point| point.width)
-            .unwrap_or_else(|| settings.highlighter_weight.width())
+            .unwrap_or_else(|| settings.highlighter_width())
     } else {
         match sample.applied_pressure() {
             Some(_) => settings.width_for_pressure(sample.applied_pressure()),

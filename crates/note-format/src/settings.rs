@@ -37,6 +37,7 @@
 //! | `ink_color`, `highlighter_color`, `page_color` | whole numbers, `0xRRGGBB` |
 //! | `pen_weight` | a number: the multiplier on the nib's line (`0.3` … `2.25`) |
 //! | `highlighter_weight` | a number: the multiplier on the marker's tip (`0.5` … `2.0`) |
+//! | `pen_width_mm`, `highlighter_width_mm` | optional custom widths in millimetres |
 //! | `canvas_size` | a name: `A4`, `A5`, `Letter`, `Legal`, `Square`, `Wide` |
 //! | `canvas_style` | a name: `Plain`, `Ruled`, `Grid`, `Dots` |
 //! | `page_display_width` | a number: logical pixels |
@@ -118,7 +119,7 @@ pub enum PenWeight {
 }
 
 impl PenWeight {
-    /// Every weight the bar offers, in the order it offers them.
+    /// All weights supported by the file format, including older toolbar presets.
     pub const ALL: [PenWeight; 6] = [
         PenWeight::Needle,
         PenWeight::Fine,
@@ -409,6 +410,11 @@ pub struct Settings {
     /// written in a fat marker and one marked with a thin one are marked differently on purpose.
     pub highlighter_weight: HighlighterWeight,
 
+    /// Custom unpressured pen width and fixed marker width. The preset rows
+    /// remain readable by earlier versions of the app.
+    pub pen_width_mm: Option<f32>,
+    pub highlighter_width_mm: Option<f32>,
+
     /// The width a rendered PDF page is drawn at, in logical pixels.
     pub page_display_width: f32,
 
@@ -571,6 +577,8 @@ impl Default for Settings {
             // The marker the app has always drawn with: a band wide enough to sit under a line of
             // writing. Every highlight written before this was a setting is exactly this width.
             highlighter_weight: HighlighterWeight::Normal,
+            pen_width_mm: None,
+            highlighter_width_mm: None,
             // A4's own width at the application's scale, so the default sheet and the default
             // size agree: choosing the size that is already selected changes nothing.
             page_display_width: CanvasSize::A4.display_width(),
@@ -612,6 +620,17 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub const PEN_MM: std::ops::RangeInclusive<f32> = 0.05..=5.0;
+    pub const HIGHLIGHTER_MM: std::ops::RangeInclusive<f32> = 0.5..=30.0;
+
+    /// Width in page pixels for both the preview and the first point of a band.
+    pub fn highlighter_width(&self) -> f32 {
+        match self.highlighter_width_mm {
+            Some(mm) if Self::HIGHLIGHTER_MM.contains(&mm) => mm * crate::paper::PIXELS_PER_MM,
+            _ => self.highlighter_weight.width(),
+        }
+    }
+
     /// Page-space radius used by existing notes without an eraser setting.
     pub const DEFAULT_ERASE_RADIUS: f32 = 14.0;
 
@@ -672,7 +691,21 @@ impl Settings {
     /// the weight is a multiplier and not a width of its own — a marker is a fat pen at the lightest
     /// touch *and* at the heaviest, and it cannot invert the response.
     pub fn width_for_pressure(&self, pressure: Option<f32>) -> f32 {
-        let weight = self.pen_weight.scale();
+        let weight = match self.pen_width_mm {
+            Some(mm) if Self::PEN_MM.contains(&mm) => {
+                let width = mm * crate::paper::PIXELS_PER_MM;
+                if pressure.is_none() {
+                    return width;
+                }
+                let base = if self.no_pressure_width.is_finite() && self.no_pressure_width > 0.0 {
+                    self.no_pressure_width
+                } else {
+                    2.0
+                };
+                width / base
+            }
+            _ => self.pen_weight.scale(),
+        };
 
         match pressure {
             Some(pressure) => {
@@ -1041,6 +1074,8 @@ mod tests {
             page_color: 0xFF_F4_E0,
             pen_weight: PenWeight::Heavy,
             highlighter_weight: HighlighterWeight::Wide,
+            pen_width_mm: Some(0.63),
+            highlighter_width_mm: Some(8.25),
             page_display_width: 900.0,
             canvas_size: CanvasSize::A5,
             canvas_style: CanvasStyle::Grid,
@@ -1068,6 +1103,8 @@ mod tests {
         blank.to_shipped();
 
         let shipped = Settings::default();
+        assert_eq!(blank.pen_width_mm, None);
+        assert_eq!(blank.highlighter_width_mm, None);
 
         // Everything about the sheet, the pen and the view is back to what the app ships.
         assert_eq!(blank.canvas_size, shipped.canvas_size, "the sheet");

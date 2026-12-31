@@ -3,7 +3,7 @@
 
 use super::{
     palette_colours, swatch_button, tool_face, window_px, Confirmation, ControlPlace, NoteApp,
-    SwatchGeometry, WeightControl, PALETTE_TOOLS, STATUS_PILL_WIDTH,
+    SizeControl, SwatchGeometry, PALETTE_TOOLS, STATUS_PILL_WIDTH,
 };
 use crate::{
     canvas::PAPER_COLORS,
@@ -27,8 +27,9 @@ use gpui_kit::{
     *,
 };
 
-mod eraser;
 mod footer;
+mod tool_size;
+pub(super) use tool_size::SizePicker;
 
 /// Temporary view state, independent of note settings and the current tool.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -424,9 +425,9 @@ impl NoteApp {
             self.settings.ink_color
         };
         let mut options = h_flex();
-        if tool == Tool::Eraser {
+        if let Some(control) = SizeControl::of(tool) {
             options = options
-                .child(self.eraser_size_control(cx))
+                .child(self.tool_size_control(control, cx))
                 .child(toolbar_divider(cx.theme().border));
         }
         options = options.child(self.colors(
@@ -436,17 +437,6 @@ impl NoteApp {
             cx,
             Self::choose_ink_color,
         ));
-        if let Some(weight) = WeightControl::of(tool) {
-            let (id, label, state) = match weight {
-                WeightControl::Pen => ("chooser-pen", "Pen weight", &self.pen_select),
-                WeightControl::Marker => (
-                    "chooser-highlighter",
-                    "Highlighter width",
-                    &self.highlighter_select,
-                ),
-            };
-            options = options.child(self.chooser(id, weight.label(), label, state, rems(8.), cx));
-        }
         options
             .child(toolbar_divider(cx.theme().border))
             .child(setting_switch(

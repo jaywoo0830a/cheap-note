@@ -1,6 +1,6 @@
 //! Projected stylus and tool feedback shared by both native renderers.
 
-use super::{PenCursor, StylusVertex, NIB_ALPHA, NIB_RADIUS_MAX, NIB_RADIUS_MIN};
+use super::{PenCursor, StylusVertex, NIB_ALPHA, NIB_RADIUS_MIN};
 use crate::canvas::relative_luminance;
 use crate::ink::{Tool, HIGHLIGHTER_ALPHA};
 use crate::paint::finite_or_one;
@@ -30,7 +30,7 @@ impl Mark {
         };
         let radius = match tool {
             Tool::Pen => screen.nib_radius.clamp(NIB_RADIUS_MIN, 9.0),
-            Tool::Highlighter => screen.nib_radius.clamp(3.0, NIB_RADIUS_MAX),
+            Tool::Highlighter => screen.nib_radius.max(0.75),
             Tool::Eraser => screen.erase_radius,
             Tool::Lasso => 0.0,
         };
@@ -50,7 +50,7 @@ impl Mark {
 
     #[cfg(test)]
     pub(super) fn reach(unit: f32) -> f32 {
-        (super::stylus::MAX_REACH * finite_or_one(unit)).max(NIB_RADIUS_MAX) + 3.0
+        (super::stylus::MAX_REACH * finite_or_one(unit)).max(super::NIB_RADIUS_MAX) + 3.0
     }
 
     /// Both layers share the original subpixel input position in device pixels.

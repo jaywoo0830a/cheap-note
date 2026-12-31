@@ -301,6 +301,27 @@ fn the_settings_a_note_keeps_are_its_own() {
     assert_eq!(read, settings, "a note keeps every setting it is given");
 }
 
+#[test]
+fn custom_widths_survive_reopening_and_are_removed_when_presets_return() {
+    let (mut store, path) = note("custom-widths");
+    let mut s = Settings {
+        pen_width_mm: Some(0.37),
+        highlighter_width_mm: Some(6.25),
+        ..Settings::default()
+    };
+    store.set_settings(&s).unwrap();
+    drop(store);
+    let mut store = NoteStore::open(&path).unwrap();
+    let mut loaded = Settings::default();
+    store.read_settings(&mut loaded).unwrap();
+    assert_eq!(s, loaded);
+    s.pen_width_mm = None;
+    s.highlighter_width_mm = None;
+    store.set_settings(&s).unwrap();
+    store.read_settings(&mut loaded).unwrap();
+    assert_eq!(s, loaded);
+}
+
 /// A note that has never been told anything keeps the sheet that was already up.
 ///
 /// Reading a note's settings fills in only what the note actually says (see [`NoteStore::read_settings`]).

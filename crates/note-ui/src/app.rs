@@ -49,7 +49,7 @@ use crate::platform::{
 };
 use crate::prefs::Prefs;
 use crate::recent::{self, Recent};
-use crate::settings::{HighlighterWeight, PenWeight, Settings};
+use crate::settings::Settings;
 use crate::status_log::StatusLog;
 use crate::timing::{measure, Measurement, Timings};
 use crate::view::{Fit, Viewport};
@@ -934,35 +934,29 @@ fn palette_pick_answers(tool: Tool) -> bool {
     }
 }
 
-/// The one weight control the bar shows, or none at all (see [`NoteApp::sheet_row`]).
-///
-/// A pen's weight and a marker's width are the same question — how thick is the next stroke — asked of
-/// two different tools, so the row shows the one the tool in hand has an answer for. Both at once read
-/// as two settings of one pen, and a reader with the pen up is then choosing a marker they cannot see
-/// the effect of. The eraser and the lasso lay no ink, so neither offers a weight.
+/// The single measurement exposed by the active drawing tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WeightControl {
-    /// The pen's: `PenWeight`, as a multiplier on a line that answers pressure.
+enum SizeControl {
     Pen,
-    /// The marker's: `HighlighterWeight`, as the width of a band that does not.
     Marker,
+    Eraser,
 }
 
-impl WeightControl {
-    /// Which control the tool in hand offers, if any.
-    fn of(tool: Tool) -> Option<WeightControl> {
+impl SizeControl {
+    fn of(tool: Tool) -> Option<Self> {
         match tool {
-            Tool::Pen => Some(WeightControl::Pen),
-            Tool::Highlighter => Some(WeightControl::Marker),
-            Tool::Eraser | Tool::Lasso => None,
+            Tool::Pen => Some(Self::Pen),
+            Tool::Highlighter => Some(Self::Marker),
+            Tool::Eraser => Some(Self::Eraser),
+            Tool::Lasso => None,
         }
     }
 
-    /// What the bar calls it: the tool's name, because that is what the chooser beside it changes.
     fn label(self) -> &'static str {
         match self {
-            WeightControl::Pen => "Weight",
-            WeightControl::Marker => "Marker",
+            Self::Pen => "Weight",
+            Self::Marker => "Marker",
+            Self::Eraser => "Diameter",
         }
     }
 }
@@ -1340,17 +1334,7 @@ pub struct NoteApp {
     sheet_select: Entity<SelectState<Vec<String>>>,
     /// The bar's ruling chooser. Held for the same reason as [`NoteApp::sheet_select`].
     rule_select: Entity<SelectState<Vec<String>>>,
-    /// The bar's pen-weight chooser: the pen the note in hand is written with.
-    ///
-    /// Its labels are *built* rather than spelled out, because each one is the pen's thickness in millimetres
-    /// ([`PenWeight::describe`]) and that belongs to the note in hand: hence `String` rather than `&'static str`.
-    pen_select: Entity<SelectState<Vec<String>>>,
-    /// The bar's highlighter-weight chooser: how wide a band the marker in hand lays.
-    ///
-    /// The pen's chooser's twin, and built the same way — each box is the band's thickness in millimetres
-    /// ([`HighlighterWeight::describe`]) rather than a word.
-    highlighter_select: Entity<SelectState<Vec<String>>>,
-    eraser_input: Entity<InputState>,
+    tool_size: editor::SizePicker,
     /// The frame cap for reading and cursor hover.
     ///
     /// Not a display mode — see [`FrameCap`] — so it sits with the render options rather than with the
@@ -1446,35 +1430,7 @@ impl NoteApp {
             window,
             cx,
         );
-        let pen_select = choice_of(
-            // Each box carries the pen's thickness in millimetres rather than a name: a weight is a *word*, and what
-            // a person choosing a pen wants to know is how thick the line will be (see [`PenWeight::describe`]).
-            PenWeight::ALL
-                .iter()
-                .map(|weight| weight.describe(settings.no_pressure_width))
-                .collect::<Vec<String>>(),
-            PenWeight::ALL
-                .iter()
-                .position(|weight| *weight == settings.pen_weight),
-            window,
-            cx,
-        );
-
-        // The frame cap's labels are their own names — `60 Hz` and the rest — because the number *is* what
-        // a person choosing one wants to know.
-        let highlighter_select = choice_of(
-            // The marker's boxes are measurements too, for the pen's reason: what a person choosing a
-            // highlighter wants to know is how wide the band will be (see [`HighlighterWeight::describe`]).
-            HighlighterWeight::ALL
-                .iter()
-                .map(|weight| weight.describe())
-                .collect(),
-            HighlighterWeight::ALL
-                .iter()
-                .position(|weight| *weight == settings.highlighter_weight),
-            window,
-            cx,
-        );
+        let tool_size = editor::SizePicker::new(window, cx);
         let frame_select = choice_of(
             FrameCap::ALL
                 .iter()
@@ -1627,9 +1583,7 @@ impl NoteApp {
             _zoom_events,
             sheet_select,
             rule_select,
-            pen_select,
-            highlighter_select,
-            eraser_input: Self::new_eraser_input(window, cx),
+            tool_size,
             frame_select,
             pdf_quality_select,
             scale_select,
@@ -1657,18 +1611,6 @@ impl NoteApp {
             &app.rule_select,
             |_, label| CanvasStyle::from_label(label),
             Self::set_canvas_style,
-            cx,
-        );
-        Self::bind_chooser(
-            &app.pen_select,
-            |app, label| PenWeight::from_label(label, app.settings.no_pressure_width),
-            Self::set_pen_weight,
-            cx,
-        );
-        Self::bind_chooser(
-            &app.highlighter_select,
-            |_, label| HighlighterWeight::from_label(label),
-            Self::set_highlighter_weight,
             cx,
         );
         Self::bind_chooser(
@@ -3217,22 +3159,6 @@ impl NoteApp {
         self.finish_setting(cx);
     }
 
-    /// Changes how heavy the pen is.
-    fn set_pen_weight(&mut self, weight: PenWeight, cx: &mut Context<Self>) {
-        self.settings.pen_weight = weight;
-        self.finish_setting(cx);
-    }
-
-    /// Changes how wide the highlighter's band is.
-    ///
-    /// The pen's weight's twin, and one thing is shared with it: nothing already written changes. A band
-    /// carries the width it was laid at in its own points, so the highlights a note already has keep
-    /// their thickness when the marker in hand is made thinner (see [`crate::ink`]).
-    fn set_highlighter_weight(&mut self, weight: HighlighterWeight, cx: &mut Context<Self>) {
-        self.settings.highlighter_weight = weight;
-        self.finish_setting(cx);
-    }
-
     /// Shows or hides the whole top bar.
     ///
     /// The line the ghost is drawn below and the pointer gives way above is the bar's, so the two are
@@ -3292,7 +3218,13 @@ impl NoteApp {
             colour: self.ink_colour_in_hand(),
             dark_paper: relative_luminance(self.settings.page_color) <= 0.5,
             // Page zoom scales the ink independently of the toolbar.
-            nib_radius: nib_radius_for_width(self.nib_width() * self.view.zoom()),
+            nib_radius: match self.ink.mode() {
+                Tool::Highlighter => self.settings.highlighter_width() * self.view.zoom() * 0.5,
+                Tool::Pen => nib_radius_for_width(
+                    self.settings.width_for_pressure(Some(1.)) * self.view.zoom(),
+                ),
+                Tool::Eraser | Tool::Lasso => 0.,
+            },
             erase_radius: self.settings.eraser_radius() * self.view.zoom(),
             // The boxes drawn over the page, each with its own four edges, in physical pixels: the bar's,
             // the page pill's and the zoom pill's. The ghost draws everywhere else — the paper between
@@ -3310,16 +3242,6 @@ impl NoteApp {
             },
             suppressed: self.ghost_suppressed(),
         });
-    }
-
-    /// Maximum pen width or constant marker width in page coordinates.
-    /// Keep the preview steady as pressure changes during a stroke.
-    fn nib_width(&self) -> f32 {
-        match self.ink.mode() {
-            Tool::Highlighter => self.settings.highlighter_weight.width(),
-            Tool::Pen => self.settings.width_for_pressure(Some(1.0)),
-            Tool::Eraser | Tool::Lasso => 0.0,
-        }
     }
 
     /// The colour the next stroke will be written in: what the ghost cursor's mark is drawn in.
@@ -4347,6 +4269,7 @@ impl NoteApp {
 
         // Keep the current note's settings intact if the new PDF could not open.
         note.store_mut().set_settings(&settings)?;
+        self.tool_size.cancel();
         self.settings = settings;
         self.apply_vsync();
         self.view = view;
@@ -4859,6 +4782,12 @@ impl NoteApp {
     /// The note screen's keyboard: the way into the home screen, and Save.
     fn note_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        if self.tool_size.is_editing() {
+            if keystroke.key == "escape" {
+                self.cancel_tool_size(window, cx);
+            }
+            return;
+        }
 
         // The palette at the pen takes the keyboard while it is up: the arrows walk the ring, Enter
         // takes the colour the ring marks, Escape puts it away — and nothing else the keyboard means
@@ -5856,11 +5785,8 @@ impl NoteApp {
 
     /// Keeps the choosers showing what the note is actually written with.
     fn sync_choosers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (canvas_size, canvas_style, pen_weight) = (
-            self.settings.canvas_size,
-            self.settings.canvas_style,
-            self.settings.pen_weight,
-        );
+        let (canvas_size, canvas_style) = (self.settings.canvas_size, self.settings.canvas_style);
+        self.sync_tool_size(window, cx);
         let boxes = [
             (
                 self.sheet_select.clone(),
@@ -5869,14 +5795,6 @@ impl NoteApp {
             (
                 self.rule_select.clone(),
                 chosen_index(&CanvasStyle::ALL, canvas_style),
-            ),
-            (
-                self.pen_select.clone(),
-                chosen_index(&PenWeight::ALL, pen_weight),
-            ),
-            (
-                self.highlighter_select.clone(),
-                chosen_index(&HighlighterWeight::ALL, self.settings.highlighter_weight),
             ),
             (
                 self.frame_select.clone(),
@@ -5912,15 +5830,6 @@ impl NoteApp {
         let typing = self.zoom_input.read(cx).focus_handle(cx).is_focused(window);
         if !typing {
             self.show_zoom(window, cx);
-        }
-        if self.ink.mode() == Tool::Eraser
-            && !self
-                .eraser_input
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
-        {
-            self.show_eraser_size(window, cx);
         }
     }
 
@@ -6160,7 +6069,7 @@ fn choice(
 /// A chooser over labels that are *built* rather than spelled out in the source.
 ///
 /// The pen's chooser needs this because each of its labels carries a number that belongs to the note in hand (see
-/// [`PenWeight::describe`]), so the strings are owned rather than `&'static`. Every chooser is built this way —
+/// [`crate::settings::PenWeight::describe`]), so the strings are owned rather than `&'static`. Every chooser is built this way —
 /// the state's item type is one thing rather than one per label flavour — so a fixed-label chooser simply hands
 /// its labels through [`choice`].
 fn choice_of(

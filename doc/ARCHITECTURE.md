@@ -12,7 +12,7 @@
 | Drawing reuse and transforms | [InkState](../crates/note-ui/src/ink_layer/plan.rs) and its [tests](../crates/note-ui/src/ink_layer/plan/tests.rs) |
 | GPU buffers, textures and presentation | [Metal surface](../apps/macos/src/platform/metal.rs) |
 | Controls and shortcuts | [NoteApp](../crates/note-ui/src/app.rs), [layout](../crates/note-ui/src/design) and [bindings](../crates/note-ui/src/keys.rs) |
-| PDF rendering and caching | [PDF cache](../crates/note-ui/src/pdf.rs), [adaptive quality](../crates/note-ui/src/app/pdf_quality.rs) and [PDFium bindings](../crates/note-ui/src/pdfium) |
+| PDF rendering and caching | [PDF cache](../crates/note-ui/src/pdf.rs), [page image storage](../crates/note-ui/src/ink_layer/image.rs), [adaptive quality](../crates/note-ui/src/app/pdf_quality.rs) and [PDFium bindings](../crates/note-ui/src/pdfium) |
 | Local saves and portable archives | [NoteWriter and export](../crates/note-format/src/note.rs), [SQLite store](../crates/note-format/src/store.rs) and [stroke encoding](../crates/note-format/src/chunk.rs) |
 | Server transfers and conflicts | [Cloud state](../crates/note-ui/src/app/cloud.rs) and [API client](../crates/note-ui/src/app/cloud/api.rs) |
 

@@ -20,7 +20,9 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{Hsla, RenderImage};
+use super::PageImage;
+use gpui_kit::Hsla;
+use std::rc::Rc;
 
 use crate::ink::{Bounds, InkTransform, Stroke};
 use crate::pages::Quarters;
@@ -78,9 +80,8 @@ impl Fill {
 /// they are placed.
 #[derive(Clone, Debug)]
 pub struct Page {
-    /// The bitmap, in BGRA rows ordered top-down. Uploaded when [`RenderImage::id`] changes and kept
-    /// until it does — a page is rasterised when the zoom asks for a different width, not per frame.
-    pub image: Arc<RenderImage>,
+    /// Shared with the document cache, including after the first GPU upload.
+    pub image: Rc<PageImage>,
     /// Where the page is drawn, in logical window pixels.
     pub rect: Rect,
 }

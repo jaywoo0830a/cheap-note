@@ -35,8 +35,6 @@ tempfile = "3"
 thiserror = "=2.0.21"
 # Ergonomic error propagation at the application boundary.
 anyhow = "=1.0.104"
-# Raw pixel buffers, used to hand a rendered PDF page to GPUI's image pipeline.
-image = { version = "0.25", default-features = false }
 
 # A work-stealing pool for the one operation that is big enough to want one: rebuilding a page's
 # outlines when a zoom crosses a detail rung (`InkDocument::build_detail`). The same crate and the

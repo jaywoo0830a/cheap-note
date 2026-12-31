@@ -1,36 +1,15 @@
-//! PDF pages, rendered by Pdfium and handed to GPUI as images.
-//!
-//! ## Why the Pdfium handle is leaked
-//!
-//! `pdfium-render`'s `PdfDocument<'a>` borrows the `Pdfium` that opened it, so storing both in
-//! one struct would be a self-reference. The `Pdfium` handle is a tiny wrapper over a
-//! process-wide library binding that lives for the whole process anyway, so the app leaks it
-//! once (`Box::leak`) and keeps the document as `PdfDocument<'static>`. This is the documented
-//! shape of the problem — a self-referential struct — and leaking is the one safe way out of
-//! it that does not need `unsafe`.
-//!
-//! ## The two coordinate systems
-//!
-//! A page has a size in **PDF points** (1/72 inch) and a size in **bitmap pixels** once it is
-//! rendered. The app draws the bitmap at a chosen logical width, so both are kept: the point
-//! size decides the aspect ratio at any display width, and the pixel size decides how sharp the
-//! bitmap is.
-//!
-//! ## Colour order
-//!
-//! Pdfium renders into a BGRA buffer, and GPUI's renderer uploads BGRA. Requesting Pdfium's
-//! *native* byte order (`set_reverse_byte_order(false)`) means the rendered bytes can be handed
-//! to GPUI untouched — no per-pixel conversion on the way to the screen.
+//! Page rendering and eviction. Cached pages share one image with the
+//! canvas, including the native texture after a successful upload.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::RenderImage;
+use crate::ink_layer::PageImage;
 
 use crate::error::{AppError, Result};
-use crate::pages::{swaps_axes, Quarters};
-use crate::pdfium::{Document, OutlineEntry, Pixels, RenderJob};
+use crate::pages::Quarters;
+use crate::pdfium::{Document, OutlineEntry, RenderJob};
 use note_format::mapped::MappedBytes;
 use note_format::paper::MemoryMode;
 
@@ -65,7 +44,7 @@ pub struct PageKey {
     pub page: usize,
     /// The bitmap width, quantised onto the quality ladder.
     pub pixels: u32,
-    /// The page's own rotation, in quarter turns clockwise.
+    /// The reader's rotation, in quarter turns clockwise.
     pub rotation: u8,
     /// Whether annotations are drawn *into* the page bitmap.
     pub annotations: bool,
@@ -135,30 +114,17 @@ impl PdfStats {
     }
 }
 
-/// A page that has been rendered to a bitmap GPUI can draw.
-///
-/// The bitmap's own pixel size is not stored: GPUI scales the image to the bounds it is painted
-/// into, so the only size the app needs from the page is its aspect ratio, which the point size
-/// already carries.
+/// The cached image and the document geometry used to display it.
 #[derive(Clone)]
 pub struct RenderedPage {
     /// The rendered bitmap.
-    pub image: Arc<RenderImage>,
+    pub image: Rc<PageImage>,
     /// The page's width in PDF points, as the *document* has it — which already has the page's own
     /// `/Rotate` in it, because Pdfium reports a page's size the way it draws it (`/Rotate 90` on an
     /// A4 page answers `842 × 595`). It is the size the *reader's* turn is not in yet.
     pub point_width: f32,
     /// The page's height in PDF points, likewise.
     pub point_height: f32,
-    /// The width this bitmap was actually rendered at, in pixels.
-    ///
-    /// The requested width when the cache had it, and a *different* one when this is standing in
-    /// for a rung that is not ready yet: the caller compares the two to know whether what it is
-    /// drawing is the real thing.
-    ///
-    /// The width of the *drawn* page, so it is the width a page the reader has turned is drawn at (see
-    /// [`RenderedPage::display_size`]) and matches the bitmap Pdfium produced for that turn.
-    pub pixels: u32,
     /// How far the reader has turned the page, in quarter turns clockwise.
     ///
     /// The *reader's* turn and not the sum: a page's own `/Rotate` is already in `point_width` and
@@ -196,8 +162,7 @@ pub struct PageRequest {
     pub page: usize,
     /// The bitmap width, in pixels, on the quality ladder. The width of the page *as it is drawn*.
     pub pixels: u32,
-    /// Which way up the reader has this page, in quarter turns clockwise. The page's own `/Rotate`
-    /// belongs to the document and is added to this where the key is made and the render started.
+    /// PDFium applies the intrinsic rotation before this turn.
     pub rotation: Quarters,
     /// Whether annotations are drawn into the bitmap.
     pub annotations: bool,
@@ -242,26 +207,10 @@ impl PageRequest {
     }
 }
 
-/// What one cached bitmap weighs: its pixels, four bytes each.
-///
-/// The height is derived from the point size at the turn the bitmap was rendered at: the same relation
-/// [`crate::pdfium::RenderJob`] sizes the bitmap with, which is what keeps this a budget rather than a
-/// guess.
+/// Count actual rows, including padding and single-channel grayscale.
 fn weight(page: &RenderedPage) -> u64 {
-    let width = page.pixels as u64;
-    let (point_width, point_height) = if swaps_axes(page.rotation) {
-        (page.point_height, page.point_width)
-    } else {
-        (page.point_width, page.point_height)
-    };
-
-    let height = if point_width > 0.0 {
-        (width as f32 * point_height / point_width) as u64
-    } else {
-        width
-    };
-
-    width * height * 4
+    let layout = page.image.layout();
+    (layout.stride * layout.height) as u64
 }
 
 /// How far apart two rungs of the ladder are, as a ratio.
@@ -316,8 +265,6 @@ pub struct PdfDocumentView {
     /// exceed — the eviction path is the one piece of a cache that is never exercised by the code
     /// that is trying to avoid evicting.
     budget: u64,
-    /// Each page's rotation in quarter turns clockwise, read once and remembered.
-    rotations: Vec<u8>,
     /// What rasterising has cost and what the cache has saved.
     stats: PdfStats,
     /// The document's own table of contents, read once when it was opened.
@@ -370,7 +317,6 @@ impl Default for PdfDocumentView {
             order: Vec::new(),
             document_id: 0,
             budget: CACHE_BUDGET_BYTES,
-            rotations: Vec::new(),
             stats: PdfStats::default(),
             outline: Vec::new(),
         }
@@ -403,6 +349,14 @@ impl PdfDocumentView {
         render_pixel_width: u32,
         budget: u64,
     ) -> Result<Self> {
+        let mut view = Self::open_document(name, bytes, budget)?;
+        view.render_page(PageRequest::new(0, render_pixel_width))?;
+        Ok(view)
+    }
+
+    /// Load metadata without rasterising the cover. The editor first resolves
+    /// the saved note page, which may be rotated, reordered or a blank insert.
+    pub fn open_document(name: String, bytes: MappedBytes, budget: u64) -> Result<Self> {
         let mut view = PdfDocumentView {
             document: Some(Document::open(name, bytes)?),
             budget,
@@ -422,10 +376,6 @@ impl PdfDocumentView {
             .map(|document| document.outline())
             .unwrap_or_default();
 
-        // Render the first page now, so an open PDF shows something other than a blank page. This
-        // is the one blocking render left in the app, and it is deliberate: the frame that follows
-        // an open has nothing to show until it has happened.
-        view.render_page(PageRequest::new(0, render_pixel_width))?;
         Ok(view)
     }
 
@@ -480,7 +430,7 @@ impl PdfDocumentView {
     /// This is what a frame calls, and it must never block on Pdfium: the frame gets the exact
     /// bitmap if the cache has it, and otherwise the *nearest* rung of the ladder already rendered
     /// for this page — a coarser one, usually, which is a slightly soft page in the next frame
-    /// instead of a blank one for twenty milliseconds. `RenderedPage::pixels` says which of the two
+    /// instead of a blank one for twenty milliseconds. The image layout says which of the two
     /// happened, so the caller can tell whether it is looking at the real thing.
     ///
     /// A miss is *recorded* here but nothing is scheduled: what is missing is
@@ -488,7 +438,7 @@ impl PdfDocumentView {
     pub fn page_for_frame(&mut self, request: PageRequest) -> Option<RenderedPage> {
         let key = self.key_for(request)?;
 
-        // Cloned before the counters move: a `RenderedPage` is an `Arc` and two floats, and the
+        // Cloned before the counters move: a `RenderedPage` is an `Rc` and geometry, and the
         // alternative is holding a borrow of the map across a mutation of its owner.
         if let Some(cached) = self.cache.get(&key).cloned() {
             self.stats.hits += 1;
@@ -569,7 +519,7 @@ impl PdfDocumentView {
                     return Progress::Unfinished;
                 };
 
-                match self.page_from_job(&render.job, render.request) {
+                match self.page_from_job(render.job, render.request) {
                     Ok(page) => {
                         self.stats.rendered += 1;
                         self.insert(key, page);
@@ -610,34 +560,20 @@ impl PdfDocumentView {
         self.render.as_ref().map(|render| render.request)
     }
 
-    /// Turns a finished job's pixels into a page the frames can draw.
-    ///
-    /// The pixels are taken as they are when they can be: a colour page's buffer is the one Pdfium
-    /// drew into, and taking it whole avoids a second buffer of a page's size existing at once —
-    /// which is the peak the external-buffer path is for. The renderer's own image type owns a
-    /// `Vec`, so the bytes are handed over rather than shared past this point; what the external
-    /// buffer removes is Pdfium's allocation, and with it the moment when a page's pixels exist twice.
-    fn page_from_job(&self, job: &RenderJob, request: PageRequest) -> Result<RenderedPage> {
-        let (width, height, pixels): (u32, u32, Pixels) = job
-            .pixels()
+    fn page_from_job(&self, job: RenderJob, request: PageRequest) -> Result<RenderedPage> {
+        let image = job
+            .into_image()
             .ok_or_else(|| AppError::Pdf(String::from("the rendered page had no pixels")))?;
-
+        let layout = image.layout();
+        let width = layout.width as u32;
         let (point_width, point_height) = self
             .page_point_size(request.page)
-            .unwrap_or((width as f32, height as f32));
-
-        let buffer =
-            image::RgbaImage::from_raw(width, height, pixels.into_vec()).ok_or_else(|| {
-                AppError::Pdf(String::from(
-                    "the rendered page did not match the buffer size Pdfium reported",
-                ))
-            })?;
+            .unwrap_or((width as f32, layout.height as f32));
 
         Ok(RenderedPage {
-            image: Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])),
+            image: Rc::new(image),
             point_width,
             point_height,
-            pixels: width,
             rotation: request.rotation,
         })
     }
@@ -688,20 +624,25 @@ impl PdfDocumentView {
         self.cache.clear();
     }
 
+    /// Keep only the image in use by an inactive but still visible window.
+    pub fn retain_visible(&mut self, visible: Option<&Rc<PageImage>>) {
+        self.trim(0, visible);
+    }
+
     /// Evict old bitmaps immediately, keeping a visible page as a placeholder
     /// even if that single image exceeds the new target. Inserting its
     /// replacement makes the old one eligible for eviction again.
-    pub fn set_budget(&mut self, bytes: u64, visible: Option<gpui_kit::ImageId>) {
+    pub fn set_budget(&mut self, bytes: u64, visible: Option<&Rc<PageImage>>) {
         self.budget = bytes;
-        self.trim(visible);
+        self.trim(bytes, visible);
     }
 
-    fn trim(&mut self, protected: Option<gpui_kit::ImageId>) {
-        while self.stats.bytes > self.budget {
+    fn trim(&mut self, target: u64, protected: Option<&Rc<PageImage>>) {
+        while self.stats.bytes > target {
             let Some(index) = self.order.iter().position(|key| {
-                self.cache
-                    .get(key)
-                    .is_none_or(|page| Some(page.image.id) != protected)
+                self.cache.get(key).is_none_or(|page| {
+                    !protected.is_some_and(|image| Rc::ptr_eq(image, &page.image))
+                })
             }) else {
                 break;
             };
@@ -742,48 +683,18 @@ impl PdfDocumentView {
     /// served for a request that asked for something else, and every such failure is a quiet one (see
     /// [`PageKey`]).
     ///
-    /// The rotation in the key is the *drawn* rotation — the page's own `/Rotate` and the reader's
-    /// turn, added — and reading the page's own is a Pdfium call: cheap, but not free, and it does not
-    /// change under the app's feet, so it is read once per page and remembered.
-    fn key_for(&mut self, request: PageRequest) -> Option<PageKey> {
+    /// The intrinsic rotation belongs to the immutable document page. Reading
+    /// it for a key would load that page twice. Only the reader's turn varies.
+    fn key_for(&self, request: PageRequest) -> Option<PageKey> {
         self.document.as_ref()?;
-
         Some(PageKey {
             document: self.document_id,
             page: request.page,
             pixels: request.pixels.max(1),
-            rotation: self
-                .effective_rotation(request.page, request.rotation)
-                .into(),
+            rotation: request.rotation.turns(),
             annotations: request.annotations,
             colour: request.colour,
         })
-    }
-
-    /// Which way up a page is drawn: the document's own rotation for it, and the reader's turn, added.
-    ///
-    /// One place, because the same answer is needed three times — by the cache key, by the render, and
-    /// by the sheet the app lays out — and two ways of adding them is a page drawn one way up, cached
-    /// as another, and laid out as a third.
-    fn effective_rotation(&mut self, page: usize, turns: Quarters) -> Quarters {
-        Quarters::from_turns(self.rotation_of(page) as i32 + turns.turns() as i32)
-    }
-
-    /// The rotation of a page, in quarter turns clockwise, remembered after the first read.
-    fn rotation_of(&mut self, index: usize) -> u8 {
-        if let Some(rotation) = self.rotations.get(index) {
-            return *rotation;
-        }
-
-        let rotation = self
-            .document
-            .as_ref()
-            .map(|document| document.page_rotation(index))
-            .unwrap_or(0);
-
-        self.rotations.resize(index + 1, 0);
-        self.rotations[index] = rotation;
-        rotation
     }
 
     /// Marks a key as the most recently used.
@@ -799,7 +710,7 @@ impl PdfDocumentView {
         self.touch(key);
 
         let bytes = weight(&page);
-        let image = page.image.id;
+        let image = Rc::clone(&page.image);
         if let Some(previous) = self.cache.insert(key, page) {
             self.stats.bytes = self.stats.bytes.saturating_sub(weight(&previous));
         }
@@ -807,7 +718,7 @@ impl PdfDocumentView {
 
         // The last key is never evicted: it is the one that was just asked for, and dropping it
         // would mean a cache that cannot hold even the bitmap whose render it just paid for.
-        self.trim(Some(image));
+        self.trim(self.budget, Some(&image));
     }
 
     /// Find a placeholder for the requested page with matching drawing options.

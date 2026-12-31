@@ -199,8 +199,8 @@ fn written_once(name: &str, build: fn() -> Vec<u8>) -> Option<PathBuf> {
 ///
 /// The pixels are BGRA, which is why the channels are named rather than indexed as RGB.
 fn pixel(page: &RenderedPage, x: u32, y: u32) -> (u8, u8, u8, u8) {
-    let bytes = page.image.as_bytes(0).expect("the page has pixels");
-    let stride = page.pixels as usize * 4;
+    let bytes = page.image.pixels();
+    let stride = page.image.layout().stride;
     let offset = y as usize * stride + x as usize * 4;
 
     (
@@ -239,7 +239,7 @@ fn a_document_opens_from_memory() {
     let page = view
         .render_page(PageRequest::new(0, 200))
         .expect("the page renders");
-    assert_eq!(page.pixels, 200, "the rung it was asked for");
+    assert_eq!(page.image.layout().width, 200, "the rung it was asked for");
     assert!(page.point_height > page.point_width, "A4 is portrait");
 }
 
@@ -317,8 +317,8 @@ fn a_zoom_step_returns_to_a_cached_rung() {
         rendered,
         "a rung already rasterised must not be rasterised again"
     );
-    assert_eq!(first.pixels, 1_024);
-    assert_eq!(second.pixels, 1_536);
+    assert_eq!(first.image.layout().width, 1_024);
+    assert_eq!(second.image.layout().width, 1_536);
 }
 
 /// The frame path never rasterises, whatever it is asked for.
@@ -342,7 +342,11 @@ fn the_frame_path_never_rasterises() {
         .page_for_frame(wanted)
         .expect("the cached rung stands in");
 
-    assert_eq!(page.pixels, 1_024, "a placeholder, not the rung asked for");
+    assert_eq!(
+        page.image.layout().width,
+        1_024,
+        "a placeholder, not the rung asked for"
+    );
     assert!(
         view.plan(wanted).is_some(),
         "and the rung asked for is owed"
@@ -382,7 +386,7 @@ fn the_least_recently_used_bitmap_goes_first() {
     let newest = view
         .render_page(PageRequest::new(0, 400))
         .expect("the newest rung");
-    assert_eq!(newest.pixels, 400, "the bitmap in use stays");
+    assert_eq!(newest.image.layout().width, 400, "the bitmap in use stays");
     assert!(
         view.stats().bytes <= view.budget + weight(&newest),
         "the budget is held, but for the one bitmap that is in use: {} bytes",
@@ -432,6 +436,84 @@ fn lowering_the_budget_drops_what_does_not_fit() {
 }
 
 #[test]
+fn a_gray_page_uses_one_channel_and_a_side_by_side_book_retains_only_it() {
+    let _pdfium = exclusive();
+    if !crate::pdfium::available() {
+        eprintln!("skipping: PDFium is unavailable");
+        return;
+    }
+    let mut pdf = PdfDocumentView::open_document(
+        "study.pdf".into(),
+        MappedBytes::solid(a_page_with_rectangles()),
+        CACHE_BUDGET_BYTES,
+    )
+    .unwrap();
+    assert_eq!(pdf.rasterised(), 0);
+    let request = PageRequest::new(0, 300);
+    let gray = pdf.render_page(request.grayscale(true)).unwrap();
+    let color = pdf.render_page(request).unwrap();
+    assert_eq!(weight(&color), weight(&gray) * 4);
+    assert!(gray.image.pixels()[63 * 300 + 35] < 40);
+    assert!(gray.image.pixels()[63 * 300 + 70] > 240);
+    assert_eq!(pdf.cache_len(), 2);
+    pdf.retain_visible(Some(&gray.image));
+    assert_eq!(pdf.cache_len(), 1);
+    assert_eq!(pdf.stats().bytes, weight(&gray));
+    assert_eq!(pdf.plan(request.grayscale(true)), None);
+    assert_eq!(pdf.budget(), CACHE_BUDGET_BYTES);
+    pdf.retain_visible(None);
+    assert_eq!(pdf.cache_len(), 0);
+}
+
+#[test]
+fn a_complex_page_keeps_the_same_output_through_real_pdfium_pauses() {
+    let _pdfium = exclusive();
+    if !crate::pdfium::available() {
+        eprintln!("skipping: PDFium is unavailable");
+        return;
+    }
+    let mut content = String::from("0 g\n");
+    for n in 0..2500 {
+        content.push_str(&format!("{} {} 1 1 re f\n", 2 * (n % 50), 2 * (n / 50)));
+    }
+    let bytes = a_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".into(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}endstream",
+            content.len()
+        ),
+    ]);
+    let mut pdf = PdfDocumentView::open_document(
+        "dense.pdf".into(),
+        MappedBytes::solid(bytes),
+        CACHE_BUDGET_BYTES,
+    )
+    .unwrap();
+    let request = PageRequest::new(0, 300);
+    pdf.begin(request).unwrap();
+    assert_eq!(pdf.advance(Duration::from_nanos(1)), Progress::Unfinished);
+    pdf.abandon();
+    pdf.begin(request).unwrap();
+    assert_eq!(pdf.advance(Duration::from_nanos(1)), Progress::Unfinished);
+    let mut paused = 1;
+    loop {
+        match pdf.advance(Duration::from_nanos(1)) {
+            Progress::Unfinished => paused += 1,
+            Progress::Finished => break,
+            Progress::Failed(message) => panic!("{message}"),
+        }
+        assert!(paused < 10000);
+    }
+    let sliced = pdf.render_page(request).unwrap();
+    pdf.discard_bitmaps();
+    let whole = pdf.render_page(request).unwrap();
+    assert!(whole.image.pixels().contains(&0));
+    assert_eq!(&*sliced.image.pixels(), &*whole.image.pixels());
+}
+
+#[test]
 fn pressure_keeps_the_visible_bitmap_until_the_smaller_one_is_ready() {
     let _pdfium = exclusive();
     let Some(path) = a_one_page_pdf() else {
@@ -442,32 +524,38 @@ fn pressure_keeps_the_visible_bitmap_until_the_smaller_one_is_ready() {
     let large = PageRequest::new(0, 3456);
     let small = PageRequest::new(0, 1536);
     let visible = pdf.page_for_frame(large).unwrap();
-    let bookmark = Arc::downgrade(&visible.image);
-    let id = visible.image.id;
-    drop(visible);
+    let bookmark = Rc::downgrade(&visible.image);
+
     // An unrelated, newer image must not displace the page still on screen.
     pdf.render_page(PageRequest::new(0, 1024)).unwrap();
     let before = pdf.rasterised();
-    pdf.set_budget(32 * 1024 * 1024, Some(id));
+    pdf.set_budget(32 * 1024 * 1024, Some(&visible.image));
     assert_eq!(pdf.cache_len(), 1);
-    assert_eq!(pdf.page_for_frame(large).unwrap().image.id, id);
+    assert!(Rc::ptr_eq(
+        &pdf.page_for_frame(large).unwrap().image,
+        &visible.image
+    ));
     assert_eq!(pdf.plan(large), None);
     assert_eq!(pdf.rasterised(), before);
 
-    pdf.set_budget(16 * 1024 * 1024, Some(id));
-    assert_eq!(pdf.page_for_frame(small).unwrap().image.id, id);
+    pdf.set_budget(16 * 1024 * 1024, Some(&visible.image));
+    assert!(Rc::ptr_eq(
+        &pdf.page_for_frame(small).unwrap().image,
+        &visible.image
+    ));
+    drop(visible);
     assert_eq!(pdf.plan(small), Some(small));
     let smaller = pdf.render_page(small).unwrap();
-    assert_eq!(smaller.pixels, 1536);
+    assert_eq!(smaller.image.layout().width, 1536);
     assert_eq!(pdf.stats().bytes, weight(&smaller));
     assert!(pdf.stats().bytes <= pdf.budget());
     assert!(bookmark.upgrade().is_none());
 
-    pdf.set_budget(CACHE_BUDGET_BYTES, Some(smaller.image.id));
-    assert_eq!(
-        pdf.page_for_frame(large).unwrap().image.id,
-        smaller.image.id
-    );
+    pdf.set_budget(CACHE_BUDGET_BYTES, Some(&smaller.image));
+    assert!(Rc::ptr_eq(
+        &pdf.page_for_frame(large).unwrap().image,
+        &smaller.image
+    ));
     assert_eq!(pdf.plan(large), Some(large));
     assert_eq!(pdf.rasterised(), before + 1);
 }
@@ -490,7 +578,7 @@ fn hidden_pages_release_bitmaps_and_jobs_but_can_resume() {
     assert_eq!(pdf.stats().cancelled, 1);
     assert_eq!(pdf.budget(), budget);
     assert!(pdf.is_loaded());
-    assert_eq!(pdf.render_page(request).unwrap().pixels, 1536);
+    assert_eq!(pdf.render_page(request).unwrap().image.layout().width, 1536);
 }
 
 /// A budget large enough for everything drops nothing.
@@ -556,7 +644,8 @@ fn a_document_round_trips_through_pdfium_and_renders() {
     assert!(page.point_width > 0.0, "an A4 page has a width");
     assert!(page.point_height > page.point_width, "A4 is portrait");
     assert_eq!(
-        page.pixels, 300,
+        page.image.layout().width,
+        300,
         "the bitmap is the width that was asked for"
     );
 
@@ -565,16 +654,16 @@ fn a_document_round_trips_through_pdfium_and_renders() {
         .render_page(PageRequest::new(0, 300))
         .expect("the cached page");
     assert_eq!(
-        Arc::as_ptr(&page.image),
-        Arc::as_ptr(&cached.image),
+        Rc::as_ptr(&page.image),
+        Rc::as_ptr(&cached.image),
         "the same bitmap comes back"
     );
 
     // The grid: 60×30 pt blocks whose lower-left corners are at 40 + column·130, 40 + row·60. At
     // 300 px wide that is 0.504 px/pt, and the page is measured from the top, so a block in the
     // bottom row is 56..71 px down and a gap between columns is 50..86 px across.
-    let width = page.pixels;
-    let height = (page.pixels as f32 * page.point_height / page.point_width) as u32;
+    let width = page.image.layout().width as u32;
+    let height = (page.image.layout().width as f32 * page.point_height / page.point_width) as u32;
     assert_eq!(height, 424, "300 px wide is 424 px tall for A4");
 
     let inside = pixel(&page, 35, 63);
@@ -637,10 +726,10 @@ fn a_sliced_render_is_the_whole_page() {
     let sliced = view
         .render_page(PageRequest::new(0, 1_200))
         .expect("the finished page is cached");
-    assert_eq!(sliced.pixels, whole.pixels);
+    assert_eq!(sliced.image.layout().width, whole.image.layout().width);
     assert_eq!(
-        sliced.image.as_bytes(0),
-        whole.image.as_bytes(0),
+        &*sliced.image.pixels(),
+        &*whole.image.pixels(),
         "a sliced render must be the same page, byte for byte"
     );
     assert_eq!(

@@ -825,7 +825,36 @@ fn sql(error: rusqlite::Error) -> Error {
     Error::Note(format!("the note's database refused a change: {error}"))
 }
 
+/// Counts for opening a note without fetching ink or allocating a list of page indices.
+pub struct InkTotals {
+    pub strokes: usize,
+    pub pages: usize,
+    pub last_page: Option<usize>,
+}
+
 impl NoteStore {
+    pub fn ink_totals(&self) -> Result<InkTotals> {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(SUM(stroke_count), 0) + (SELECT COUNT(*) FROM dirty_strokes),
+                    COUNT(*), MAX(ord) FROM pages",
+                [],
+                |row| {
+                    Ok(InkTotals {
+                        strokes: row.get(0)?,
+                        pages: row.get(1)?,
+                        last_page: row.get(2)?,
+                    })
+                },
+            )
+            .map_err(sql)
+    }
+
+    /// Free unused SQLite cache pages on this connection. No checkpoint or write.
+    pub fn release_cache(&self) -> Result<()> {
+        self.conn.release_memory().map_err(sql)
+    }
+
     /// Every page that holds ink, in reading order.
     ///
     /// A page with nothing on it has no row: the note's *page list* — including which pages are
@@ -1401,27 +1430,17 @@ impl NoteStore {
     /// the note's own *list* when it has one, because that is what a reader can turn to; a note
     /// written before the list existed has only the pages that hold ink.
     fn summary(&self) -> Result<Summary> {
-        let (strokes, ink_pages): (i64, i64) = self
-            .conn
-            .query_row(
-                "SELECT COALESCE((SELECT SUM(stroke_count) FROM pages), 0)
-                      + (SELECT COUNT(*) FROM dirty_strokes),
-                        (SELECT COUNT(*) FROM pages)",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(sql)?;
-
+        let totals = self.ink_totals()?;
         let listed = self.layout()?.len();
         let pages = if listed > 0 {
             listed
         } else {
-            (ink_pages.max(1)) as usize
+            totals.pages.max(1)
         };
 
         Ok(Summary {
             pages,
-            strokes: strokes as usize,
+            strokes: totals.strokes,
             sheet: self.sheet()?,
         })
     }
@@ -2785,6 +2804,22 @@ mod tests {
         assert_eq!(store.rows("dirty_strokes"), 1, "and the ink is still there");
         assert_eq!(first_points(&store.load(0).expect("a page")), vec![0.0]);
 
+        cleanup(&path);
+    }
+
+    #[test]
+    fn opening_a_sparse_note_counts_both_stored_and_pending_strokes() {
+        let (mut store, path) = store_for("sparse-ink-totals");
+        assert_eq!(store.ink_totals().unwrap().last_page, None);
+        rewrite(&mut store, 7, &[stroke(4, 0., 1)]).unwrap();
+        append(&mut store, 473, &[stroke(4, 1., 1), stroke(4, 2., 1)]).unwrap();
+        store.release_cache().unwrap();
+        let totals = store.ink_totals().unwrap();
+        assert_eq!(
+            (totals.strokes, totals.pages, totals.last_page),
+            (3, 2, Some(473))
+        );
+        assert_eq!(store.load(473).unwrap().len(), 2);
         cleanup(&path);
     }
 

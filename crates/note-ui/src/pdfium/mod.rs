@@ -8,13 +8,8 @@
 //! `IFSDK_PAUSE` callback, and the wrapper does not surface any of it. The wrapper also keeps its
 //! document and page handles private, so the raw calls cannot be reached from outside it.
 //!
-//! So this module resolves the handful of functions the app calls from the library directly. There
-//! are **thirty-two** of them — documents, pages, bitmaps, the progressive render, the outline walk,
-//! and page text — and every one is checked for existence as it is resolved: a Pdfium build without
-//! an entry point fails with a message naming the missing symbol rather than crashing the process.
-//! Pdfium's README calls the headers in its `public/` directory the stable surface and says nothing
-//! outside it may be called; those thirty-two are the whole of this app's use of that surface
-//! (<https://pdfium.googlesource.com/pdfium/+/refs/heads/main/README.md>).
+//! This module resolves only the public functions used by the app. A
+//! missing entry point is reported when the library is loaded.
 //!
 //! ## The header that ships with the library is the contract
 //!
@@ -32,7 +27,6 @@
 //! | [`RenderJob`] | one page being rasterised in slices, owning its page and bitmap |
 //! | [`Format`] | the colour format the pixels are asked for in |
 //! | [`Progress`] | how far a slice got: unfinished, finished, or failed |
-//! | [`Pixels`] | a finished page's bytes, shared from the render buffer or copied out of it |
 //! | [`OutlineEntry`] | a plain Rust copy of a document's outline |
 //!
 //! There is no public handle, no lifetime to get wrong, and no function that takes a raw pointer.
@@ -78,7 +72,7 @@ mod document;
 mod render;
 
 pub use document::{Document, OutlineEntry};
-pub use render::{Format, Pixels, Progress, RenderJob};
+pub use render::{Format, Progress, RenderJob};
 
 #[cfg(test)]
 pub(crate) use api::{available, exclusive};

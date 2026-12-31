@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use note_format::paper::MemoryMode;
 
 use super::{quantise_width, NoteApp};
-use crate::platform::MemoryPressure;
+use crate::platform::{CanvasVisibility, MemoryPressure};
+
+const BACKGROUND_DELAY: Duration = Duration::from_secs(10);
 
 const RECOVERY_DELAY: Duration = Duration::from_secs(30);
 
@@ -27,6 +29,8 @@ pub(super) fn from_label(value: &str) -> Option<MemoryMode> {
 pub(super) struct PdfQuality {
     pressure: MemoryPressure,
     normal_since: Option<Instant>,
+    background: Option<(CanvasVisibility, Instant)>,
+    parked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +47,32 @@ impl Limits {
 }
 
 impl PdfQuality {
+    pub(super) fn reset_visibility(&mut self) {
+        self.background = None;
+        self.parked = false;
+    }
+
+    /// A short switch between books should never evict the current image.
+    /// Only a wholly hidden canvas may give up the page being read.
+    fn retention(&mut self, visibility: CanvasVisibility, now: Instant) -> CanvasVisibility {
+        use CanvasVisibility::*;
+        if visibility == Active {
+            self.reset_visibility();
+            return Active;
+        }
+        let (previous, start) = self.background.get_or_insert((visibility, now));
+        if *previous != visibility {
+            *previous = visibility;
+            *start = now;
+        }
+        if self.pressure == MemoryPressure::Normal
+            && now.saturating_duration_since(*start) < BACKGROUND_DELAY
+        {
+            return Active;
+        }
+        visibility
+    }
+
     // Increases take effect immediately. Require sustained relief before
     // growing the cache or re-rendering a large image at high resolution.
     fn observe(&mut self, signal: MemoryPressure, now: Instant) {
@@ -96,38 +126,64 @@ impl NoteApp {
         self.pdf_quality.observe(signal, now);
     }
 
-    /// The status bar may be hidden. Only the shared timer controls this check.
+    fn canvas_visibility(&self) -> CanvasVisibility {
+        if self.home_is_open() || self.marks.is_open() || self.outline.is_open() {
+            CanvasVisibility::Hidden
+        } else {
+            self.ink_layer
+                .as_ref()
+                .map_or(CanvasVisibility::Active, |layer| layer.visibility())
+        }
+    }
+
+    /// Recheck on the very first frame after exposure, without waiting for a timer.
+    pub(super) fn pdf_parked(&mut self) -> bool {
+        if self.pdf_quality.parked && self.canvas_visibility() != CanvasVisibility::Hidden {
+            self.pdf_quality.reset_visibility();
+        }
+        self.pdf_quality.parked
+    }
+
+    /// Sample on the shared timer even when the status line is disabled.
     pub(super) fn refresh_pdf_limits(&mut self, now: Instant) -> bool {
         let old = self.pdf_limits();
         self.observe_pressure(now);
         if !self.pdf.is_loaded() {
+            self.pdf_quality.reset_visibility();
             return false;
         }
 
-        // The library can keep a document open for Resume. It doesn't need
-        // an in-flight render, a cached bitmap or the Metal texture behind it.
-        if self.pdf_quality.pressure != MemoryPressure::Normal
-            && (self.home_is_open() || self.marks.is_open() || self.outline.is_open())
-        {
+        let parked = self.pdf_quality.parked;
+        let visibility = self.canvas_visibility();
+        let retention = self.pdf_quality.retention(visibility, now);
+        self.pdf_quality.parked = retention == CanvasVisibility::Hidden;
+        if self.pdf_quality.parked && !parked {
             self.pending_pdf = None;
             self.pdf.discard_bitmaps();
-            if self.canvas.page.take().is_some() {
-                if let Some(surface) = &mut self.ink_layer {
-                    surface.discard_pdf_texture();
-                }
+            self.canvas.clear();
+            self.canvas_dirty = false;
+            if let Some(note) = &self.note {
+                // Best effort. Never block a save or change the writer's connection.
+                let _ = note.store().release_cache();
             }
+            if let Some(layer) = &mut self.ink_layer {
+                layer.release_hidden_resources();
+            }
+        } else if retention == CanvasVisibility::Inactive && self.pending_pdf.is_none() {
+            self.pdf
+                .retain_visible(self.canvas.page.as_ref().map(|page| &page.image));
         }
 
-        if self.pdf_limits() == old {
-            return false;
+        let changed = self.pdf_limits() != old;
+        if changed {
+            self.apply_pdf_limits(old);
         }
-        self.apply_pdf_limits(old);
-        true
+        changed || self.pdf_quality.parked != parked
     }
 
     pub(super) fn apply_pdf_limits(&mut self, old: Limits) {
         let limits = self.pdf_limits();
-        let visible = self.canvas.page.as_ref().map(|page| page.image.id);
+        let visible = self.canvas.page.as_ref().map(|page| &page.image);
         self.pdf.set_budget(limits.cache_bytes, visible);
         // A cache-only change must keep the render in progress. If the target
         // resolution changes, the next frame plans its replacement and keeps
@@ -147,6 +203,28 @@ mod tests {
     use MemoryPressure::{Critical, Normal, Warning};
 
     const MIB: u64 = 1024 * 1024;
+
+    #[test]
+    fn only_a_sustained_occlusion_can_release_the_current_page() {
+        use CanvasVisibility::*;
+        let start = Instant::now();
+        let mut policy = PdfQuality::default();
+        let later = start + BACKGROUND_DELAY;
+        assert_eq!(policy.retention(Hidden, start), Active);
+        assert_eq!(policy.retention(Active, later), Active);
+        assert_eq!(policy.retention(Inactive, later), Active);
+        let later = later + BACKGROUND_DELAY;
+        assert_eq!(policy.retention(Inactive, later), Inactive);
+        assert_eq!(policy.retention(Hidden, later), Active);
+        assert_eq!(policy.retention(Hidden, later + BACKGROUND_DELAY), Hidden);
+        policy.observe(Warning, later + BACKGROUND_DELAY);
+        assert_eq!(
+            policy.retention(Inactive, later + BACKGROUND_DELAY),
+            Inactive
+        );
+        assert_eq!(policy.retention(Hidden, later + BACKGROUND_DELAY), Hidden);
+        assert_eq!(policy.retention(Active, later + BACKGROUND_DELAY), Active);
+    }
 
     #[test]
     fn display_names_are_independent_of_the_stored_values() {

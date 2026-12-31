@@ -194,6 +194,7 @@ impl Document {
     ///
     /// Loading the page to ask is the only way Pdfium offers: the rotation belongs to the page
     /// object, not to the document's page table.
+    #[cfg(test)]
     pub fn page_rotation(&self, index: usize) -> u8 {
         let Ok(api) = api() else {
             return 0;

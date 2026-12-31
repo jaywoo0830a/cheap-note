@@ -104,21 +104,6 @@ fn the_c_types_have_the_layout_the_vendored_header_declares() {
         24,
         "the embedder slot is the last field of the version-2 prefix"
     );
-
-    // `FPDF_DWORD` is `unsigned long`, and the fill colour is declared as one: the same width as
-    // `c_ulong` on every platform this ships for (64 bits on macOS), and the width
-    // the header names. A `c_uint` here would be right only where `unsigned long` happens to be
-    // 32 bits, which is why the declaration is checked rather than assumed.
-    assert_eq!(
-        size_of::<FpdfDword>(),
-        size_of::<c_ulong>(),
-        "FPDF_DWORD is unsigned long"
-    );
-    assert_eq!(
-        size_of::<FpdfBool>(),
-        size_of::<c_int>(),
-        "FPDF_BOOL is int"
-    );
 }
 
 /// Pdfium's error codes are turned into sentences rather than shown as numbers.

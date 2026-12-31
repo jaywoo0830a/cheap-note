@@ -7,6 +7,8 @@
 //! converted to whatever the renderer wants at the far end of the seam.
 
 pub mod canvas;
+mod image;
+pub use image::{PageFormat, PageImage, PageLayout};
 pub mod plan;
 
 pub use canvas::{Canvas, Ink, Page, Rect};

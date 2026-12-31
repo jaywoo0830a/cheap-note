@@ -53,7 +53,7 @@ fn render(job: &mut RenderJob) -> (u32, u32, Vec<u8>) {
 
     let (width, height, pixels) = job.pixels().expect("a finished page has pixels");
 
-    (width, height, pixels.into_vec())
+    (width, height, pixels.to_vec())
 }
 
 /// A render job keeps its document open after the caller drops it.
@@ -108,68 +108,6 @@ fn finish(job: &mut RenderJob) {
     }
 }
 
-/// The buffer is writable only while Pdfium has it, and shared only after the render is over.
-///
-/// This is the ownership the external buffer turns on, and it needs no Pdfium to check: a `Box` that
-/// Pdfium may write is mutable and nobody else can reach it; the move to `Shared` happens once, and a
-/// shared buffer has no writing pointer at all; a failed render has neither. The hand-off reuses the
-/// allocation rather than copying it, which is the whole reason the external buffer exists.
-#[test]
-fn a_buffer_is_writable_until_the_render_finishes_and_shared_only_after() {
-    // Two pixels: paper, and writable.
-    let (mut buffer, stride) = super::Buffer::writing(8, 1).expect("a stride a row can be");
-    assert_eq!(stride, 8);
-    assert_eq!(
-        buffer.shared(),
-        None,
-        "nothing to share before it is drawn on"
-    );
-
-    let writing = buffer.writer().expect("Pdfium may write it");
-    assert!(!writing.is_null());
-
-    // What Pdfium does through that pointer, done here: one pixel changed.
-    // SAFETY: `writing` is the first byte of a buffer of 8 that `Buffer::writing` allocated, and the
-    // buffer is still `Writing` — the only state in which the pointer is legal and nothing else reads
-    // it.
-    unsafe { *writing.cast::<u8>() = 0x12 };
-
-    buffer.wrote();
-    assert!(
-        buffer.writer().is_none(),
-        "a finished buffer takes no more writes"
-    );
-    let shared = buffer.shared().expect("a finished buffer is shared");
-    assert_eq!(
-        shared[0], 0x12,
-        "the write went into the buffer that is shared"
-    );
-    assert_eq!(
-        &shared[4..8],
-        &super::PAPER_BYTES,
-        "and the rest is still paper"
-    );
-}
-
-/// A render that failed has no pixels to hand on, and does not hand any on.
-#[test]
-fn a_failed_buffer_hands_nothing_on() {
-    let (mut buffer, _) = super::Buffer::writing(4, 1).expect("a pixel");
-    buffer.failed();
-
-    assert!(
-        buffer.writer().is_none(),
-        "a failed render takes no more writes"
-    );
-    assert!(buffer.shared().is_none(), "and its pixels are not a page");
-}
-
-/// A colour page is rendered into the app's own buffer, and handed on without a second allocation.
-///
-/// The external-buffer path is only worth having if the bytes are still the page: a bitmap over a
-/// buffer whose stride or format Pdfium disagreed with would render somewhere this app never looks,
-/// and the page would come back blank. So this checks both halves — that the pixels are *shared*
-/// rather than copied, and that they are a page, with the paper written and the length its geometry.
 #[test]
 fn a_colour_page_is_rendered_into_the_buffer_it_is_handed_on_in() {
     if !crate::pdfium::available() {
@@ -189,10 +127,7 @@ fn a_colour_page_is_rendered_into_the_buffer_it_is_handed_on_in() {
     finish(&mut job);
     let (width, height, pixels) = job.pixels().expect("a finished page has pixels");
 
-    assert!(
-        pixels.is_shared(),
-        "a colour page was copied out of the buffer it was rendered into"
-    );
+    let allocated = pixels.as_ptr();
     assert_eq!(
         pixels.len(),
         100 * 200 * 4,
@@ -207,16 +142,12 @@ fn a_colour_page_is_rendered_into_the_buffer_it_is_handed_on_in() {
         "the paper was not written before Pdfium drew over it"
     );
     assert_eq!((width, height), (100, 200));
+    let image = job.into_image().unwrap();
+    assert_eq!(image.pixels().as_ptr(), allocated);
 }
 
-/// A grayscale page is still widened to BGRA, and says so.
-///
-/// The one path the external buffer does not cover: Pdfium's gray bitmap is one byte a pixel and the
-/// renderer uploads four, so that conversion is a copy by definition. The pixels therefore come back
-/// `Copied`, which is the difference a caller can see — and the reason seeing it in a profile is not
-/// a bug.
 #[test]
-fn a_grayscale_page_is_widened_and_not_shared() {
+fn grayscale_remains_one_channel_with_padded_rows() {
     if !crate::pdfium::available() {
         eprintln!("skipping: PDFium is not available");
         return;
@@ -239,18 +170,12 @@ fn a_grayscale_page_is_widened_and_not_shared() {
     .expect("the page loads");
 
     finish(&mut job);
-    let (width, height, pixels) = job.pixels().expect("a finished page has pixels");
-
-    assert!(
-        !pixels.is_shared(),
-        "a grayscale page claimed to already be in the renderer's format"
-    );
-    assert_eq!(pixels.len(), width as usize * height as usize * 4);
-    assert_eq!(
-        &pixels[..4],
-        &[0xff, 0xff, 0xff, 0xff],
-        "a blank page's one channel becomes opaque white in all three"
-    );
+    let image = job.into_image().unwrap();
+    let layout = image.layout();
+    assert_eq!((layout.width, layout.height, layout.stride), (50, 100, 52));
+    assert_eq!(layout.format, Format::Grayscale);
+    assert_eq!(image.pixels().len(), 52 * 100);
+    assert!(image.pixels().iter().all(|&v| v == 255));
 }
 
 /// A budget of zero does not enter Pdfium at all.

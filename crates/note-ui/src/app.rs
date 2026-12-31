@@ -1540,8 +1540,11 @@ impl NoteApp {
         let sheet_focus = cx.focus_handle();
 
         // A key-up can go to another app after a window switch.
-        cx.observe_window_activation(window, |app, window, _| {
-            if !window.is_window_active() {
+        cx.observe_window_activation(window, |app, window, cx| {
+            if window.is_window_active() {
+                app.pdf_quality.reset_visibility();
+                cx.notify();
+            } else {
                 app.space_down = false;
             }
         })
@@ -1931,7 +1934,7 @@ impl NoteApp {
 
         let (page_width, page_height) = sheet.drawn();
         self.canvas.page = page.map(|page| Page {
-            image: Arc::clone(&page.image),
+            image: Rc::clone(&page.image),
             rect: Rect {
                 x: sheet.origin.0,
                 y: sheet.origin.1,
@@ -4314,13 +4317,8 @@ impl NoteApp {
         // The first render must respect pressure already reported by the host.
         self.refresh_pdf_limits(Instant::now());
         let limits = self.pdf_quality.limits(settings.memory_mode);
-        let pdf = match note.document()? {
-            Some((name, bytes)) => PdfDocumentView::open_bytes(
-                name,
-                bytes,
-                limits.pixel_width(settings.page_display_width * view.zoom(), self.scale),
-                limits.cache_bytes,
-            )?,
+        let mut pdf = match note.document()? {
+            Some((name, bytes)) => PdfDocumentView::open_document(name, bytes, limits.cache_bytes)?,
             // A note without a document was written on a blank sheet, and reopening it puts the app
             // back on a blank sheet: leaving whatever document happened to be open behind it would
             // be putting one sheet's writing on another's.
@@ -4328,15 +4326,26 @@ impl NoteApp {
         };
 
         let layout = note.store().layout()?;
-        let written = note.store().pages()?;
-        let ink_pages = written.last().map_or(1, |page| *page as usize + 1);
-        let mut strokes = 0usize;
-        for page in &written {
-            strokes += note.store().stroke_count(*page)?;
-        }
+        let totals = note.store().ink_totals()?;
+        let ink_pages = totals.last_page.map_or(1, |page| page + 1);
         let sheet = note.store().sheet()?;
         let marks = note.store().bookmarks()?;
         let open_page = note.store().open_page()?.unwrap_or(0) as usize;
+
+        let pages = Pages::restore(
+            (!layout.is_empty()).then_some(layout),
+            pdf.page_count(),
+            ink_pages,
+        );
+        let page_index = pages.clamp(open_page);
+        if pdf.is_loaded() {
+            let width = limits.pixel_width(settings.page_display_width * view.zoom(), self.scale);
+            if let Some(request) =
+                request_for_sheet(&pages, page_index, width, settings.grayscale_pages)
+            {
+                pdf.render_page(request)?;
+            }
+        }
 
         // Keep the current note's settings intact if the new PDF could not open.
         note.store_mut().set_settings(&settings)?;
@@ -4346,12 +4355,9 @@ impl NoteApp {
         self.pans.clear();
         self.pending_pdf = None;
         self.pdf = pdf;
-        self.pages = Pages::restore(
-            (!layout.is_empty()).then_some(layout),
-            self.pdf.page_count(),
-            ink_pages,
-        );
-        self.page_index = self.pages.clamp(open_page);
+        self.pages = pages;
+        self.page_index = page_index;
+        self.pdf_quality.reset_visibility();
         // The note's marks, in the note's order: what the list draws, and what the next keystroke
         // steps to. The list itself is put away — a screen left open from the note that was closed
         // would be a list of another note's pages.
@@ -4392,9 +4398,10 @@ impl NoteApp {
                 here.1
             ),
             _ => format!(
-                "opened {} ({strokes} strokes on {} pages)",
+                "opened {} ({} strokes on {} pages)",
                 file_label(&label),
-                written.len()
+                totals.strokes,
+                totals.pages
             ),
         })
     }
@@ -4808,6 +4815,7 @@ impl NoteApp {
         self.writer = None;
         self.pending_pdf = None;
         self.pdf = PdfDocumentView::empty();
+        self.pdf_quality.reset_visibility();
         self.pages = Pages::default();
         self.bookmarks = Bookmarks::default();
         // A screen over a sheet that is no longer open is a screen about nothing.
@@ -5304,27 +5312,19 @@ impl NoteApp {
 
     /// The rendered page for the current index, when a PDF is open.
     fn current_page(&mut self) -> Option<RenderedPage> {
-        // The page being read is a page of the *note*; the picture, if it has one, belongs to a page
-        // of the document. A blank page has no picture at all, whatever else is open.
-        let Some(document_page) = self.pages.document_page(self.page_index) else {
-            if self.pdf.rendering() {
-                self.pdf.abandon();
-            }
-            self.pending_pdf = None;
-            return None;
-        };
-
         if !self.pdf.is_loaded() {
             return None;
         }
-
-        // The reader's turn is part of the request: it changes the pixels, so it belongs in the cache
-        // key and in the size the page is rasterised at, and a page turned after it was read once must
-        // not be served the bitmap from before (see [`crate::pdf::PageKey`]).
-        let turns = self.pages.rotation(self.page_index);
-        let wanted = PageRequest::new(document_page, self.pdf_render_pixel_width())
-            .grayscale(self.settings.grayscale_pages)
-            .turned(turns);
+        let Some(wanted) = request_for_sheet(
+            &self.pages,
+            self.page_index,
+            self.pdf_render_pixel_width(),
+            self.settings.grayscale_pages,
+        ) else {
+            self.pdf.abandon();
+            self.pending_pdf = None;
+            return None;
+        };
 
         if let Some(page) = self.pdf.page_for_frame(wanted) {
             self.plan_pdf(wanted);
@@ -5333,9 +5333,10 @@ impl NoteApp {
 
         // Nothing for this page at any rung: pay for the cheapest one now, so the frame has
         // something to draw, then leave the rung the zoom wanted to the pump.
-        let preview = PageRequest::new(document_page, PDF_PIXEL_WIDTHS[0])
-            .grayscale(self.settings.grayscale_pages)
-            .turned(turns);
+        let preview = PageRequest {
+            pixels: PDF_PIXEL_WIDTHS[0],
+            ..wanted
+        };
         let page = match self.render_now(preview) {
             Ok(page) => Some(page),
             Err(error) => {
@@ -6011,35 +6012,37 @@ impl Render for NoteApp {
             return self.library_view(window, cx);
         }
 
-        let page = self.current_page();
-        let sheet = self.page_layout(window_size, page.as_ref());
-        // Stored for the pump, which has no window to ask: a reading has to land on the sheet the
-        // user was looking at, and that is this one.
-        self.sheet = sheet;
+        if !self.pdf_parked() {
+            let page = self.current_page();
+            let sheet = self.page_layout(window_size, page.as_ref());
+            // Stored for the pump, which has no window to ask: a reading has to land on the sheet the
+            // user was looking at, and that is this one.
+            self.sheet = sheet;
 
-        // The ink follows the sheet it is drawn on: a zoom magnifies the pieces a stroke is made of as well
-        // as the stroke, so the outlines are rebuilt when the *detail* rung the zoom asks for moves and not
-        // on every frame of a pinch. That also tells the canvas layer its geometry is stale, without any
-        // stroke's identity having changed (see [`crate::ink_layer::plan`] and `InkDocument::set_zoom`).
-        //
-        // What is asked for here and what is *built* here are different things on purpose: a rung costs
-        // 23.7 ms on the page this was measured against, which is three and a half frames at 144 Hz, and
-        // paying it inside the frame that renders is the hitch a pinch shows. The request is recorded, the
-        // page keeps drawing at the detail it already has, and the pump builds the new rung between frames
-        // (`housekeeping`, via `InkDocument::build_detail`).
-        if self.ink.set_zoom(sheet.zoom) {
-            self.detail_owed = true;
+            // The ink follows the sheet it is drawn on: a zoom magnifies the pieces a stroke is made of as well
+            // as the stroke, so the outlines are rebuilt when the *detail* rung the zoom asks for moves and not
+            // on every frame of a pinch. That also tells the canvas layer its geometry is stale, without any
+            // stroke's identity having changed (see [`crate::ink_layer::plan`] and `InkDocument::set_zoom`).
+            //
+            // What is asked for here and what is *built* here are different things on purpose: a rung costs
+            // 23.7 ms on the page this was measured against, which is three and a half frames at 144 Hz, and
+            // paying it inside the frame that renders is the hitch a pinch shows. The request is recorded, the
+            // page keeps drawing at the detail it already has, and the pump builds the new rung between frames
+            // (`housekeeping`, via `InkDocument::build_detail`).
+            if self.ink.set_zoom(sheet.zoom) {
+                self.detail_owed = true;
+            }
+
+            // The ruling is built inside `describe_sheet`, which owns the sheet's rectangle for the same reason.
+
+            // The stroke under the pen is closed for the ink description, and where the sheet is: see
+            // [`Self::describe_ink`], which the pen's pump calls for the same reason.
+
+            // What the canvas is, described for its own renderer: the desk, the shadow and the sheet, then what
+            // is printed on the paper, the document's page, and the ink. The drawing is timed where it happens,
+            // in [`Self::draw_canvas`], which this calls last — the pen's pump draws the canvas too.
+            self.describe_sheet(&sheet, background, page.as_ref());
         }
-
-        // The ruling is built inside `describe_sheet`, which owns the sheet's rectangle for the same reason.
-
-        // The stroke under the pen is closed for the ink description, and where the sheet is: see
-        // [`Self::describe_ink`], which the pen's pump calls for the same reason.
-
-        // What the canvas is, described for its own renderer: the desk, the shadow and the sheet, then what
-        // is printed on the paper, the document's page, and the ink. The drawing is timed where it happens,
-        // in [`Self::draw_canvas`], which this calls last — the pen's pump draws the canvas too.
-        self.describe_sheet(&sheet, background, page.as_ref());
 
         // The desk belongs to the canvas layer when there is one — those pixels are left to it — and to
         // this element when there is not.
@@ -6799,6 +6802,20 @@ fn pinch_zoom_factor(delta: f32) -> f32 {
     }
 
     (1.0 + delta).clamp(0.2, 5.0)
+}
+
+/// Opening and revisiting a sheet must use exactly the same cache key.
+fn request_for_sheet(
+    pages: &Pages,
+    index: usize,
+    pixels: u32,
+    grayscale: bool,
+) -> Option<PageRequest> {
+    Some(
+        PageRequest::new(pages.document_page(index)?, pixels)
+            .grayscale(grayscale)
+            .turned(pages.rotation(index)),
+    )
 }
 
 /// Carry over the current tools. A PDF without a saved quality starts at High

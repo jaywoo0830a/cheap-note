@@ -39,6 +39,7 @@ use note_ui::ink_layer::canvas::{Ink, Rect};
 pub use note_ui::ink_layer::plan::Demotion;
 use note_ui::ink_layer::plan::{InkPlan, InkState, Mapping, Transform};
 use note_ui::ink_layer::{ink_colour, Canvas};
+use note_ui::ink_layer::{PageFormat, PageImage};
 use note_ui::paint::finite_or_one;
 
 use objc2::rc::Retained;
@@ -208,8 +209,6 @@ pub struct Surface {
     /// surface is what stops a rebuild from making and freeing one set per stroke.
     scratch: Vec<(f32, f32)>,
     sweep: Sweep,
-    /// The document's page on the GPU, and the identity of the rasterisation it holds.
-    page_texture: Option<(gpui_kit::ImageId, Retained<ProtocolObject<dyn MTLTexture>>)>,
     /// The multisampled target the passes draw into, resolved into the drawable. Made with the size.
     msaa: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     /// The stencil the ink's two passes share, made once per size.
@@ -317,7 +316,6 @@ impl Surface {
             buffer_slot: 0,
             scratch: Vec::new(),
             sweep: Sweep::default(),
-            page_texture: None,
             msaa: None,
             stencil_texture: None,
             last_commit: None,
@@ -1039,70 +1037,73 @@ impl Surface {
         (Some(buffer), Some(copied))
     }
 
-    pub(super) fn discard_pdf_texture(&mut self) {
-        self.page_texture = None;
+    pub(super) fn release_hidden_resources(&mut self) {
+        // Metal retains the resources of submitted commands until completion.
+        // Rebuild targets and re-upload vertex data on the next visible frame.
+        self.ink_layer = None;
+        self.msaa = None;
+        self.stencil_texture = None;
+        self.batch = None;
+        self.ink_state = InkState::default();
+        self.ink = Vec::new();
+        self.open = Vec::new();
+        self.open_points = 0;
+        self.translucent_ink = Vec::new();
+        self.translucent_open = Vec::new();
+        self.scratch = Vec::new();
+        self.sweep = Sweep::default();
+        self.ink_buffers = [None, None, None];
+        self.filled = [0; 3];
+        self.open_buffers = [None, None, None];
+        self.cursor_buffers = [None, None, None];
+        self.desk_buffers = [None, None, None];
+        self.last_commit = None;
+        for slot in &mut self.in_flight {
+            if slot
+                .as_ref()
+                .is_some_and(|frame| frame.status() == MTLCommandBufferStatus::Completed)
+            {
+                *slot = None;
+            }
+        }
     }
 
-    /// The page's texture, uploaded when the document hands over a new rasterisation of it.
-    fn page_texture(
-        &mut self,
-        canvas: &Canvas,
-    ) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
-        let page = canvas.page.as_ref()?;
-        let key = page.image.id;
+    fn page_texture(&self, image: &PageImage) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
+        image.texture(|layout, bytes| {
+            let format = match layout.format {
+                PageFormat::Bgra => MTLPixelFormat::BGRA8Unorm,
+                PageFormat::Grayscale => MTLPixelFormat::R8Unorm,
+            };
+            let (width, height) = (layout.width, layout.height);
+            // SAFETY: PageImage has checked the nonzero dimensions and full row lengths.
+            let descriptor = unsafe {
+                MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                    format, width, height, false,
+                )
+            };
+            descriptor.setStorageMode(MTLStorageMode::Shared);
+            descriptor.setUsage(MTLTextureUsage::ShaderRead);
+            let texture = self.device.newTextureWithDescriptor(&descriptor)?;
 
-        if self.page_texture.as_ref().map(|(cached, _)| *cached) == Some(key) {
-            return self
-                .page_texture
-                .as_ref()
-                .map(|(_, texture)| texture.clone());
-        }
-
-        let bytes = page.image.as_bytes(0)?;
-        let size = page.image.size(0);
-        let (width, height) = (size.width.0 as usize, size.height.0 as usize);
-
-        if width == 0 || height == 0 || width.checked_mul(height)?.checked_mul(4)? > bytes.len() {
-            return None;
-        }
-
-        // SAFETY: a 2D descriptor for the pixels the page actually has.
-        let descriptor = unsafe {
-            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
-                MTLPixelFormat::BGRA8Unorm,
-                width,
-                height,
-                false,
-            )
-        };
-        descriptor.setStorageMode(MTLStorageMode::Shared);
-        descriptor.setUsage(MTLTextureUsage::ShaderRead);
-
-        let texture = self.device.newTextureWithDescriptor(&descriptor)?;
-
-        // SAFETY: the page's own bytes, top-down BGRA, as many as the texture has pixels.
-        unsafe {
-            let bytes = NonNull::new(bytes.as_ptr() as *mut c_void)?;
-            texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
-                MTLRegion {
-                    origin: MTLOrigin { x: 0, y: 0, z: 0 },
-                    size: MTLSize {
-                        width,
-                        height,
-                        depth: 1,
+            // SAFETY: replaceRegion copies these rows synchronously. No GPU work
+            // borrows the raster buffer after the callback returns.
+            unsafe {
+                texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                    MTLRegion {
+                        origin: MTLOrigin { x: 0, y: 0, z: 0 },
+                        size: MTLSize {
+                            width,
+                            height,
+                            depth: 1,
+                        },
                     },
-                },
-                0,
-                bytes,
-                width * 4,
-            );
-        }
-
-        self.page_texture = Some((key, texture));
-
-        self.page_texture
-            .as_ref()
-            .map(|(_, texture)| texture.clone())
+                    0,
+                    NonNull::new(bytes.as_ptr() as *mut c_void)?,
+                    layout.stride,
+                );
+            }
+            Some(texture)
+        })
     }
 }
 
@@ -1179,7 +1180,6 @@ impl Surface {
             buffer_slot: 0,
             scratch: Vec::new(),
             sweep: Sweep::default(),
-            page_texture: None,
             msaa: None,
             stencil_texture: None,
             last_commit: None,
@@ -1869,12 +1869,12 @@ impl Surface {
         }
 
         let page = if let Some(page) = canvas.page.as_ref() {
-            let Some(texture) = self.page_texture(canvas) else {
+            let Some(texture) = self.page_texture(&page.image) else {
                 return skip;
             };
-            Some((page_quad(page.rect, scale), texture))
+            let gray = u32::from(page.image.layout().format == PageFormat::Grayscale);
+            Some((page_quad(page.rect, scale), texture, gray))
         } else {
-            self.discard_pdf_texture();
             None
         };
 
@@ -1952,14 +1952,19 @@ impl Surface {
         if let Some(desk) = &self.desk_buffers[slot] {
             pass.vertices(desk, self.desk_vertices.len(), &[], Transform::WINDOW);
         }
-        if let Some((quad, texture)) = &page {
+        if let Some((quad, texture, gray)) = &page {
             encoder.setRenderPipelineState(&self.page);
             pass.pipeline = None;
-            // SAFETY: six tightly packed PageVertex values match page_vertex's buffer 0.
+            // SAFETY: six PageVertex values and one u32 match the vertex and fragment arguments.
             unsafe {
                 encoder.setVertexBytes_length_atIndex(
                     NonNull::from(quad).cast(),
                     std::mem::size_of_val(quad),
+                    0,
+                );
+                encoder.setFragmentBytes_length_atIndex(
+                    NonNull::from(gray).cast(),
+                    std::mem::size_of_val(gray),
                     0,
                 );
                 encoder.setFragmentTexture_atIndex(Some(texture), 0);
@@ -2253,6 +2258,43 @@ mod report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_owns_one_texture_and_a_hidden_surface_releases_its_targets() {
+        let Some(mut surface) = Surface::with_device() else {
+            return;
+        };
+        for (format, stride, pixel_format) in [
+            (PageFormat::Grayscale, 4, MTLPixelFormat::R8Unorm),
+            (PageFormat::Bgra, 12, MTLPixelFormat::BGRA8Unorm),
+        ] {
+            let layout = note_ui::ink_layer::PageLayout {
+                width: 3,
+                height: 2,
+                stride,
+                format,
+            };
+            let image = PageImage::new(layout, vec![255; 2 * stride]).unwrap();
+            let first = surface.page_texture(&image).unwrap();
+            assert_eq!(first.pixelFormat(), pixel_format);
+            let next = surface.page_texture(&image).unwrap();
+            assert!(std::ptr::eq(&*first, &*next));
+        }
+        let canvas = page_of([0x11_11_11, 0x22_22_22, 0x33_33_33]);
+        surface.refresh_ink(&canvas);
+        let expected = surface.ink.clone();
+        assert!(!expected.is_empty());
+        surface.upload_ink(0);
+        assert!(surface.ink_buffers[0].is_some());
+        surface.release_hidden_resources();
+        assert!(surface.ink_buffers.iter().all(Option::is_none));
+        assert_eq!(surface.filled, [0; 3]);
+        assert_eq!(surface.ink.capacity(), 0);
+        assert!(surface.refresh_ink(&canvas));
+        assert_eq!(surface.ink.len(), expected.len());
+        surface.upload_ink(0);
+        assert_eq!(surface.filled[0], expected.len());
+    }
 
     /// A frame that reuses the ink must not upload it again.
     ///

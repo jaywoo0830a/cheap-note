@@ -4,7 +4,7 @@
 //! belongs to a window — the subview, its size, and the frame's description of what to draw.
 
 use note_ui::ink_layer::Canvas;
-use note_ui::platform::InkSurface;
+use note_ui::platform::{CanvasVisibility, InkSurface};
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWindowOrderingMode};
@@ -83,6 +83,26 @@ impl InkCanvas {
 }
 
 impl InkSurface for InkCanvas {
+    fn visibility(&self) -> CanvasVisibility {
+        let Some(window) = self.view.window() else {
+            return CanvasVisibility::Hidden;
+        };
+        if !window
+            .occlusionState()
+            .contains(objc2_app_kit::NSWindowOcclusionState::Visible)
+        {
+            CanvasVisibility::Hidden
+        } else if window.isKeyWindow() {
+            CanvasVisibility::Active
+        } else {
+            CanvasVisibility::Inactive
+        }
+    }
+
+    fn release_hidden_resources(&mut self) {
+        self.surface.release_hidden_resources();
+    }
+
     /// Draws one description of the canvas.
     ///
     /// Called twice in a frame's life: once per pen batch, by the pump, and once per UI frame, by the
@@ -106,10 +126,6 @@ impl InkSurface for InkCanvas {
         Ok(self
             .surface
             .draw_interactive(canvas, self.ghost.mark().as_ref()))
-    }
-
-    fn discard_pdf_texture(&mut self) {
-        self.surface.discard_pdf_texture();
     }
 
     fn refinement_due(&self, now: std::time::Instant) -> bool {

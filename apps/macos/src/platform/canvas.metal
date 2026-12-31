@@ -73,8 +73,10 @@ vertex PageVaryings page_vertex(uint id [[vertex_id]],
 
 fragment float4 page_fragment(PageVaryings in [[stage_in]],
                               texture2d<float> page [[texture(0)]],
-                              sampler sample [[sampler(0)]]) {
-    return page.sample(sample, in.uv);
+                              sampler sample [[sampler(0)]],
+                              constant uint &grayscale [[buffer(0)]]) {
+    float4 pixel = page.sample(sample, in.uv);
+    return grayscale != 0 ? float4(pixel.rrr, 1.0) : pixel;
 }
 
 // The ink layer already contains premultiplied colour. Keep each MSAA

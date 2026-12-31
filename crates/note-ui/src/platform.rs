@@ -191,8 +191,25 @@ pub trait SystemStats {
     }
 }
 
+/// Visibility of the canvas within the desktop. A reader may be consulting
+/// a second book side by side even when another window has input focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CanvasVisibility {
+    #[default]
+    Active,
+    Inactive,
+    Hidden,
+}
+
 /// The surface the desk, the paper and the ink are painted on: the view says what, this says how.
 pub trait InkSurface {
+    fn visibility(&self) -> CanvasVisibility {
+        CanvasVisibility::Active
+    }
+
+    /// Give up rebuildable GPU resources without touching the last presented frame.
+    fn release_hidden_resources(&mut self) {}
+
     /// Paints one frame of the canvas.
     ///
     /// `Ok(true)` means a frame was handed to the compositor. `Ok(false)` means the surface had no
@@ -205,9 +222,6 @@ pub trait InkSurface {
     fn refinement_due(&self, _now: Instant) -> bool {
         false
     }
-
-    /// Release a hidden page when the host needs memory. Keep ink independent.
-    fn discard_pdf_texture(&mut self) {}
 
     /// Whether frames wait for the display's own clock before they are shown.
     ///

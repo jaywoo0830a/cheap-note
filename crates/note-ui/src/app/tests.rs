@@ -24,6 +24,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 #[test]
+fn resuming_uses_the_saved_document_page_and_never_renders_a_blank_insert() {
+    let mut pages = Pages::of_document(480);
+    pages.turn(410, 1);
+    let blank = pages.insert(0, true);
+    assert_eq!(super::request_for_sheet(&pages, blank, 3456, false), None);
+    let request = super::request_for_sheet(&pages, 411, 3456, true).unwrap();
+    assert_eq!(request.page, 410);
+    assert_eq!(request.rotation.turns(), 1);
+    assert_eq!(request.colour, crate::pdf::Colour::Grayscale);
+}
+
+#[test]
 fn a_new_pdf_starts_at_high_and_a_saved_choice_wins() {
     use super::{settings_for_note, MemoryMode, Settings};
     let mut store = note_format::store::NoteStore::open(std::path::Path::new(":memory:")).unwrap();

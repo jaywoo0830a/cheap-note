@@ -1,5 +1,5 @@
 use super::*;
-use crate::ink::{drawn_of_paper, InkDocument};
+use crate::ink::InkDocument;
 use crate::input::Point;
 use crate::pages::Quarters;
 use crate::settings::Settings;
@@ -90,8 +90,10 @@ fn predicted_tip_stays_on_the_display_copy_at_every_rotation() {
             now,
         );
         let visible = motion.display(doc.open().unwrap(), &map, now);
-        let tip = visible.points.last().unwrap();
-        let (x, y) = map.drawn_point(drawn_of_paper((tip.x, tip.y), map.paper, rotation));
+        let tip = crate::app::tablet::tip(&visible, &map).unwrap();
+        let [x, y] = tip;
+        let raw = crate::app::tablet::tip(doc.open().unwrap(), &map).unwrap();
+        assert!((raw[0] - 14.).abs() < 0.001 && (raw[1] - 10.).abs() < 0.001);
         assert!(
             (x - 16.).abs() < 0.001 && (y - 10.).abs() < 0.001,
             "{rotation:?} {tip:?}"

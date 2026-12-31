@@ -19,6 +19,7 @@ pub struct Mark {
     pub(super) colour: u32,
     pub(super) dark_paper: bool,
     radius: f32,
+    tip_only: bool,
 }
 
 impl Mark {
@@ -36,6 +37,7 @@ impl Mark {
         };
         Self {
             cursor,
+            tip_only: false,
             unit: finite_or_one(screen.unit),
             tool,
             colour: screen.colour & 0xFF_FFFF,
@@ -48,6 +50,20 @@ impl Mark {
         }
     }
 
+    /// Lock only this frame's contact mark to the visible stroke. The next
+    /// hover keeps the original sensor pose and its tilt filter history.
+    pub fn at_ink_tip(mut self, tip: Option<Point>) -> Self {
+        if self.tool == Tool::Pen && self.cursor.is_touching() {
+            if let Some([x, y]) = tip {
+                self.cursor.x = x;
+                self.cursor.y = y;
+                self.radius = self.radius.min(1.0);
+                self.tip_only = true;
+            }
+        }
+        self
+    }
+
     #[cfg(test)]
     pub(super) fn reach(unit: f32) -> f32 {
         (super::stylus::MAX_REACH * finite_or_one(unit)).max(super::NIB_RADIUS_MAX) + 3.0
@@ -56,7 +72,9 @@ impl Mark {
     /// Both layers share the original subpixel input position in device pixels.
     pub fn paint(&self, nib: Point, scale: f32, mut emit: impl FnMut([StylusVertex; 3])) {
         let scale = finite_or_one(scale);
-        self.paint_stylus(nib, scale, &mut emit);
+        if !self.tip_only {
+            self.paint_stylus(nib, scale, &mut emit);
+        }
         self.paint_tip(nib, scale, emit);
     }
 

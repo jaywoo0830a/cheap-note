@@ -128,9 +128,11 @@ impl InkSurface for InkCanvas {
 
         self.follow(scale);
         // The pen's mark is part of the frame, now: above the ink, below the interface.
-        Ok(self
-            .surface
-            .draw_interactive(canvas, self.ghost.mark().as_ref()))
+        let mark = self
+            .ghost
+            .mark()
+            .map(|m| m.at_ink_tip(canvas.ink.synced_tip));
+        Ok(self.surface.draw_interactive(canvas, mark.as_ref()))
     }
 
     fn refinement_due(&self, now: std::time::Instant) -> bool {

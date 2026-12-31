@@ -48,7 +48,7 @@
 //! | `frame_cap` | a name: `60 Hz`, `144 Hz`, `180 Hz`, `240 Hz`, `360 Hz`, `Unlimited` |
 //! | `vsync` | a flag |
 //! | `pen_jitter` | a flag |
-//! | `ballpoint`, `pressure_fades` | flags |
+//! | `ballpoint`, `pressure_fades`, `sync_tip` | flags |
 //! | `ink_prediction` | Off, 2 ms, 4 ms, 6 ms, or 8 ms |
 //! | `zoom` | a number, where `1.0` is the size the paper asks for |
 //! | `show_toolbar`, `show_status` | flags |
@@ -520,6 +520,8 @@ pub struct Settings {
     pub ballpoint: bool,
     /// Applies only to the display copy of an open pen stroke.
     pub ink_prediction: InkPrediction,
+    /// Draw the contact mark at the visible end of the open pen stroke.
+    pub sync_tip: bool,
 
     /// Whether a light touch lays a *pale* line as well as a thin one — the pencil's other half.
     ///
@@ -643,6 +645,7 @@ impl Default for Settings {
             pen_jitter: true,
             ballpoint: true,
             ink_prediction: InkPrediction::default(),
+            sync_tip: true,
             // A light touch writes pale as well as thin: the pencil every hand already knows. See
             // [`Settings::pressure_fades`] for why it is a switch at all.
             pressure_fades: true,
@@ -1142,6 +1145,7 @@ mod tests {
             pressure_fades: false,
             ballpoint: false,
             ink_prediction: InkPrediction::Off,
+            sync_tip: false,
             zoom: 2.0,
             zoom_locked: true,
             resample_spacing: 0.1,
@@ -1161,6 +1165,7 @@ mod tests {
 
         let shipped = Settings::default();
         assert!(blank.ballpoint);
+        assert!(blank.sync_tip);
         assert_eq!(blank.ink_prediction, InkPrediction::Ms4);
         assert_eq!(blank.pen_width_mm, None);
         assert_eq!(blank.highlighter_width_mm, None);

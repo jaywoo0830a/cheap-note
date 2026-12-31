@@ -29,6 +29,7 @@ use gpui_kit::{
 
 mod footer;
 mod paper;
+mod tablet;
 mod tool_size;
 pub(super) use paper::PaperEditor;
 pub(super) use tool_size::SizePicker;
@@ -154,6 +155,9 @@ impl NoteApp {
                             && self.settings.canvas_style != CanvasStyle::Plain,
                         |bar| bar.child(self.rule_options(cx)),
                     )
+                    .when(self.panel == Panel::View, |bar| {
+                        bar.child(self.tablet_options(cx))
+                    })
                     .when(
                         self.settings.show_status && self.panel == Panel::View,
                         |bar| bar.child(self.status_details(layout, cx)),
@@ -455,6 +459,13 @@ impl NoteApp {
                         Self::set_pressure_fades,
                     ))
                 })
+                .child(setting_switch(
+                    "sync-tip",
+                    "Tip sync",
+                    self.settings.sync_tip,
+                    cx,
+                    Self::set_sync_tip,
+                ))
                 .child(self.chooser(
                     "chooser-prediction",
                     "Predict",

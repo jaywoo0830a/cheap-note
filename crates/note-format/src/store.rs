@@ -1251,6 +1251,7 @@ impl NoteStore {
         into.pressure_fades = fade.unwrap_or(into.pressure_fades);
         let new_pen = ink_color.is_none() && fade.is_none();
         into.ballpoint = row_value(conn, "ballpoint", new_pen && into.ballpoint, flag_of)?;
+        into.sync_tip = row_value(conn, "sync_tip", into.sync_tip, flag_of)?;
         into.ink_prediction = row_value(
             conn,
             "ink_prediction",
@@ -1345,6 +1346,7 @@ impl NoteStore {
         put_flag(&tx, "vsync", settings.vsync)?;
         put_flag(&tx, "pen_jitter", settings.pen_jitter)?;
         put_flag(&tx, "ballpoint", settings.ballpoint)?;
+        put_flag(&tx, "sync_tip", settings.sync_tip)?;
         put_row(&tx, "ink_prediction", settings.ink_prediction.label())?;
         put_flag(&tx, "pressure_fades", settings.pressure_fades)?;
         put_row(&tx, "canvas_size", settings.canvas_size.label())?;
@@ -2454,6 +2456,7 @@ mod tests {
             pressure_fades: false,
             ballpoint: false,
             ink_prediction: InkPrediction::Off,
+            sync_tip: false,
             canvas_size: CanvasSize::A5,
             canvas_style: CanvasStyle::Ruled,
             rules: RuleSettings {
@@ -2491,6 +2494,7 @@ mod tests {
             pressure_fades: true,
             ballpoint: true,
             ink_prediction: InkPrediction::Ms6,
+            sync_tip: true,
             canvas_size: CanvasSize::Square,
             canvas_style: CanvasStyle::Grid,
             rules: RuleSettings::default(),

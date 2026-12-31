@@ -34,6 +34,7 @@ mod editor;
 pub(crate) mod library;
 mod pdf_quality;
 mod prediction;
+mod tablet;
 use crate::home::Home;
 use crate::ink::{InkTransform, Notes, Stroke, Tool};
 use crate::ink_layer::{Canvas, Ink, Page, Rect};
@@ -1100,6 +1101,7 @@ pub struct NoteApp {
     /// same before a note is open (see [`Prefs`]).
     prefs: Prefs,
     prediction: prediction::Motion,
+    calibration: Option<tablet::Calibration>,
     /// The ink.
     ink: Notes,
     /// The note being written: its folder, its database, and the document it was written on.
@@ -1510,6 +1512,9 @@ impl NoteApp {
         cx.observe_window_activation(window, |app, window, cx| {
             if window.is_window_active() {
                 app.pdf_quality.reset_visibility();
+                if app.prefs.refresh_writing_zoom() && app.is_writing_zoom() {
+                    app.apply_tablet_zoom(app.settings.zoom, cx);
+                }
                 cx.notify();
             } else {
                 app.space_down = false;
@@ -1521,6 +1526,7 @@ impl NoteApp {
             settings,
             prefs,
             prediction: prediction::Motion::default(),
+            calibration: None,
             ink: Notes::new(),
             note: None,
             writer: None,
@@ -1824,15 +1830,18 @@ impl NoteApp {
     /// Re-describes the ink for the canvas layer, from the sheet the last frame drew.
     fn describe_ink(&mut self) {
         let sheet = self.sheet;
+        let mut synced_tip = None;
         let open = self.ink.open().map(|source| {
-            let mut stroke = if self.settings.ink_prediction != InkPrediction::Off
-                && self.ink.pen_pointer().is_some()
-            {
-                self.prediction
-                    .display(source, &sheet.transform(self.scale, 0.), Instant::now())
+            let pen = self.ink.pen_pointer().is_some();
+            let map = sheet.transform(self.scale, 0.);
+            let mut stroke = if pen && self.settings.ink_prediction != InkPrediction::Off {
+                self.prediction.display(source, &map, Instant::now())
             } else {
                 source.clone()
             };
+            if pen && self.settings.sync_tip {
+                synced_tip = tablet::tip(&stroke, &map);
+            }
             stroke.close_live(sheet.zoom);
             Arc::new(stroke)
         });
@@ -1853,6 +1862,7 @@ impl NoteApp {
             strokes: Arc::clone(self.ink.finished()),
             open,
             open_id: self.ink.open_id(),
+            synced_tip,
             revision: self.ink_revision,
             detail: self.ink.detailed_at().map(f32::to_bits),
             edit: self.ink.revision(),
@@ -2249,6 +2259,14 @@ impl NoteApp {
         // obeys an app state, not a rectangle (see [`crate::bookmarks`]).
         if !self.sheet_is_front() {
             self.pen_mode = None;
+            return false;
+        }
+
+        // Ruler strokes belong to the calibration UI, even over existing ink.
+        if self.calibration.is_some() {
+            if self.nib_owner(samples) != NibOwner::Control {
+                self.measure_tablet(samples, cx);
+            }
             return false;
         }
 
@@ -2796,6 +2814,13 @@ impl NoteApp {
         self.finish_setting(cx);
     }
 
+    fn set_sync_tip(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.sync_tip = on;
+        self.pending_frame = PendingFrame::Ink;
+        self.publish_cursor();
+        self.finish_setting(cx);
+    }
+
     fn set_ink_prediction(&mut self, option: InkPrediction, cx: &mut Context<Self>) {
         if self.settings.ink_prediction == option {
             return;
@@ -3287,6 +3312,7 @@ impl NoteApp {
             // ink does not follow the interface.
             unit: self.metrics.scale.factor(),
             tool: self.ink.mode(),
+            sync_tip: self.settings.sync_tip && self.calibration.is_none(),
             colour: self.ink_colour_in_hand(),
             dark_paper: relative_luminance(self.paper_color()) <= 0.5,
             // Page zoom scales the ink independently of the toolbar.
@@ -3748,6 +3774,7 @@ impl NoteApp {
     /// undone with its count unchanged, would ride on a batch that never comes. `touched` then decides
     /// whether the page is worth compacting: it was written here, or it still holds ink on disk.
     fn close_page(&mut self) {
+        self.calibration = None;
         self.prediction = prediction::Motion::default();
         self.persist(Instant::now(), SaveTrigger::Flush);
 
@@ -4893,6 +4920,24 @@ impl NoteApp {
             return;
         }
 
+        if self.sheet_is_front() && self.open_chooser.is_none() {
+            if keystroke.key == "escape" && self.calibration.take().is_some() {
+                self.publish_cursor();
+                cx.notify();
+                return;
+            }
+            if keys::is_primary(keystroke.modifiers, cx)
+                && keystroke.key == "j"
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.shift
+            {
+                if !event.is_held {
+                    self.toggle_writing_zoom(cx);
+                }
+                return;
+            }
+        }
+
         // The palette at the pen: `C` for colour, on the one chord every drawing app spells it with —
         // and on *both* modifiers, so that the plain `Ctrl+C` a text field would expect stays
         // where it is.
@@ -5867,6 +5912,9 @@ impl NoteApp {
 
     /// Keeps the choosers showing what the note is actually written with.
     fn sync_choosers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel != editor::Panel::View || !self.settings.show_toolbar {
+            self.calibration = None;
+        }
         let (canvas_size, canvas_style) = (self.settings.canvas_size, self.settings.canvas_style);
         self.sync_tool_size(window, cx);
         if self.panel != editor::Panel::Page || !self.settings.show_toolbar {
@@ -6853,6 +6901,7 @@ fn settings_for_note(
         memory_mode: defaults.memory_mode,
         ballpoint: defaults.ballpoint,
         ink_prediction: defaults.ink_prediction,
+        sync_tip: defaults.sync_tip,
         ..current.clone()
     };
     store.read_settings(&mut settings)?;

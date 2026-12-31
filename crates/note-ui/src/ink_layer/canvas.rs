@@ -114,6 +114,8 @@ pub struct Ink {
     /// The identity of [`Ink::open`]: it changes when a new stroke begins, and not as the stroke
     /// grows. A layer uses it to append to the open stroke's geometry instead of rebuilding it.
     pub open_id: u64,
+    /// Contact mark in logical window coordinates, including any live preview.
+    pub synced_tip: Option<[f32; 2]>,
     /// Counts the rebuilds of the outlines themselves: a zoom that crosses into another detail rung
     /// changes every stroke's outline without changing any of their identities, and this is what
     /// says so.
@@ -189,6 +191,7 @@ impl Default for Ink {
             strokes: Arc::new(Vec::new()),
             open: None,
             open_id: 0,
+            synced_tip: None,
             revision: 0,
             detail: None,
             edit: 0,

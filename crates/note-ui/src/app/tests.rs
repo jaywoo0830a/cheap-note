@@ -60,14 +60,17 @@ fn pen_choices_are_local_to_the_open_note() {
     let previous = Settings {
         ballpoint: false,
         ink_prediction: InkPrediction::Off,
+        sync_tip: false,
         ..Settings::default()
     };
     let fresh = settings_for_note(&store, &previous).unwrap();
     assert!(fresh.ballpoint);
+    assert!(fresh.sync_tip);
     assert_eq!(fresh.ink_prediction, InkPrediction::Ms4);
     store.set_settings(&previous).unwrap();
     let reopened = settings_for_note(&store, &fresh).unwrap();
     assert!(!reopened.ballpoint);
+    assert!(!reopened.sync_tip);
     assert_eq!(reopened.ink_prediction, InkPrediction::Off);
 }
 

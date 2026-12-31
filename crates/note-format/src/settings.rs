@@ -40,6 +40,9 @@
 //! | `pen_width_mm`, `highlighter_width_mm` | optional custom widths in millimetres |
 //! | `canvas_size` | a name: `A4`, `A5`, `Letter`, `Legal`, `Square`, `Wide` |
 //! | `canvas_style` | a name: `Plain`, `Ruled`, `Grid`, `Dots` |
+//! | `paper_template` | optional `Graph` over Grid or `Cornell` over Ruled |
+//! | `rule_spacing_mm`, `rule_color`, `rule_opacity` | optional spacing (mm), RGB tint and opacity (%) |
+//! | `rule_weight` | `Fine`, `Regular` or `Bold` |
 //! | `page_display_width` | a number: logical pixels |
 //! | `grayscale_pages` | a flag |
 //! | `frame_cap` | a name: `60 Hz`, `144 Hz`, `180 Hz`, `240 Hz`, `360 Hz`, `Unlimited` |
@@ -72,7 +75,7 @@
 
 use std::path::PathBuf;
 
-use crate::paper::{CanvasSize, CanvasStyle, FrameCap, MemoryMode};
+use crate::paper::{CanvasSize, CanvasStyle, FrameCap, MemoryMode, RuleSettings};
 
 /// How heavy the pen in hand is.
 ///
@@ -426,6 +429,8 @@ pub struct Settings {
     pub canvas_size: CanvasSize,
     /// What is printed on that sheet, when no PDF is open.
     pub canvas_style: CanvasStyle,
+    /// Shared by the note's blank pages, including those inserted in a PDF.
+    pub rules: RuleSettings,
 
     /// Whether PDF pages are rendered in grayscale.
     ///
@@ -584,6 +589,7 @@ impl Default for Settings {
             page_display_width: CanvasSize::A4.display_width(),
             canvas_size: CanvasSize::A4,
             canvas_style: CanvasStyle::Plain,
+            rules: RuleSettings::default(),
             grayscale_pages: false,
             // High PDF quality unless a note has its own saved choice.
             memory_mode: MemoryMode::Room,
@@ -1079,6 +1085,10 @@ mod tests {
             page_display_width: 900.0,
             canvas_size: CanvasSize::A5,
             canvas_style: CanvasStyle::Grid,
+            rules: RuleSettings {
+                spacing_mm: Some(6.0),
+                ..Default::default()
+            },
             grayscale_pages: true,
             memory_mode: MemoryMode::Lean,
             frame_cap: FrameCap::Hz60,
@@ -1109,6 +1119,7 @@ mod tests {
         // Everything about the sheet, the pen and the view is back to what the app ships.
         assert_eq!(blank.canvas_size, shipped.canvas_size, "the sheet");
         assert_eq!(blank.canvas_style, shipped.canvas_style, "the ruling");
+        assert_eq!(blank.rules, shipped.rules);
         assert_eq!(blank.page_color, shipped.page_color, "the paper's colour");
         assert_eq!(
             blank.page_display_width, shipped.page_display_width,

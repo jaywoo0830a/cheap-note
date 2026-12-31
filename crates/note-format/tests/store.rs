@@ -12,7 +12,7 @@ use note_format::history::{Edit, HistoryUpdate};
 use note_format::ink::Stroke;
 use note_format::note;
 use note_format::pages::{Page, PageEntry};
-use note_format::paper::{CanvasSize, CanvasStyle};
+use note_format::paper::{CanvasSize, CanvasStyle, RuleSettings, RuleWeight};
 use note_format::settings::{PenWeight, Settings};
 use note_format::store::{NoteStore, SCHEMA_VERSION};
 
@@ -299,6 +299,52 @@ fn the_settings_a_note_keeps_are_its_own() {
     store.read_settings(&mut read).expect("the settings back");
 
     assert_eq!(read, settings, "a note keeps every setting it is given");
+}
+
+#[test]
+fn paper_templates_keep_a_legacy_style_and_clear_overrides_on_reset() {
+    let (mut store, path) = note("paper-template");
+    let mut settings = Settings {
+        page_color: 0xFD_F0_E1,
+        rules: RuleSettings {
+            spacing_mm: Some(6.5),
+            color: Some(0x83_64_55),
+            weight: RuleWeight::Fine,
+            opacity: Some(36),
+        },
+        ..Settings::default()
+    };
+    for (style, base) in [
+        (CanvasStyle::Cornell, "Ruled"),
+        (CanvasStyle::Graph, "Grid"),
+    ] {
+        settings.canvas_style = style;
+        store.set_settings(&settings).unwrap();
+        drop(store);
+        let stored: String = sql(&path)
+            .query_row("SELECT value FROM meta WHERE key='canvas_style'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(stored, base);
+        store = NoteStore::open(&path).unwrap();
+        let mut read = Settings::default();
+        store.read_settings(&mut read).unwrap();
+        assert_eq!(read, settings);
+    }
+    // An older app changes the base without knowing about the template.
+    sql(&path)
+        .execute("UPDATE meta SET value='Dots' WHERE key='canvas_style'", [])
+        .unwrap();
+    store.read_settings(&mut settings).unwrap();
+    assert_eq!(settings.canvas_style, CanvasStyle::Dots);
+    let reset = Settings {
+        canvas_style: CanvasStyle::Grid,
+        ..Settings::default()
+    };
+    store.set_settings(&reset).unwrap();
+    store.read_settings(&mut settings).unwrap();
+    assert_eq!(settings, reset);
 }
 
 #[test]

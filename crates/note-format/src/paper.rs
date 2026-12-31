@@ -289,15 +289,21 @@ pub enum CanvasStyle {
     Grid,
     /// A dot grid: the least ink that still guides a line.
     Dots,
+    /// Graph paper with a heavier line every fifth square.
+    Graph,
+    /// A heading, cue column, ruled notes and a summary area.
+    Cornell,
 }
 
 impl CanvasStyle {
     /// Every style the toolbar offers, in the order it offers them.
-    pub const ALL: [CanvasStyle; 4] = [
+    pub const ALL: [CanvasStyle; 6] = [
         CanvasStyle::Plain,
         CanvasStyle::Ruled,
         CanvasStyle::Grid,
         CanvasStyle::Dots,
+        CanvasStyle::Graph,
+        CanvasStyle::Cornell,
     ];
 
     /// The label on this style's button.
@@ -307,6 +313,8 @@ impl CanvasStyle {
             CanvasStyle::Ruled => "Ruled",
             CanvasStyle::Grid => "Grid",
             CanvasStyle::Dots => "Dots",
+            CanvasStyle::Graph => "Graph",
+            CanvasStyle::Cornell => "Cornell",
         }
     }
 
@@ -326,9 +334,63 @@ impl CanvasStyle {
         match self {
             CanvasStyle::Plain => None,
             CanvasStyle::Ruled => Some(34.0),
-            CanvasStyle::Grid => Some(28.0),
-            CanvasStyle::Dots => Some(28.0),
+            CanvasStyle::Grid | CanvasStyle::Dots => Some(28.0),
+            CanvasStyle::Graph => Some(5.0 * PIXELS_PER_MM),
+            CanvasStyle::Cornell => Some(8.0 * PIXELS_PER_MM),
         }
+    }
+
+    /// Keep the main style row readable by versions with only four styles.
+    pub(crate) fn base_style(self) -> Self {
+        match self {
+            Self::Graph => Self::Grid,
+            Self::Cornell => Self::Ruled,
+            other => other,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RuleWeight {
+    Fine,
+    #[default]
+    Regular,
+    Bold,
+}
+
+impl RuleWeight {
+    pub const ALL: [Self; 3] = [Self::Fine, Self::Regular, Self::Bold];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fine => "Fine",
+            Self::Regular => "Regular",
+            Self::Bold => "Bold",
+        }
+    }
+}
+
+/// A missing value follows the style (spacing) or paper (colour and opacity).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RuleSettings {
+    pub spacing_mm: Option<f32>,
+    pub color: Option<u32>,
+    pub opacity: Option<u8>,
+    pub weight: RuleWeight,
+}
+
+impl RuleSettings {
+    pub const SPACING_MM: std::ops::RangeInclusive<f32> = 3.0..=20.0;
+    pub const OPACITY: std::ops::RangeInclusive<u8> = 5..=100;
+
+    /// Keep original pixel spacings exact until explicitly overridden.
+    pub fn spacing(self, style: CanvasStyle) -> Option<f32> {
+        let default = style.spacing()?;
+        Some(
+            self.spacing_mm
+                .filter(|mm| Self::SPACING_MM.contains(mm))
+                .map_or(default, |mm| mm * PIXELS_PER_MM),
+        )
     }
 }
 

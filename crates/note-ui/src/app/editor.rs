@@ -6,7 +6,7 @@ use super::{
     SizeControl, SwatchGeometry, PALETTE_TOOLS, STATUS_PILL_WIDTH,
 };
 use crate::{
-    canvas::PAPER_COLORS,
+    canvas::{CanvasStyle, PAPER_COLORS},
     ink::Tool,
     ui::{caption, choice, heading, icons, mark},
 };
@@ -28,7 +28,9 @@ use gpui_kit::{
 };
 
 mod footer;
+mod paper;
 mod tool_size;
+pub(super) use paper::PaperEditor;
 pub(super) use tool_size::SizePicker;
 
 /// Temporary view state, independent of note settings and the current tool.
@@ -147,6 +149,11 @@ impl NoteApp {
             .px(margin)
             .child(
                 bar.child(self.options_row(layout, cx))
+                    .when(
+                        self.panel == Panel::Page
+                            && self.settings.canvas_style != CanvasStyle::Plain,
+                        |bar| bar.child(self.rule_options(cx)),
+                    )
                     .when(
                         self.settings.show_status && self.panel == Panel::View,
                         |bar| bar.child(self.status_details(layout, cx)),
@@ -432,7 +439,7 @@ impl NoteApp {
         }
         options = options.child(self.colors(
             palette_colours(tool),
-            selected,
+            Some(selected),
             true,
             cx,
             Self::choose_ink_color,
@@ -465,18 +472,26 @@ impl NoteApp {
                 "Style",
                 "Sheet style",
                 &self.rule_select,
-                rems(6.),
+                rems(7.),
                 cx,
             ))
             .child(toolbar_divider(cx.theme().border))
-            .child(control_label("Paper", cx))
+            .child(control_label(
+                if self.is_pdf_sheet() {
+                    "Blank pages only"
+                } else {
+                    "Paper"
+                },
+                cx,
+            ))
             .child(self.colors(
                 &PAPER_COLORS,
-                self.settings.page_color,
+                Some(self.settings.page_color),
                 false,
                 cx,
                 Self::set_paper_color,
             ))
+            .child(self.paper_color_control(cx))
     }
 
     fn view_options(&self, cx: &mut Context<Self>) -> Div {
@@ -545,7 +560,7 @@ impl NoteApp {
     fn colors(
         &self,
         colors: &'static [crate::canvas::Swatch],
-        selected: u32,
+        selected: Option<u32>,
         circle: bool,
         cx: &mut Context<Self>,
         apply: fn(&mut Self, u32, &mut Context<Self>),
@@ -556,7 +571,7 @@ impl NoteApp {
         for swatch in colors {
             row = row.child(swatch_button(
                 swatch,
-                swatch.color == selected,
+                Some(swatch.color) == selected,
                 ring,
                 circle,
                 geometry,
@@ -702,6 +717,9 @@ impl NoteApp {
 
     // The sheet stays clear of performance counters until the reader opens View.
     fn status_summary(&self) -> String {
+        if let Some(hint) = self.paper_editor.error() {
+            return hint.into();
+        }
         if self.session_at.is_some() {
             return "Measuring performance · See View".into();
         }

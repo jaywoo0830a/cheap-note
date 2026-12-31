@@ -92,7 +92,7 @@ use crate::chunk::{self, Codec};
 use crate::error::{Error, Result, Variant};
 use crate::history::{Edit, History, HistoryUpdate};
 use crate::ink::{Bounds, Stroke};
-use crate::paper::{CanvasSize, CanvasStyle, FrameCap, MemoryMode};
+use crate::paper::{CanvasSize, CanvasStyle, FrameCap, MemoryMode, RuleSettings, RuleWeight};
 use crate::settings::{HighlighterWeight, PenWeight, Settings};
 
 /// The schema version this build writes, in `PRAGMA user_version`.
@@ -1258,6 +1258,23 @@ impl NoteStore {
             into.canvas_style,
             CanvasStyle::from_label,
         )?;
+        // An older editor may have changed the base style and left the
+        // template row behind. Respect the more recent choice in that case.
+        if let Some(template) = row_maybe(conn, "paper_template", CanvasStyle::from_label)? {
+            if template.base_style() == into.canvas_style {
+                into.canvas_style = template;
+            }
+        }
+        into.rules = RuleSettings {
+            spacing_mm: row_maybe(conn, "rule_spacing_mm", number_of)?
+                .filter(|mm| RuleSettings::SPACING_MM.contains(mm)),
+            color: row_maybe(conn, "rule_color", colour_of)?.filter(|rgb| *rgb <= 0xFF_FF_FF),
+            opacity: row_maybe(conn, "rule_opacity", |s| s.parse().ok())?
+                .filter(|n| RuleSettings::OPACITY.contains(n)),
+            weight: row_value(conn, "rule_weight", RuleWeight::default(), |s| {
+                RuleWeight::ALL.into_iter().find(|w| w.label() == s)
+            })?,
+        };
         into.page_display_width = row_value(
             conn,
             "page_display_width",
@@ -1309,15 +1326,8 @@ impl NoteStore {
             "highlighter_weight",
             settings.highlighter_weight.scale(),
         )?;
-        for (key, width) in [
-            ("pen_width_mm", settings.pen_width_mm),
-            ("highlighter_width_mm", settings.highlighter_width_mm),
-        ] {
-            match width {
-                Some(mm) => put_row(&tx, key, mm)?,
-                None => drop_row(&tx, key)?,
-            }
-        }
+        put_optional(&tx, "pen_width_mm", settings.pen_width_mm)?;
+        put_optional(&tx, "highlighter_width_mm", settings.highlighter_width_mm)?;
         put_flag(&tx, "grayscale_pages", settings.grayscale_pages)?;
         put_row(&tx, "frame_cap", settings.frame_cap.label())?;
         put_row(&tx, "memory_mode", settings.memory_mode.label())?;
@@ -1325,7 +1335,17 @@ impl NoteStore {
         put_flag(&tx, "pen_jitter", settings.pen_jitter)?;
         put_flag(&tx, "pressure_fades", settings.pressure_fades)?;
         put_row(&tx, "canvas_size", settings.canvas_size.label())?;
-        put_row(&tx, "canvas_style", settings.canvas_style.label())?;
+        let style = settings.canvas_style;
+        put_row(&tx, "canvas_style", style.base_style().label())?;
+        put_optional(
+            &tx,
+            "paper_template",
+            (style != style.base_style()).then(|| style.label()),
+        )?;
+        put_optional(&tx, "rule_spacing_mm", settings.rules.spacing_mm)?;
+        put_optional(&tx, "rule_color", settings.rules.color)?;
+        put_optional(&tx, "rule_opacity", settings.rules.opacity)?;
+        put_row(&tx, "rule_weight", settings.rules.weight.label())?;
         put_row(&tx, "page_display_width", settings.page_display_width)?;
         put_row(&tx, "zoom", settings.zoom)?;
         put_flag(&tx, "zoom_locked", settings.zoom_locked)?;
@@ -1533,6 +1553,14 @@ fn put_row(conn: &Connection, key: &str, value: impl std::fmt::Display) -> Resul
     .map_err(sql)?;
 
     Ok(())
+}
+
+/// Clear the old override when an automatic value is selected again.
+fn put_optional(conn: &Connection, key: &str, value: Option<impl std::fmt::Display>) -> Result<()> {
+    match value {
+        Some(value) => put_row(conn, key, value),
+        None => drop_row(conn, key),
+    }
 }
 
 /// Writes a flag spelled out, so a person reading the database sees a word rather than a number.
@@ -2413,6 +2441,12 @@ mod tests {
             pressure_fades: false,
             canvas_size: CanvasSize::A5,
             canvas_style: CanvasStyle::Ruled,
+            rules: RuleSettings {
+                color: Some(0xA7_46_53),
+                spacing_mm: Some(6.5),
+                opacity: Some(40),
+                weight: RuleWeight::Bold,
+            },
             page_display_width: 640.0,
             zoom: 1.5,
             zoom_locked: true,
@@ -2442,6 +2476,7 @@ mod tests {
             pressure_fades: true,
             canvas_size: CanvasSize::Square,
             canvas_style: CanvasStyle::Grid,
+            rules: RuleSettings::default(),
             page_display_width: 720.0,
             zoom: 2.0,
             zoom_locked: false,

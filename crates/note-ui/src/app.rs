@@ -1334,6 +1334,7 @@ pub struct NoteApp {
     sheet_select: Entity<SelectState<Vec<String>>>,
     /// The bar's ruling chooser. Held for the same reason as [`NoteApp::sheet_select`].
     rule_select: Entity<SelectState<Vec<String>>>,
+    paper_editor: editor::PaperEditor,
     tool_size: editor::SizePicker,
     /// The frame cap for reading and cursor hover.
     ///
@@ -1431,6 +1432,7 @@ impl NoteApp {
             cx,
         );
         let tool_size = editor::SizePicker::new(window, cx);
+        let paper_editor = editor::PaperEditor::new(window, cx);
         let frame_select = choice_of(
             FrameCap::ALL
                 .iter()
@@ -1583,6 +1585,7 @@ impl NoteApp {
             _zoom_events,
             sheet_select,
             rule_select,
+            paper_editor,
             tool_size,
             frame_select,
             pdf_quality_select,
@@ -1853,21 +1856,19 @@ impl NoteApp {
     /// sends pinch events but nothing wakes the pump, so a zoom that only moved `self.sheet` was a zoom whose
     /// canvas was not described until the gesture ended and the settle wrote the note.
     fn describe_sheet(&mut self, sheet: &Sheet, desk: Hsla, page: Option<&RenderedPage>) {
-        let page_color: Hsla = rgb(self.settings.page_color).into();
+        let page_color: Hsla = rgb(self.paper_color()).into();
         self.desk = desk;
 
         describe_canvas(&mut self.canvas, sheet, self.scale, page_color, desk);
 
-        // The ruling is printed on the paper and grows with it, so it is handed the sheet's own rectangle. A
-        // PDF page is its own paper, and a blank sheet's ruling has nothing to sit on, which is why the page
-        // arriving is the one reason not to build it.
+        // A PDF keeps its own paper, even while its first bitmap is pending.
         let (ink_width, ink_height) = sheet.ink_paper();
         let paper_bounds = Bounds {
             origin: point(px(0.0), px(0.0)),
             size: size(px(ink_width * sheet.zoom), px(ink_height * sheet.zoom)),
         };
 
-        if page.is_none() {
+        if page.is_none() && !self.is_pdf_sheet() {
             let rules = self.ruling.rules(
                 RulingSheet {
                     paper: paper_bounds,
@@ -1875,10 +1876,11 @@ impl NoteApp {
                 },
                 self.settings.canvas_style,
                 self.settings.page_color,
+                self.settings.rules,
                 sheet.zoom,
             );
 
-            for rule in Ruling::rules_at(&rules, sheet.origin) {
+            for rule in Ruling::rules_at(&rules, sheet.origin, sheet.window) {
                 self.canvas.rule(rule);
             }
         }
@@ -3141,6 +3143,18 @@ impl NoteApp {
         }
     }
 
+    fn is_pdf_sheet(&self) -> bool {
+        self.pdf.is_loaded() && self.pages.document_page(self.page_index).is_some()
+    }
+
+    fn paper_color(&self) -> u32 {
+        if self.is_pdf_sheet() {
+            0xFF_FF_FF
+        } else {
+            self.settings.page_color
+        }
+    }
+
     /// Changes the sheet's colour.
     fn set_paper_color(&mut self, color: u32, cx: &mut Context<Self>) {
         self.settings.page_color = color;
@@ -3216,7 +3230,7 @@ impl NoteApp {
             unit: self.metrics.scale.factor(),
             tool: self.ink.mode(),
             colour: self.ink_colour_in_hand(),
-            dark_paper: relative_luminance(self.settings.page_color) <= 0.5,
+            dark_paper: relative_luminance(self.paper_color()) <= 0.5,
             // Page zoom scales the ink independently of the toolbar.
             nib_radius: match self.ink.mode() {
                 Tool::Highlighter => self.settings.highlighter_width() * self.view.zoom() * 0.5,
@@ -3253,7 +3267,7 @@ impl NoteApp {
         let colour = match self.ink.mode() {
             Tool::Pen => self.settings.ink_color,
             Tool::Highlighter => self.settings.highlighter_color,
-            Tool::Eraser | Tool::Lasso => contrast_color(self.settings.page_color),
+            Tool::Eraser | Tool::Lasso => contrast_color(self.paper_color()),
         };
 
         colour & 0x00FF_FFFF
@@ -4782,6 +4796,12 @@ impl NoteApp {
     /// The note screen's keyboard: the way into the home screen, and Save.
     fn note_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        if self.paper_editor.is_editing() {
+            if keystroke.key == "escape" {
+                self.end_paper_edit(window, cx);
+            }
+            return;
+        }
         if self.tool_size.is_editing() {
             if keystroke.key == "escape" {
                 self.cancel_tool_size(window, cx);
@@ -5223,8 +5243,9 @@ impl NoteApp {
     fn sheet_size(&self) -> (f32, f32) {
         let width = self.settings.page_display_width;
 
-        self.pdf
-            .page_point_size(self.page_index)
+        self.pages
+            .document_page(self.page_index)
+            .and_then(|index| self.pdf.page_point_size(index))
             .map(|(point_width, point_height)| {
                 let scale = width / point_width.max(1.0);
                 (width, point_height * scale)
@@ -5787,6 +5808,9 @@ impl NoteApp {
     fn sync_choosers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (canvas_size, canvas_style) = (self.settings.canvas_size, self.settings.canvas_style);
         self.sync_tool_size(window, cx);
+        if self.panel != editor::Panel::Page || !self.settings.show_toolbar {
+            self.paper_editor.cancel();
+        }
         let boxes = [
             (
                 self.sheet_select.clone(),

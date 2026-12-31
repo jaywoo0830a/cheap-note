@@ -1,11 +1,12 @@
 // Imported by name, not by glob: `use super::*` would bring GPUI's own `test` macro into
 // scope and shadow the attribute this module needs.
 use super::{
-    build_ruling, contrast_color, place, relative_luminance, rule_color, rules_that_fit,
+    build_ruling, contrast_color, mix, place, relative_luminance, rule_ink, rules_that_fit,
     CanvasSize, CanvasStyle, Rect, Ruling, RulingSheet, HIGHLIGHTER_COLORS, INK_COLORS,
-    PAPER_COLORS,
+    PAPER_COLORS, RULE_COLORS,
 };
-use gpui_kit::{point, px, rgb, size, Bounds, Hsla, Pixels};
+use gpui_kit::{point, px, rgb, size, Bounds, Pixels};
+use note_format::paper::{RuleSettings, RuleWeight, PIXELS_PER_MM};
 use std::sync::Arc;
 
 use crate::ink_layer::canvas::Fill;
@@ -32,9 +33,9 @@ fn the_highlighter_palette_is_pale_and_its_own() {
     }
 }
 
-/// The rule colour for a sheet of white paper, as a paintable colour.
-fn rule_on_white() -> Hsla {
-    rgb(rule_color(0xFF_FF_FF)).into()
+fn rule_color(paper: u32) -> u32 {
+    let (color, opacity) = rule_ink(paper, RuleSettings::default());
+    mix(paper, color, opacity as f32 / 100.)
 }
 
 /// A sheet at a fixed position, so a test can assert about absolute geometry.
@@ -97,16 +98,22 @@ fn paper_sizes_share_one_scale() {
 #[test]
 fn only_the_blank_style_is_left_blank() {
     let sheet = sheet(720.0, 1018.0);
-    let color = rule_on_white();
 
-    assert!(build_ruling(sheet, CanvasStyle::Plain, color, 1.0).is_empty());
+    assert!(build_ruling(
+        sheet,
+        CanvasStyle::Plain,
+        0xFF_FF_FF,
+        RuleSettings::default(),
+        1.0
+    )
+    .is_empty());
 
     for style in CanvasStyle::ALL {
         if style == CanvasStyle::Plain {
             continue;
         }
         assert!(
-            !build_ruling(sheet, style, color, 1.0).is_empty(),
+            !build_ruling(sheet, style, 0xFF_FF_FF, RuleSettings::default(), 1.0).is_empty(),
             "{style:?} prints something"
         );
     }
@@ -118,7 +125,7 @@ fn the_ruling_stays_inside_the_sheet() {
     let sheet = sheet(720.0, 1018.0);
 
     for style in CanvasStyle::ALL {
-        for mark in build_ruling(sheet, style, rule_on_white(), 1.0) {
+        for mark in build_ruling(sheet, style, 0xFF_FF_FF, RuleSettings::default(), 1.0) {
             let (x, y, width, height) = fill_bounds(&mark);
             assert!(
                 x >= 24.0 - 1e-3 && y >= 24.0 - 1e-3,
@@ -158,17 +165,41 @@ fn the_ruling_is_rebuilt_only_when_the_sheet_changes() {
     let mut ruling = Ruling::default();
     let sheet = sheet(720.0, 1018.0);
 
-    let first = ruling.rules(upright(sheet), CanvasStyle::Grid, 0xFF_FF_FF, 1.0);
-    let again = ruling.rules(upright(sheet), CanvasStyle::Grid, 0xFF_FF_FF, 1.0);
+    let first = ruling.rules(
+        upright(sheet),
+        CanvasStyle::Grid,
+        0xFF_FF_FF,
+        RuleSettings::default(),
+        1.0,
+    );
+    let again = ruling.rules(
+        upright(sheet),
+        CanvasStyle::Grid,
+        0xFF_FF_FF,
+        RuleSettings::default(),
+        1.0,
+    );
     assert!(
         Arc::ptr_eq(&first, &again),
         "an unchanged sheet is not rebuilt"
     );
 
-    let restyled = ruling.rules(upright(sheet), CanvasStyle::Dots, 0xFF_FF_FF, 1.0);
+    let restyled = ruling.rules(
+        upright(sheet),
+        CanvasStyle::Dots,
+        0xFF_FF_FF,
+        RuleSettings::default(),
+        1.0,
+    );
     assert!(!Arc::ptr_eq(&first, &restyled), "a new style is rebuilt");
 
-    let repapered = ruling.rules(upright(sheet), CanvasStyle::Dots, 0x14_16_1A, 1.0);
+    let repapered = ruling.rules(
+        upright(sheet),
+        CanvasStyle::Dots,
+        0x14_16_1A,
+        RuleSettings::default(),
+        1.0,
+    );
     assert!(
         !Arc::ptr_eq(&restyled, &repapered),
         "new paper changes the rule's colour, so it is rebuilt"
@@ -185,8 +216,20 @@ fn the_ruling_is_rebuilt_only_when_the_sheet_changes() {
         turns: Quarters::from_turns(1),
         ..upright(square)
     };
-    let upright_ruling = ruling.rules(upright(square), CanvasStyle::Dots, 0x14_16_1A, 1.0);
-    let turned_ruling = ruling.rules(turned, CanvasStyle::Dots, 0x14_16_1A, 1.0);
+    let upright_ruling = ruling.rules(
+        upright(square),
+        CanvasStyle::Dots,
+        0x14_16_1A,
+        RuleSettings::default(),
+        1.0,
+    );
+    let turned_ruling = ruling.rules(
+        turned,
+        CanvasStyle::Dots,
+        0x14_16_1A,
+        RuleSettings::default(),
+        1.0,
+    );
     assert!(
         !Arc::ptr_eq(&upright_ruling, &turned_ruling),
         "a turn is a rebuild"
@@ -281,10 +324,22 @@ fn a_pan_does_not_rebuild_the_ruling() {
     let at = upright(paper);
 
     let mut ruling = Ruling::default();
-    let first = ruling.rules(at, CanvasStyle::Grid, 0xF5_F0_E6, 1.0);
+    let first = ruling.rules(
+        at,
+        CanvasStyle::Grid,
+        0xF5_F0_E6,
+        RuleSettings::default(),
+        1.0,
+    );
     let builds = ruling.rebuilds();
 
-    let again = ruling.rules(at, CanvasStyle::Grid, 0xF5_F0_E6, 1.0);
+    let again = ruling.rules(
+        at,
+        CanvasStyle::Grid,
+        0xF5_F0_E6,
+        RuleSettings::default(),
+        1.0,
+    );
     assert_eq!(ruling.rebuilds(), builds, "the same sheet is one build");
     assert!(
         Arc::ptr_eq(&first, &again),
@@ -292,7 +347,7 @@ fn a_pan_does_not_rebuild_the_ruling() {
     );
 
     // The pan: the same cached marks, moved by the offset, with no rebuild.
-    let panned: Vec<Fill> = Ruling::rules_at(&first, (37.0, -12.0)).collect();
+    let panned: Vec<Fill> = Ruling::rules_at(&first, (37.0, -12.0), (1024., 1200.)).collect();
     assert_eq!(ruling.rebuilds(), builds, "a pan never misses the cache");
     assert_eq!(
         panned.len(),
@@ -396,6 +451,7 @@ fn every_control_has_its_own_element_id() {
 
     let controls = PAPER_COLORS
         .iter()
+        .chain(RULE_COLORS.iter())
         .chain(INK_COLORS.iter())
         .chain(HIGHLIGHTER_COLORS.iter())
         .map(|swatch| swatch.id);
@@ -407,7 +463,7 @@ fn every_control_has_its_own_element_id() {
 
     assert_eq!(
         ids.len(),
-        PAPER_COLORS.len() + INK_COLORS.len() + HIGHLIGHTER_COLORS.len()
+        PAPER_COLORS.len() + RULE_COLORS.len() + INK_COLORS.len() + HIGHLIGHTER_COLORS.len()
     );
 }
 
@@ -428,16 +484,28 @@ fn measures_the_ruling_costs() {
         for style in CanvasStyle::ALL {
             // Warm up, then measure what one zoom step pays.
             for _ in 0..8 {
-                std::hint::black_box(build_ruling(sheet, style, rule_on_white(), zoom));
+                std::hint::black_box(build_ruling(
+                    sheet,
+                    style,
+                    0xFF_FF_FF,
+                    RuleSettings::default(),
+                    zoom,
+                ));
             }
 
             let rounds = 20;
             let started = std::time::Instant::now();
             for _ in 0..rounds {
-                std::hint::black_box(build_ruling(sheet, style, rule_on_white(), zoom));
+                std::hint::black_box(build_ruling(
+                    sheet,
+                    style,
+                    0xFF_FF_FF,
+                    RuleSettings::default(),
+                    zoom,
+                ));
             }
             let built = started.elapsed() / rounds;
-            let quads = build_ruling(sheet, style, rule_on_white(), zoom).len();
+            let quads = build_ruling(sheet, style, 0xFF_FF_FF, RuleSettings::default(), zoom).len();
 
             eprintln!(
                 "  at {zoom:>3.0}x   {:<6} {:>5} quads   {:>8.1?}",
@@ -448,4 +516,110 @@ fn measures_the_ruling_costs() {
         }
     }
     eprintln!("───────────────────────────────────────────────────────────────\n");
+}
+
+#[test]
+fn graph_emphasizes_every_fifth_line_on_both_axes_at_any_zoom() {
+    for zoom in [0.5, 1., 3.] {
+        let marks = build_ruling(
+            sheet(720. * zoom, 1018. * zoom),
+            CanvasStyle::Graph,
+            0xFFFFFF,
+            RuleSettings::default(),
+            zoom,
+        );
+        for horizontal in [true, false] {
+            let mut axis: Vec<_> = marks
+                .iter()
+                .filter(|m| (m.rect.width > m.rect.height) == horizontal)
+                .collect();
+            assert!(axis.len() > 10);
+            let at = |m: &Fill| if horizontal { m.rect.y } else { m.rect.x };
+            axis.sort_by(|a, b| at(a).total_cmp(&at(b)));
+            for (i, m) in axis.iter().enumerate() {
+                let (position, thickness) = if horizontal {
+                    (m.rect.y, m.rect.height)
+                } else {
+                    (m.rect.x, m.rect.width)
+                };
+                assert!(
+                    (position - 24. - (i + 1) as f32 * 5. * PIXELS_PER_MM * zoom).abs() < 0.001
+                );
+                assert_eq!(thickness > zoom, (i + 1) % 5 == 0);
+                assert_eq!(m.colour != axis[0].colour, (i + 1) % 5 == 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn cornell_cues_heading_and_summary_have_no_writing_guides() {
+    let marks = build_ruling(
+        sheet(700., 1000.),
+        CanvasStyle::Cornell,
+        0x171521,
+        RuleSettings::default(),
+        1.,
+    );
+    let (guides, frame) = marks.split_at(marks.len() - 3);
+    assert!(guides.len() > 20);
+    let [column, header, summary] = frame else {
+        unreachable!()
+    };
+    assert!((column.rect.x - 234.).abs() < 0.001);
+    assert!((header.rect.y - 144.).abs() < 0.001);
+    assert!((summary.rect.y - 824.).abs() < 0.001);
+    for guide in guides {
+        assert_eq!(guide.rect.x, column.rect.x);
+        assert!(guide.rect.y > header.rect.y && guide.rect.y < summary.rect.y);
+        let end = |mark: &Fill| mark.rect.x + mark.rect.width;
+        assert!((end(guide) - end(header)).abs() < 0.001);
+    }
+}
+
+#[test]
+fn custom_dot_settings_are_physical_cached_and_culled_after_panning() {
+    let at = upright(sheet(720., 1018.));
+    let mut cache = Ruling::default();
+    let mut rules = RuleSettings::default();
+    let mut draw = |rules| cache.rules(at, CanvasStyle::Dots, 0xFFFFFF, rules, 2.);
+    let original = draw(rules);
+    rules.spacing_mm = Some(3.5);
+    let dense = draw(rules);
+    assert!(dense.len() > original.len());
+    assert!((dense[1].rect.x - dense[0].rect.x - 24.).abs() < 0.001);
+    rules.weight = RuleWeight::Bold;
+    let bold = draw(rules);
+    assert_eq!(bold[0].rect.width, dense[0].rect.width * 1.5);
+    rules.color = Some(0x334455);
+    let tinted = draw(rules);
+    assert_ne!(tinted[0].colour, bold[0].colour);
+    rules.opacity = Some(100);
+    let solid = draw(rules);
+    assert_eq!(solid[0].colour, rgb(0x334455).into());
+    assert!(Arc::ptr_eq(&solid, &draw(rules)));
+    // First dot straddles the window corner. Do not discard a partial mark.
+    let visible: Vec<_> = Ruling::rules_at(&solid, (-49., -49.), (10., 10.)).collect();
+    assert_eq!(visible.len(), 1);
+    assert!(visible[0].rect.x < 0. && visible[0].rect.y < 0.);
+    assert_eq!(cache.rebuilds(), 5);
+}
+
+#[test]
+fn automatic_rules_match_existing_sheets_and_ignore_invalid_spacing() {
+    assert_eq!(rule_color(0xFFFFFF), mix(0xFFFFFF, 0x5A7C9E, 0.25));
+    assert_eq!(rule_color(0x15171B), mix(0x15171B, 0xFFFFFF, 0.22));
+    for value in 0..=255 {
+        let grey = value * 0x010101;
+        assert!((relative_luminance(rule_color(grey)) - relative_luminance(grey)).abs() > 0.04);
+    }
+    for mm in [f32::NAN, f32::INFINITY, 0., 0.0001, 21.] {
+        let rules = RuleSettings {
+            spacing_mm: Some(mm),
+            ..Default::default()
+        };
+        assert_eq!(rules.spacing(CanvasStyle::Grid), Some(28.));
+        assert_eq!(rules.spacing(CanvasStyle::Ruled), Some(34.));
+        assert_eq!(rules.spacing(CanvasStyle::Plain), None);
+    }
 }

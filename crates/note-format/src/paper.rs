@@ -35,18 +35,9 @@ use serde::{Deserialize, Serialize};
 /// applications have to agree on: it is the unit the ink is stored in.
 pub const PIXELS_PER_MM: f32 = 720.0 / 210.0;
 
-/// The most frames a second the canvas will draw, whatever the display can show.
-///
-/// A *ceiling*, not a display mode: nothing here changes what the monitor runs at, and a display slower
-/// than the one chosen simply draws at its own rate. What it caps is the canvas's own work — the ink,
-/// the ruling and the page, presented on the pen's wake and on the frame's — which is the part of an
-/// app that a reader can choose to spend less power on. Two reasons to want it: a page of handwriting
-/// costs milliseconds per frame, and a laptop on battery draws that page four times as long as it needs
-/// to at 60 rather than 240; and a redraw that arrives faster than the compositor can show it is work
-/// nobody sees.
-///
-/// `Unlimited` is the default because it is the honest one: the display already decides how often it
-/// shows a frame, so the app's job is to have one ready, not to guess how many are wanted.
+/// The frame ceiling for reading, navigation and cursor hover. Changes from
+/// an active writing tool, including the final lift, bypass this interval.
+/// The display mode and the separate V-Sync preference are unaffected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FrameCap {
     /// Sixty, the rate of most screens and the one a paced app is usually thinking of.
@@ -298,15 +289,21 @@ pub enum CanvasStyle {
     Grid,
     /// A dot grid: the least ink that still guides a line.
     Dots,
+    /// Graph paper with a heavier line every fifth square.
+    Graph,
+    /// A heading, cue column, ruled notes and a summary area.
+    Cornell,
 }
 
 impl CanvasStyle {
     /// Every style the toolbar offers, in the order it offers them.
-    pub const ALL: [CanvasStyle; 4] = [
+    pub const ALL: [CanvasStyle; 6] = [
         CanvasStyle::Plain,
         CanvasStyle::Ruled,
         CanvasStyle::Grid,
         CanvasStyle::Dots,
+        CanvasStyle::Graph,
+        CanvasStyle::Cornell,
     ];
 
     /// The label on this style's button.
@@ -316,6 +313,8 @@ impl CanvasStyle {
             CanvasStyle::Ruled => "Ruled",
             CanvasStyle::Grid => "Grid",
             CanvasStyle::Dots => "Dots",
+            CanvasStyle::Graph => "Graph",
+            CanvasStyle::Cornell => "Cornell",
         }
     }
 
@@ -335,9 +334,63 @@ impl CanvasStyle {
         match self {
             CanvasStyle::Plain => None,
             CanvasStyle::Ruled => Some(34.0),
-            CanvasStyle::Grid => Some(28.0),
-            CanvasStyle::Dots => Some(28.0),
+            CanvasStyle::Grid | CanvasStyle::Dots => Some(28.0),
+            CanvasStyle::Graph => Some(5.0 * PIXELS_PER_MM),
+            CanvasStyle::Cornell => Some(8.0 * PIXELS_PER_MM),
         }
+    }
+
+    /// Keep the main style row readable by versions with only four styles.
+    pub(crate) fn base_style(self) -> Self {
+        match self {
+            Self::Graph => Self::Grid,
+            Self::Cornell => Self::Ruled,
+            other => other,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RuleWeight {
+    Fine,
+    #[default]
+    Regular,
+    Bold,
+}
+
+impl RuleWeight {
+    pub const ALL: [Self; 3] = [Self::Fine, Self::Regular, Self::Bold];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fine => "Fine",
+            Self::Regular => "Regular",
+            Self::Bold => "Bold",
+        }
+    }
+}
+
+/// A missing value follows the style (spacing) or paper (colour and opacity).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RuleSettings {
+    pub spacing_mm: Option<f32>,
+    pub color: Option<u32>,
+    pub opacity: Option<u8>,
+    pub weight: RuleWeight,
+}
+
+impl RuleSettings {
+    pub const SPACING_MM: std::ops::RangeInclusive<f32> = 3.0..=20.0;
+    pub const OPACITY: std::ops::RangeInclusive<u8> = 5..=100;
+
+    /// Keep original pixel spacings exact until explicitly overridden.
+    pub fn spacing(self, style: CanvasStyle) -> Option<f32> {
+        let default = style.spacing()?;
+        Some(
+            self.spacing_mm
+                .filter(|mm| Self::SPACING_MM.contains(mm))
+                .map_or(default, |mm| mm * PIXELS_PER_MM),
+        )
     }
 }
 

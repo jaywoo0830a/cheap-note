@@ -33,6 +33,8 @@ mod cloud;
 mod editor;
 pub(crate) mod library;
 mod pdf_quality;
+mod prediction;
+mod tablet;
 use crate::home::Home;
 use crate::ink::{InkTransform, Notes, Stroke, Tool};
 use crate::ink_layer::{Canvas, Ink, Page, Rect};
@@ -49,7 +51,7 @@ use crate::platform::{
 };
 use crate::prefs::Prefs;
 use crate::recent::{self, Recent};
-use crate::settings::{HighlighterWeight, PenWeight, Settings};
+use crate::settings::{InkPrediction, Settings};
 use crate::status_log::StatusLog;
 use crate::timing::{measure, Measurement, Timings};
 use crate::view::{Fit, Viewport};
@@ -934,35 +936,29 @@ fn palette_pick_answers(tool: Tool) -> bool {
     }
 }
 
-/// The one weight control the bar shows, or none at all (see [`NoteApp::sheet_row`]).
-///
-/// A pen's weight and a marker's width are the same question — how thick is the next stroke — asked of
-/// two different tools, so the row shows the one the tool in hand has an answer for. Both at once read
-/// as two settings of one pen, and a reader with the pen up is then choosing a marker they cannot see
-/// the effect of. The eraser and the lasso lay no ink, so neither offers a weight.
+/// The single measurement exposed by the active drawing tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WeightControl {
-    /// The pen's: `PenWeight`, as a multiplier on a line that answers pressure.
+enum SizeControl {
     Pen,
-    /// The marker's: `HighlighterWeight`, as the width of a band that does not.
     Marker,
+    Eraser,
 }
 
-impl WeightControl {
-    /// Which control the tool in hand offers, if any.
-    fn of(tool: Tool) -> Option<WeightControl> {
+impl SizeControl {
+    fn of(tool: Tool) -> Option<Self> {
         match tool {
-            Tool::Pen => Some(WeightControl::Pen),
-            Tool::Highlighter => Some(WeightControl::Marker),
-            Tool::Eraser | Tool::Lasso => None,
+            Tool::Pen => Some(Self::Pen),
+            Tool::Highlighter => Some(Self::Marker),
+            Tool::Eraser => Some(Self::Eraser),
+            Tool::Lasso => None,
         }
     }
 
-    /// What the bar calls it: the tool's name, because that is what the chooser beside it changes.
     fn label(self) -> &'static str {
         match self {
-            WeightControl::Pen => "Weight",
-            WeightControl::Marker => "Marker",
+            Self::Pen => "Weight",
+            Self::Marker => "Marker",
+            Self::Eraser => "Diameter",
         }
     }
 }
@@ -1104,6 +1100,8 @@ pub struct NoteApp {
     /// The machine's own preferences: the interface scale, kept beside the notes so it is the
     /// same before a note is open (see [`Prefs`]).
     prefs: Prefs,
+    prediction: prediction::Motion,
+    calibration: Option<tablet::Calibration>,
     /// The ink.
     ink: Notes,
     /// The note being written: its folder, its database, and the document it was written on.
@@ -1158,11 +1156,8 @@ pub struct NoteApp {
     ink_revision: u64,
     /// When the canvas layer last presented: the rate the ink reaches the screen at, which is not the frame rate.
     last_present: Option<Instant>,
-    /// Whether the canvas has changed since the last frame the layer presented.
-    ///
-    /// A drawable that is not ready is a frame to skip, not a thread to park: the pen's pump leaves
-    /// this set and the display pump tries again (see [`Self::present_canvas`]).
-    canvas_dirty: bool,
+    /// Retain ink priority through surface stalls, including the final pen lift.
+    pending_frame: PendingFrame,
     /// Mark in the last successful canvas submission, including across page changes.
     submitted_cursor: bool,
     /// Redraw deadline for the last submitted tablet cursor.
@@ -1343,21 +1338,14 @@ pub struct NoteApp {
     sheet_select: Entity<SelectState<Vec<String>>>,
     /// The bar's ruling chooser. Held for the same reason as [`NoteApp::sheet_select`].
     rule_select: Entity<SelectState<Vec<String>>>,
-    /// The bar's pen-weight chooser: the pen the note in hand is written with.
-    ///
-    /// Its labels are *built* rather than spelled out, because each one is the pen's thickness in millimetres
-    /// ([`PenWeight::describe`]) and that belongs to the note in hand: hence `String` rather than `&'static str`.
-    pen_select: Entity<SelectState<Vec<String>>>,
-    /// The bar's highlighter-weight chooser: how wide a band the marker in hand lays.
-    ///
-    /// The pen's chooser's twin, and built the same way — each box is the band's thickness in millimetres
-    /// ([`HighlighterWeight::describe`]) rather than a word.
-    highlighter_select: Entity<SelectState<Vec<String>>>,
-    /// The bar's frame-cap chooser: the most frames a second the canvas will draw.
+    paper_editor: editor::PaperEditor,
+    tool_size: editor::SizePicker,
+    /// The frame cap for reading and cursor hover.
     ///
     /// Not a display mode — see [`FrameCap`] — so it sits with the render options rather than with the
     /// paper: what it caps is the canvas's own work.
     frame_select: Entity<SelectState<Vec<String>>>,
+    prediction_select: Entity<SelectState<Vec<String>>>,
     /// Per-note PDF quality. Temporary pressure limits never change this selection.
     pdf_quality_select: Entity<SelectState<Vec<String>>>,
     /// The bar's interface-scale chooser: how large every layout token is drawn.
@@ -1448,32 +1436,13 @@ impl NoteApp {
             window,
             cx,
         );
-        let pen_select = choice_of(
-            // Each box carries the pen's thickness in millimetres rather than a name: a weight is a *word*, and what
-            // a person choosing a pen wants to know is how thick the line will be (see [`PenWeight::describe`]).
-            PenWeight::ALL
+        let tool_size = editor::SizePicker::new(window, cx);
+        let paper_editor = editor::PaperEditor::new(window, cx);
+        let prediction_select = choice(
+            &InkPrediction::ALL.map(InkPrediction::label),
+            InkPrediction::ALL
                 .iter()
-                .map(|weight| weight.describe(settings.no_pressure_width))
-                .collect::<Vec<String>>(),
-            PenWeight::ALL
-                .iter()
-                .position(|weight| *weight == settings.pen_weight),
-            window,
-            cx,
-        );
-
-        // The frame cap's labels are their own names — `60 Hz` and the rest — because the number *is* what
-        // a person choosing one wants to know.
-        let highlighter_select = choice_of(
-            // The marker's boxes are measurements too, for the pen's reason: what a person choosing a
-            // highlighter wants to know is how wide the band will be (see [`HighlighterWeight::describe`]).
-            HighlighterWeight::ALL
-                .iter()
-                .map(|weight| weight.describe())
-                .collect(),
-            HighlighterWeight::ALL
-                .iter()
-                .position(|weight| *weight == settings.highlighter_weight),
+                .position(|&option| option == settings.ink_prediction),
             window,
             cx,
         );
@@ -1543,6 +1512,9 @@ impl NoteApp {
         cx.observe_window_activation(window, |app, window, cx| {
             if window.is_window_active() {
                 app.pdf_quality.reset_visibility();
+                if app.prefs.refresh_writing_zoom() && app.is_writing_zoom() {
+                    app.apply_tablet_zoom(app.settings.zoom, cx);
+                }
                 cx.notify();
             } else {
                 app.space_down = false;
@@ -1553,6 +1525,8 @@ impl NoteApp {
         let mut app = NoteApp {
             settings,
             prefs,
+            prediction: prediction::Motion::default(),
+            calibration: None,
             ink: Notes::new(),
             note: None,
             writer: None,
@@ -1577,7 +1551,7 @@ impl NoteApp {
             ink_layer,
             ink_revision: 0,
             last_present: None,
-            canvas_dirty: false,
+            pending_frame: PendingFrame::Idle,
             submitted_cursor: false,
             next_cursor_frame: None,
             status_refreshed_at: Instant::now(),
@@ -1629,9 +1603,10 @@ impl NoteApp {
             _zoom_events,
             sheet_select,
             rule_select,
-            pen_select,
-            highlighter_select,
+            paper_editor,
+            tool_size,
             frame_select,
+            prediction_select,
             pdf_quality_select,
             scale_select,
             open_chooser: None,
@@ -1661,15 +1636,9 @@ impl NoteApp {
             cx,
         );
         Self::bind_chooser(
-            &app.pen_select,
-            |app, label| PenWeight::from_label(label, app.settings.no_pressure_width),
-            Self::set_pen_weight,
-            cx,
-        );
-        Self::bind_chooser(
-            &app.highlighter_select,
-            |_, label| HighlighterWeight::from_label(label),
-            Self::set_highlighter_weight,
+            &app.prediction_select,
+            |_, label| InkPrediction::from_label(label),
+            Self::set_ink_prediction,
             cx,
         );
         Self::bind_chooser(
@@ -1737,9 +1706,21 @@ impl NoteApp {
 
         cx.spawn(async move |this, cx| loop {
             inbox.wait().await;
-            inbox.take_into(&mut batch);
+            let frame_ready = inbox.take_into(&mut batch);
+            if batch.readings.is_empty() && !frame_ready {
+                break; // Shutdown.
+            }
 
             let alive = this.update(cx, |app, cx| {
+                // Merge a ready surface with incoming pen events. A wake by itself
+                // must never update input stats, replay a reading or present twice.
+                if batch.readings.is_empty() {
+                    if app.pending_frame == PendingFrame::Ink {
+                        app.draw_canvas();
+                    }
+                    return;
+                }
+
                 // The gap between this wake and the last, recorded against the interval a
                 // display-paced pump would have used: the number that says whether a stroke is
                 // reaching the screen at the rate the pen reports it.
@@ -1748,13 +1729,6 @@ impl NoteApp {
                     app.timings
                         .pump_gap
                         .record(woke.saturating_duration_since(previous));
-                }
-
-                if batch.readings.is_empty() {
-                    // `wait` is ready with nothing to take only when the queue has closed, which is
-                    // what `PenInbox::wake` does on the service's way out: the view this loop was
-                    // drawing for is gone.
-                    return;
                 }
 
                 // Before anything consumes it: the ghost has already been offered this batch on the pen
@@ -1789,9 +1763,7 @@ impl NoteApp {
                     return;
                 }
 
-                // How long the newest reading waited for this wake. Together with the capture's
-                // own delay — the digitizer to the window, which nothing here can change — this
-                // is the whole path from the pen to the frame that shows it.
+                // The inbox wait excludes both driver latency and presentation.
                 app.timings.pen_latency.record(batch.waited);
                 // The other half of what a session measures: the same wait, folded into the session
                 // rather than into the running mean, so a stretch of writing can be reported on its own.
@@ -1801,9 +1773,7 @@ impl NoteApp {
                 if laid_ink {
                     // The clock the page render waits on: see `serve_pdf`.
                     app.last_ink_at = woke;
-                    // And the note: the ink is handed to the writer in batches rather than written
-                    // per stroke, on the clock the design note sets. Nothing waits for it.
-                    app.persist(woke, SaveTrigger::Batch);
+                    app.pending_frame = PendingFrame::Ink;
                 }
 
                 // The system pointer follows the ghost on every read, so the two can never disagree
@@ -1813,8 +1783,17 @@ impl NoteApp {
                 // A native cursor moves without a canvas submission. Keep
                 // drawing tablet poses, including the frame that clears the
                 // last pose. The display pump still retries any pending frame.
-                if needs_pen_frame(laid_ink || app.view_moved, app.submitted_cursor, cursor) {
+                if needs_pen_frame(
+                    app.pending_frame == PendingFrame::Ink || app.view_moved,
+                    app.submitted_cursor,
+                    cursor,
+                ) {
                     app.draw_canvas();
+                }
+
+                // Keep saving on the same wake, after handing the stroke to the surface.
+                if laid_ink {
+                    app.persist(woke, SaveTrigger::Batch);
                 }
 
                 // A frame is only for the *interface*, and only when the interface changed. The canvas was
@@ -1851,7 +1830,18 @@ impl NoteApp {
     /// Re-describes the ink for the canvas layer, from the sheet the last frame drew.
     fn describe_ink(&mut self) {
         let sheet = self.sheet;
-        let open = self.ink.open().cloned().map(|mut stroke| {
+        let mut synced_tip = None;
+        let open = self.ink.open().map(|source| {
+            let pen = self.ink.pen_pointer().is_some();
+            let map = sheet.transform(self.scale, 0.);
+            let mut stroke = if pen && self.settings.ink_prediction != InkPrediction::Off {
+                self.prediction.display(source, &map, Instant::now())
+            } else {
+                source.clone()
+            };
+            if pen && self.settings.sync_tip {
+                synced_tip = tablet::tip(&stroke, &map);
+            }
             stroke.close_live(sheet.zoom);
             Arc::new(stroke)
         });
@@ -1872,6 +1862,7 @@ impl NoteApp {
             strokes: Arc::clone(self.ink.finished()),
             open,
             open_id: self.ink.open_id(),
+            synced_tip,
             revision: self.ink_revision,
             detail: self.ink.detailed_at().map(f32::to_bits),
             edit: self.ink.revision(),
@@ -1902,21 +1893,19 @@ impl NoteApp {
     /// sends pinch events but nothing wakes the pump, so a zoom that only moved `self.sheet` was a zoom whose
     /// canvas was not described until the gesture ended and the settle wrote the note.
     fn describe_sheet(&mut self, sheet: &Sheet, desk: Hsla, page: Option<&RenderedPage>) {
-        let page_color: Hsla = rgb(self.settings.page_color).into();
+        let page_color: Hsla = rgb(self.paper_color()).into();
         self.desk = desk;
 
         describe_canvas(&mut self.canvas, sheet, self.scale, page_color, desk);
 
-        // The ruling is printed on the paper and grows with it, so it is handed the sheet's own rectangle. A
-        // PDF page is its own paper, and a blank sheet's ruling has nothing to sit on, which is why the page
-        // arriving is the one reason not to build it.
+        // A PDF keeps its own paper, even while its first bitmap is pending.
         let (ink_width, ink_height) = sheet.ink_paper();
         let paper_bounds = Bounds {
             origin: point(px(0.0), px(0.0)),
             size: size(px(ink_width * sheet.zoom), px(ink_height * sheet.zoom)),
         };
 
-        if page.is_none() {
+        if page.is_none() && !self.is_pdf_sheet() {
             let rules = self.ruling.rules(
                 RulingSheet {
                     paper: paper_bounds,
@@ -1924,10 +1913,11 @@ impl NoteApp {
                 },
                 self.settings.canvas_style,
                 self.settings.page_color,
+                self.settings.rules,
                 sheet.zoom,
             );
 
-            for rule in Ruling::rules_at(&rules, sheet.origin) {
+            for rule in Ruling::rules_at(&rules, sheet.origin, sheet.window) {
                 self.canvas.rule(rule);
             }
         }
@@ -1980,27 +1970,23 @@ impl NoteApp {
         // Nothing has described a canvas yet: this is a reading that arrived before the first frame,
         // and a layer handed an empty description would paint an empty desk over the window.
         if self.canvas.sheet.is_none() {
-            self.canvas_dirty = false;
+            self.pending_frame = PendingFrame::Idle;
             return;
         }
 
-        // The cap the reader chose, against the time since the last frame was handed over. A frame that
-        // arrives early is *dropped*, not deferred: the newest description is what the next one draws
-        // anyway, so waiting would only add latency to a drawing that is already on its way. The canvas is
-        // marked dirty so the pump tries again, which is where the next frame comes from when nothing else
-        // is moving — the pen's own wake is faster than any cap and is not relied on here.
-        // A cursor handoff must not wait for another movement or a capped frame.
+        // Ink changes bypass the hover cap, even if the previous frame was
+        // just the cursor. Keep that priority until the surface accepts the frame.
         let mark = self
             .cursor
             .as_ref()
             .is_some_and(|feed| feed.canvas_cursor());
         if !cursor_handoff(self.submitted_cursor, mark)
-            && held_by_cap(
+            && self.pending_frame.held(
                 self.settings.frame_cap,
                 self.last_present.map(|last| last.elapsed()),
             )
         {
-            self.canvas_dirty = true;
+            self.pending_frame.defer();
             return;
         }
 
@@ -2044,7 +2030,7 @@ impl NoteApp {
                 if let Some(previous) = self.last_present.replace(started) {
                     self.timings.present_gap.record(started - previous);
                 }
-                self.canvas_dirty = false;
+                self.pending_frame = PendingFrame::Idle;
             }
             Ok(false) => {
                 if let Some(change) = self.canvas.ink.delta.take() {
@@ -2052,13 +2038,13 @@ impl NoteApp {
                 }
                 // No drawable was ready. Nothing was presented, so nothing is recorded as one; the
                 // display pump will try again, and the last reading is not left unpresented.
-                self.canvas_dirty = true;
+                self.pending_frame.defer();
             }
             Err(error) => {
                 self.timings.canvas.record(started.elapsed());
                 // Kept rather than dropped: no frame paints the canvas, so a dropped layer is a canvas
                 // that is gone, while a kept one holds its last frame and can say what is wrong.
-                self.canvas_dirty = false;
+                self.pending_frame = PendingFrame::Idle;
                 let message = format!("canvas: {error}");
                 if self.message != message {
                     self.message = message;
@@ -2090,7 +2076,7 @@ impl NoteApp {
                     app.detail_owed = !app.ink.build_detail();
                     if !app.detail_owed {
                         app.ink_revision += 1;
-                        app.canvas_dirty = true;
+                        app.pending_frame.defer();
                         cx.notify();
                     }
                 }
@@ -2137,14 +2123,11 @@ impl NoteApp {
                 // skipped while the pen is laying ink, so the ink pump keeps taking readings.
                 let page_rendered = app.serve_pdf(now);
 
-                // A canvas that could not get a drawable — or that the reader's frame cap held back — is
-                // still the newest canvas: try again on this wake rather than leaving the last reading
-                // unpresented. On macOS the drawable worker handles any compositor wait.
-                //
-                // Through `draw_canvas` and not `present_canvas`, so that the cap is checked here too: the
-                // pump is the *only* thing drawing when the page is still, and a retry that skipped the cap
-                // would be a cap that does not hold at rest.
-                if app.canvas_dirty
+                if app.prediction.expire(now) {
+                    app.pending_frame = PendingFrame::Ink;
+                }
+                // Also a fallback for missed wakes, resize and GPU stalls.
+                if app.pending_frame != PendingFrame::Idle
                     || app.next_cursor_frame.is_some_and(|due| now >= due)
                     || (app.canvas.sheet.is_some()
                         && app
@@ -2279,6 +2262,14 @@ impl NoteApp {
             return false;
         }
 
+        // Ruler strokes belong to the calibration UI, even over existing ink.
+        if self.calibration.is_some() {
+            if self.nib_owner(samples) != NibOwner::Control {
+                self.measure_tablet(samples, cx);
+            }
+            return false;
+        }
+
         let held = self.pen.gesture_keys(self.space_down);
 
         if self.consume_pen_gesture(samples, held, cx) {
@@ -2305,7 +2296,17 @@ impl NoteApp {
             return false;
         }
 
-        self.ink.consume(samples, &transform, &self.settings)
+        let changed = self.ink.consume(samples, &transform, &self.settings);
+        if changed && self.settings.ink_prediction != InkPrediction::Off {
+            self.prediction.track(
+                samples,
+                self.ink.pen_pointer(),
+                &transform,
+                self.settings.ink_prediction,
+                Instant::now(),
+            );
+        }
+        changed
     }
 
     /// Who owns the nib for this batch: the page, a control, or nobody.
@@ -2697,11 +2698,7 @@ impl NoteApp {
         self.finish_setting(cx);
     }
 
-    /// Caps how many frames a second the canvas draws, whatever the display can show.
-    ///
-    /// Nothing about the display changes: the cap is the app's own ceiling, checked in
-    /// [`Self::draw_canvas`] against the time since the last frame was handed over. A higher cap than
-    /// the display can show simply never binds, which is why `Unlimited` is safe as the default.
+    /// Pace reading and hovering. The first frame after a change can draw immediately.
     fn set_frame_cap(&mut self, cap: FrameCap, cx: &mut Context<Self>) {
         self.settings.frame_cap = cap;
         // A frame drawn a moment ago must not hold back the first one after the cap moves *down*, and a
@@ -2811,6 +2808,31 @@ impl NoteApp {
         self.finish_setting(cx);
     }
 
+    fn set_ballpoint(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.ballpoint = on;
+        self.publish_cursor();
+        self.finish_setting(cx);
+    }
+
+    fn set_sync_tip(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.sync_tip = on;
+        self.pending_frame = PendingFrame::Ink;
+        self.publish_cursor();
+        self.finish_setting(cx);
+    }
+
+    fn set_ink_prediction(&mut self, option: InkPrediction, cx: &mut Context<Self>) {
+        if self.settings.ink_prediction == option {
+            return;
+        }
+        self.settings.ink_prediction = option;
+        self.prediction = prediction::Motion::default();
+        if self.ink.pen_pointer().is_some() {
+            self.pending_frame = PendingFrame::Ink;
+        }
+        self.finish_setting(cx);
+    }
+
     /// Turns the pencil's fade on or off. See [`Settings::pressure_fades`].
     ///
     /// Like every other pen setting, it says what the *next* stroke is laid with and changes nothing already
@@ -2897,6 +2919,8 @@ impl NoteApp {
     fn step_zoom(&mut self) {
         self.settings.zoom = self.view.zoom();
         self.settle_view();
+        // Pinch and pen zoom can draw the new page before the next UI frame.
+        self.publish_cursor();
     }
 
     /// Moves `self.sheet` to where the view has just put the sheet, without a frame to lay it out again.
@@ -3202,6 +3226,18 @@ impl NoteApp {
         }
     }
 
+    fn is_pdf_sheet(&self) -> bool {
+        self.pdf.is_loaded() && self.pages.document_page(self.page_index).is_some()
+    }
+
+    fn paper_color(&self) -> u32 {
+        if self.is_pdf_sheet() {
+            0xFF_FF_FF
+        } else {
+            self.settings.page_color
+        }
+    }
+
     /// Changes the sheet's colour.
     fn set_paper_color(&mut self, color: u32, cx: &mut Context<Self>) {
         self.settings.page_color = color;
@@ -3217,22 +3253,6 @@ impl NoteApp {
             self.ink.set_mode(Tool::Pen);
             self.settings.ink_color = color;
         }
-        self.finish_setting(cx);
-    }
-
-    /// Changes how heavy the pen is.
-    fn set_pen_weight(&mut self, weight: PenWeight, cx: &mut Context<Self>) {
-        self.settings.pen_weight = weight;
-        self.finish_setting(cx);
-    }
-
-    /// Changes how wide the highlighter's band is.
-    ///
-    /// The pen's weight's twin, and one thing is shared with it: nothing already written changes. A band
-    /// carries the width it was laid at in its own points, so the highlights a note already has keep
-    /// their thickness when the marker in hand is made thinner (see [`crate::ink`]).
-    fn set_highlighter_weight(&mut self, weight: HighlighterWeight, cx: &mut Context<Self>) {
-        self.settings.highlighter_weight = weight;
         self.finish_setting(cx);
     }
 
@@ -3292,10 +3312,20 @@ impl NoteApp {
             // ink does not follow the interface.
             unit: self.metrics.scale.factor(),
             tool: self.ink.mode(),
+            sync_tip: self.settings.sync_tip && self.calibration.is_none(),
             colour: self.ink_colour_in_hand(),
-            dark_paper: relative_luminance(self.settings.page_color) <= 0.5,
+            dark_paper: relative_luminance(self.paper_color()) <= 0.5,
             // Page zoom scales the ink independently of the toolbar.
-            nib_radius: nib_radius_for_width(self.nib_width() * self.view.zoom()),
+            nib_radius: match self.ink.mode() {
+                Tool::Highlighter => self.settings.highlighter_width() * self.view.zoom() * 0.5,
+                Tool::Pen => nib_radius_for_width(
+                    self.settings
+                        .width_for_pressure((!self.settings.ballpoint).then_some(1.))
+                        * self.view.zoom(),
+                ),
+                Tool::Eraser | Tool::Lasso => 0.,
+            },
+            erase_radius: self.settings.eraser_radius() * self.view.zoom(),
             // The boxes drawn over the page, each with its own four edges, in physical pixels: the bar's,
             // the page pill's and the zoom pill's. The ghost draws everywhere else — the paper between
             // the pills included — which is the same answer the ink gives (see [`Self::ui_at`]). There is
@@ -3314,16 +3344,6 @@ impl NoteApp {
         });
     }
 
-    /// Maximum pen width or constant marker width in page coordinates.
-    /// Keep the preview steady as pressure changes during a stroke.
-    fn nib_width(&self) -> f32 {
-        match self.ink.mode() {
-            Tool::Highlighter => self.settings.highlighter_weight.width(),
-            Tool::Pen => self.settings.width_for_pressure(Some(1.0)),
-            Tool::Eraser | Tool::Lasso => 0.0,
-        }
-    }
-
     /// The colour the next stroke will be written in: what the ghost cursor's mark is drawn in.
     ///
     /// The pen's ink or the marker's, whichever is in hand — the ghost is a ghost of the *next* stroke, and that is
@@ -3333,7 +3353,7 @@ impl NoteApp {
         let colour = match self.ink.mode() {
             Tool::Pen => self.settings.ink_color,
             Tool::Highlighter => self.settings.highlighter_color,
-            Tool::Eraser | Tool::Lasso => contrast_color(self.settings.page_color),
+            Tool::Eraser | Tool::Lasso => contrast_color(self.paper_color()),
         };
 
         colour & 0x00FF_FFFF
@@ -3345,7 +3365,7 @@ impl NoteApp {
             .cursor
             .as_ref()
             .is_some_and(|feed| feed.canvas_cursor());
-        // Keep the native mouse image until the first tablet frame is submitted.
+        // Keep the native mouse image until the first canvas cursor is submitted.
         if !next || self.submitted_cursor {
             if let Some(system_cursor) = &mut self.system_cursor {
                 system_cursor.follow(self.submitted_cursor);
@@ -3754,6 +3774,8 @@ impl NoteApp {
     /// undone with its count unchanged, would ride on a batch that never comes. `touched` then decides
     /// whether the page is worth compacting: it was written here, or it still holds ink on disk.
     fn close_page(&mut self) {
+        self.calibration = None;
+        self.prediction = prediction::Motion::default();
         self.persist(Instant::now(), SaveTrigger::Flush);
 
         // The page being closed is the one the ink is on, for the reason [`Self::persist`] reads it
@@ -4349,6 +4371,7 @@ impl NoteApp {
 
         // Keep the current note's settings intact if the new PDF could not open.
         note.store_mut().set_settings(&settings)?;
+        self.tool_size.cancel();
         self.settings = settings;
         self.apply_vsync();
         self.view = view;
@@ -4861,6 +4884,18 @@ impl NoteApp {
     /// The note screen's keyboard: the way into the home screen, and Save.
     fn note_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        if self.paper_editor.is_editing() {
+            if keystroke.key == "escape" {
+                self.end_paper_edit(window, cx);
+            }
+            return;
+        }
+        if self.tool_size.is_editing() {
+            if keystroke.key == "escape" {
+                self.cancel_tool_size(window, cx);
+            }
+            return;
+        }
 
         // The palette at the pen takes the keyboard while it is up: the arrows walk the ring, Enter
         // takes the colour the ring marks, Escape puts it away — and nothing else the keyboard means
@@ -4883,6 +4918,24 @@ impl NoteApp {
             }
 
             return;
+        }
+
+        if self.sheet_is_front() && self.open_chooser.is_none() {
+            if keystroke.key == "escape" && self.calibration.take().is_some() {
+                self.publish_cursor();
+                cx.notify();
+                return;
+            }
+            if keys::is_primary(keystroke.modifiers, cx)
+                && keystroke.key == "j"
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.shift
+            {
+                if !event.is_held {
+                    self.toggle_writing_zoom(cx);
+                }
+                return;
+            }
         }
 
         // The palette at the pen: `C` for colour, on the one chord every drawing app spells it with —
@@ -5296,8 +5349,9 @@ impl NoteApp {
     fn sheet_size(&self) -> (f32, f32) {
         let width = self.settings.page_display_width;
 
-        self.pdf
-            .page_point_size(self.page_index)
+        self.pages
+            .document_page(self.page_index)
+            .and_then(|index| self.pdf.page_point_size(index))
             .map(|(point_width, point_height)| {
                 let scale = width / point_width.max(1.0);
                 (width, point_height * scale)
@@ -5858,11 +5912,14 @@ impl NoteApp {
 
     /// Keeps the choosers showing what the note is actually written with.
     fn sync_choosers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (canvas_size, canvas_style, pen_weight) = (
-            self.settings.canvas_size,
-            self.settings.canvas_style,
-            self.settings.pen_weight,
-        );
+        if self.panel != editor::Panel::View || !self.settings.show_toolbar {
+            self.calibration = None;
+        }
+        let (canvas_size, canvas_style) = (self.settings.canvas_size, self.settings.canvas_style);
+        self.sync_tool_size(window, cx);
+        if self.panel != editor::Panel::Page || !self.settings.show_toolbar {
+            self.paper_editor.cancel();
+        }
         let boxes = [
             (
                 self.sheet_select.clone(),
@@ -5873,12 +5930,8 @@ impl NoteApp {
                 chosen_index(&CanvasStyle::ALL, canvas_style),
             ),
             (
-                self.pen_select.clone(),
-                chosen_index(&PenWeight::ALL, pen_weight),
-            ),
-            (
-                self.highlighter_select.clone(),
-                chosen_index(&HighlighterWeight::ALL, self.settings.highlighter_weight),
+                self.prediction_select.clone(),
+                chosen_index(&InkPrediction::ALL, self.settings.ink_prediction),
             ),
             (
                 self.frame_select.clone(),
@@ -6153,7 +6206,7 @@ fn choice(
 /// A chooser over labels that are *built* rather than spelled out in the source.
 ///
 /// The pen's chooser needs this because each of its labels carries a number that belongs to the note in hand (see
-/// [`PenWeight::describe`]), so the strings are owned rather than `&'static`. Every chooser is built this way —
+/// [`crate::settings::PenWeight::describe`]), so the strings are owned rather than `&'static`. Every chooser is built this way —
 /// the state's item type is one thing rather than one per label flavour — so a fixed-label chooser simply hands
 /// its labels through [`choice`].
 fn choice_of(
@@ -6513,6 +6566,25 @@ enum NibOwner {
     Control,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingFrame {
+    Idle,
+    Redraw,
+    Ink,
+}
+
+impl PendingFrame {
+    fn defer(&mut self) {
+        if *self == Self::Idle {
+            *self = Self::Redraw;
+        }
+    }
+
+    fn held(self, cap: FrameCap, since: Option<Duration>) -> bool {
+        self != Self::Ink && held_by_cap(cap, since)
+    }
+}
+
 fn needs_pen_frame(changed: bool, submitted: bool, next: bool) -> bool {
     changed || submitted || next
 }
@@ -6824,8 +6896,12 @@ fn settings_for_note(
     store: &note_format::store::NoteStore,
     current: &Settings,
 ) -> Result<Settings> {
+    let defaults = Settings::default();
     let mut settings = Settings {
-        memory_mode: Settings::default().memory_mode,
+        memory_mode: defaults.memory_mode,
+        ballpoint: defaults.ballpoint,
+        ink_prediction: defaults.ink_prediction,
+        sync_tip: defaults.sync_tip,
         ..current.clone()
     };
     store.read_settings(&mut settings)?;

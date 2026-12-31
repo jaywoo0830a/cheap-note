@@ -92,8 +92,8 @@ use crate::chunk::{self, Codec};
 use crate::error::{Error, Result, Variant};
 use crate::history::{Edit, History, HistoryUpdate};
 use crate::ink::{Bounds, Stroke};
-use crate::paper::{CanvasSize, CanvasStyle, FrameCap, MemoryMode};
-use crate::settings::{HighlighterWeight, PenWeight, Settings};
+use crate::paper::{CanvasSize, CanvasStyle, FrameCap, MemoryMode, RuleSettings, RuleWeight};
+use crate::settings::{HighlighterWeight, InkPrediction, PenWeight, Settings};
 
 /// The schema version this build writes, in `PRAGMA user_version`.
 ///
@@ -1220,7 +1220,8 @@ impl NoteStore {
     pub fn read_settings(&self, into: &mut Settings) -> Result<()> {
         let conn = &self.conn;
 
-        into.ink_color = row_value(conn, "ink_color", into.ink_color, colour_of)?;
+        let ink_color = row_maybe(conn, "ink_color", colour_of)?;
+        into.ink_color = ink_color.unwrap_or(into.ink_color);
         into.highlighter_color =
             row_value(conn, "highlighter_color", into.highlighter_color, colour_of)?;
         into.page_color = row_value(conn, "page_color", into.page_color, colour_of)?;
@@ -1231,6 +1232,10 @@ impl NoteStore {
             into.highlighter_weight,
             HighlighterWeight::from_scale,
         )?;
+        into.pen_width_mm =
+            row_maybe(conn, "pen_width_mm", number_of)?.filter(|mm| Settings::PEN_MM.contains(mm));
+        into.highlighter_width_mm = row_maybe(conn, "highlighter_width_mm", number_of)?
+            .filter(|mm| Settings::HIGHLIGHTER_MM.contains(mm));
         into.grayscale_pages = row_value(conn, "grayscale_pages", into.grayscale_pages, flag_of)?;
         into.frame_cap = row_value(conn, "frame_cap", into.frame_cap, FrameCap::from_label)?;
         into.memory_mode = row_value(
@@ -1241,7 +1246,18 @@ impl NoteStore {
         )?;
         into.vsync = row_value(conn, "vsync", into.vsync, flag_of)?;
         into.pen_jitter = row_value(conn, "pen_jitter", into.pen_jitter, flag_of)?;
-        into.pressure_fades = row_value(conn, "pressure_fades", into.pressure_fades, flag_of)?;
+        // Existing notes already chose a pressure pen. A fresh store has no pen rows.
+        let fade = row_maybe(conn, "pressure_fades", flag_of)?;
+        into.pressure_fades = fade.unwrap_or(into.pressure_fades);
+        let new_pen = ink_color.is_none() && fade.is_none();
+        into.ballpoint = row_value(conn, "ballpoint", new_pen && into.ballpoint, flag_of)?;
+        into.sync_tip = row_value(conn, "sync_tip", into.sync_tip, flag_of)?;
+        into.ink_prediction = row_value(
+            conn,
+            "ink_prediction",
+            into.ink_prediction,
+            InkPrediction::from_label,
+        )?;
         into.canvas_size = row_value(
             conn,
             "canvas_size",
@@ -1254,6 +1270,23 @@ impl NoteStore {
             into.canvas_style,
             CanvasStyle::from_label,
         )?;
+        // An older editor may have changed the base style and left the
+        // template row behind. Respect the more recent choice in that case.
+        if let Some(template) = row_maybe(conn, "paper_template", CanvasStyle::from_label)? {
+            if template.base_style() == into.canvas_style {
+                into.canvas_style = template;
+            }
+        }
+        into.rules = RuleSettings {
+            spacing_mm: row_maybe(conn, "rule_spacing_mm", number_of)?
+                .filter(|mm| RuleSettings::SPACING_MM.contains(mm)),
+            color: row_maybe(conn, "rule_color", colour_of)?.filter(|rgb| *rgb <= 0xFF_FF_FF),
+            opacity: row_maybe(conn, "rule_opacity", |s| s.parse().ok())?
+                .filter(|n| RuleSettings::OPACITY.contains(n)),
+            weight: row_value(conn, "rule_weight", RuleWeight::default(), |s| {
+                RuleWeight::ALL.into_iter().find(|w| w.label() == s)
+            })?,
+        };
         into.page_display_width = row_value(
             conn,
             "page_display_width",
@@ -1305,14 +1338,29 @@ impl NoteStore {
             "highlighter_weight",
             settings.highlighter_weight.scale(),
         )?;
+        put_optional(&tx, "pen_width_mm", settings.pen_width_mm)?;
+        put_optional(&tx, "highlighter_width_mm", settings.highlighter_width_mm)?;
         put_flag(&tx, "grayscale_pages", settings.grayscale_pages)?;
         put_row(&tx, "frame_cap", settings.frame_cap.label())?;
         put_row(&tx, "memory_mode", settings.memory_mode.label())?;
         put_flag(&tx, "vsync", settings.vsync)?;
         put_flag(&tx, "pen_jitter", settings.pen_jitter)?;
+        put_flag(&tx, "ballpoint", settings.ballpoint)?;
+        put_flag(&tx, "sync_tip", settings.sync_tip)?;
+        put_row(&tx, "ink_prediction", settings.ink_prediction.label())?;
         put_flag(&tx, "pressure_fades", settings.pressure_fades)?;
         put_row(&tx, "canvas_size", settings.canvas_size.label())?;
-        put_row(&tx, "canvas_style", settings.canvas_style.label())?;
+        let style = settings.canvas_style;
+        put_row(&tx, "canvas_style", style.base_style().label())?;
+        put_optional(
+            &tx,
+            "paper_template",
+            (style != style.base_style()).then(|| style.label()),
+        )?;
+        put_optional(&tx, "rule_spacing_mm", settings.rules.spacing_mm)?;
+        put_optional(&tx, "rule_color", settings.rules.color)?;
+        put_optional(&tx, "rule_opacity", settings.rules.opacity)?;
+        put_row(&tx, "rule_weight", settings.rules.weight.label())?;
         put_row(&tx, "page_display_width", settings.page_display_width)?;
         put_row(&tx, "zoom", settings.zoom)?;
         put_flag(&tx, "zoom_locked", settings.zoom_locked)?;
@@ -1520,6 +1568,14 @@ fn put_row(conn: &Connection, key: &str, value: impl std::fmt::Display) -> Resul
     .map_err(sql)?;
 
     Ok(())
+}
+
+/// Clear the old override when an automatic value is selected again.
+fn put_optional(conn: &Connection, key: &str, value: Option<impl std::fmt::Display>) -> Result<()> {
+    match value {
+        Some(value) => put_row(conn, key, value),
+        None => drop_row(conn, key),
+    }
 }
 
 /// Writes a flag spelled out, so a person reading the database sees a word rather than a number.
@@ -2390,14 +2446,25 @@ mod tests {
             page_color: 0xF5_F0_E6,
             pen_weight: PenWeight::Fine,
             highlighter_weight: HighlighterWeight::Fine,
+            pen_width_mm: Some(0.37),
+            highlighter_width_mm: Some(7.25),
             grayscale_pages: true,
             memory_mode: MemoryMode::Lean,
             frame_cap: FrameCap::Hz60,
             vsync: false,
             pen_jitter: false,
             pressure_fades: false,
+            ballpoint: false,
+            ink_prediction: InkPrediction::Off,
+            sync_tip: false,
             canvas_size: CanvasSize::A5,
             canvas_style: CanvasStyle::Ruled,
+            rules: RuleSettings {
+                color: Some(0xA7_46_53),
+                spacing_mm: Some(6.5),
+                opacity: Some(40),
+                weight: RuleWeight::Bold,
+            },
             page_display_width: 640.0,
             zoom: 1.5,
             zoom_locked: true,
@@ -2417,14 +2484,20 @@ mod tests {
             page_color: 0x20_20_24,
             pen_weight: PenWeight::Heavy,
             highlighter_weight: HighlighterWeight::Bold,
+            pen_width_mm: None,
+            highlighter_width_mm: None,
             grayscale_pages: false,
             memory_mode: MemoryMode::Room,
             frame_cap: FrameCap::Hz240,
             vsync: true,
             pen_jitter: true,
             pressure_fades: true,
+            ballpoint: true,
+            ink_prediction: InkPrediction::Ms6,
+            sync_tip: true,
             canvas_size: CanvasSize::Square,
             canvas_style: CanvasStyle::Grid,
+            rules: RuleSettings::default(),
             page_display_width: 720.0,
             zoom: 2.0,
             zoom_locked: false,
@@ -2462,6 +2535,36 @@ mod tests {
 
         cleanup(&ruled_path);
         cleanup(&grid_path);
+    }
+
+    #[test]
+    fn legacy_pen_settings_and_each_prediction_choice_survive_reopening() {
+        let (mut store, path) = store_for("pen-mode");
+        let mut read = Settings::default();
+        store.read_settings(&mut read).unwrap();
+        assert!(read.ballpoint);
+        assert_eq!(read.ink_prediction, InkPrediction::Ms4);
+        put_row(&store.conn, "ink_color", read.ink_color).unwrap();
+        let mut old_pen = Settings::default();
+        store.read_settings(&mut old_pen).unwrap();
+        assert!(!old_pen.ballpoint);
+        for fade in [true, false] {
+            put_flag(&store.conn, "pressure_fades", fade).unwrap();
+            let mut legacy = Settings::default();
+            store.read_settings(&mut legacy).unwrap();
+            assert!(!legacy.ballpoint);
+            assert_eq!(legacy.pressure_fades, fade);
+        }
+        for choice in InkPrediction::ALL {
+            read.ballpoint = true;
+            read.pressure_fades = false;
+            read.ink_prediction = choice;
+            store.set_settings(&read).unwrap();
+            let mut other = Settings::default();
+            store.read_settings(&mut other).unwrap();
+            assert_eq!(other, read);
+        }
+        cleanup(&path);
     }
 
     /// A flag written as `1` or `0` is read rather than refused — the note this app could not open.

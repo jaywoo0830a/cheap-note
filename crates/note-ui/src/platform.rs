@@ -31,6 +31,8 @@ pub struct Screen {
     pub unit: f32,
     /// The selected tool. An inverted stylus can override it between frames.
     pub tool: crate::ink::Tool,
+    /// Route mouse-like pen contact through the same frame as its ink.
+    pub sync_tip: bool,
     /// The colour the ghost's mark is drawn in, as `0xRRGGBB`.
     pub colour: u32,
     /// Determines the contrast of the tip and the shading of the stylus.
@@ -40,6 +42,8 @@ pub struct Screen {
     /// Published for the same reason the colour is — the view is the only thing that knows the pen's
     /// weight — and it is what makes the mark a preview of the ink rather than a point.
     pub nib_radius: f32,
+    /// Eraser radius in zoomed window coordinates, including for an inverted pen.
+    pub erase_radius: f32,
     /// The boxes drawn over the sheet, in physical client pixels: the bar's, and the two pills at the
     /// desk's foot.
     ///
@@ -108,7 +112,9 @@ impl Default for Screen {
             colour: 0x00_00_00,
             dark_paper: false,
             tool: crate::ink::Tool::Pen,
+            sync_tip: false,
             nib_radius: crate::cursor::NIB_RADIUS_MIN,
+            erase_radius: crate::settings::Settings::DEFAULT_ERASE_RADIUS,
             controls: ControlRects::default(),
             suppressed: true,
         }
@@ -119,7 +125,7 @@ impl Default for Screen {
 pub trait GhostFeed: Send + Sync {
     fn offer(&self, readings: &[Reading]);
     fn set_screen(&self, screen: Screen);
-    /// Whether the next canvas submission contains a tablet mark.
+    /// Whether the next canvas submission contains a pointer mark.
     fn canvas_cursor(&self) -> bool;
     /// Next redraw for animation or expiry if no new input arrives.
     fn next_cursor_frame(&self, last: Instant) -> Option<Instant>;

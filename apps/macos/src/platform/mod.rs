@@ -12,7 +12,7 @@ pub mod vitals;
 use std::sync::Arc;
 
 use gpui_kit::{Window, WindowBackgroundAppearance};
-use note_ui::platform::{GhostFeed, Installer, Platform, SystemPointer};
+use note_ui::platform::{GhostFeed, Installer, PenSource, Platform, SystemPointer};
 
 use crate::platform::canvas::InkCanvas;
 use crate::platform::pen::PenService;
@@ -45,7 +45,8 @@ fn install(window: &mut Window) -> Platform {
     // without one: the frame leaves the desk to it (see `NoteApp::render`).
     // with the stroke under the pen.
     let ink = Some(Box::new(
-        InkCanvas::install(window, Arc::clone(&ghost)).expect("a canvas for the window"),
+        InkCanvas::install(window, Arc::clone(&ghost), pen.inbox())
+            .expect("a canvas for the window"),
     ) as Box<_>);
 
     Platform {

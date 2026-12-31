@@ -37,14 +37,19 @@
 //! | `ink_color`, `highlighter_color`, `page_color` | whole numbers, `0xRRGGBB` |
 //! | `pen_weight` | a number: the multiplier on the nib's line (`0.3` … `2.25`) |
 //! | `highlighter_weight` | a number: the multiplier on the marker's tip (`0.5` … `2.0`) |
+//! | `pen_width_mm`, `highlighter_width_mm` | optional custom widths in millimetres |
 //! | `canvas_size` | a name: `A4`, `A5`, `Letter`, `Legal`, `Square`, `Wide` |
 //! | `canvas_style` | a name: `Plain`, `Ruled`, `Grid`, `Dots` |
+//! | `paper_template` | optional `Graph` over Grid or `Cornell` over Ruled |
+//! | `rule_spacing_mm`, `rule_color`, `rule_opacity` | optional spacing (mm), RGB tint and opacity (%) |
+//! | `rule_weight` | `Fine`, `Regular` or `Bold` |
 //! | `page_display_width` | a number: logical pixels |
 //! | `grayscale_pages` | a flag |
 //! | `frame_cap` | a name: `60 Hz`, `144 Hz`, `180 Hz`, `240 Hz`, `360 Hz`, `Unlimited` |
 //! | `vsync` | a flag |
 //! | `pen_jitter` | a flag |
-//! | `pressure_fades` | a flag |
+//! | `ballpoint`, `pressure_fades`, `sync_tip` | flags |
+//! | `ink_prediction` | Off, 2 ms, 4 ms, 6 ms, or 8 ms |
 //! | `zoom` | a number, where `1.0` is the size the paper asks for |
 //! | `show_toolbar`, `show_status` | flags |
 //! | `export_dir` | a path, or no row at all |
@@ -71,7 +76,7 @@
 
 use std::path::PathBuf;
 
-use crate::paper::{CanvasSize, CanvasStyle, FrameCap, MemoryMode};
+use crate::paper::{CanvasSize, CanvasStyle, FrameCap, MemoryMode, RuleSettings};
 
 /// How heavy the pen in hand is.
 ///
@@ -118,7 +123,7 @@ pub enum PenWeight {
 }
 
 impl PenWeight {
-    /// Every weight the bar offers, in the order it offers them.
+    /// All weights supported by the file format, including older toolbar presets.
     pub const ALL: [PenWeight; 6] = [
         PenWeight::Needle,
         PenWeight::Fine,
@@ -364,6 +369,42 @@ fn millimetres_from_label(label: &str) -> Option<f32> {
     label.trim().strip_suffix("mm")?.trim().parse().ok()
 }
 
+/// How far the live pen preview may extend beyond the last measured point.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum InkPrediction {
+    Off = 0,
+    Ms2 = 2,
+    #[default]
+    Ms4 = 4,
+    Ms6 = 6,
+    Ms8 = 8,
+}
+
+impl InkPrediction {
+    pub const ALL: [Self; 5] = [Self::Off, Self::Ms2, Self::Ms4, Self::Ms6, Self::Ms8];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Ms2 => "2 ms",
+            Self::Ms4 => "4 ms",
+            Self::Ms6 => "6 ms",
+            Self::Ms8 => "8 ms",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|setting| setting.label() == label)
+    }
+
+    pub fn milliseconds(self) -> u8 {
+        self as u8
+    }
+}
+
 /// Everything a note remembers: how its paper is set up, and how the pen in hand behaves.
 ///
 /// One struct, because there is one place these answers live — the note (see the module docs). The app
@@ -409,6 +450,11 @@ pub struct Settings {
     /// written in a fat marker and one marked with a thin one are marked differently on purpose.
     pub highlighter_weight: HighlighterWeight,
 
+    /// Custom unpressured pen width and fixed marker width. The preset rows
+    /// remain readable by earlier versions of the app.
+    pub pen_width_mm: Option<f32>,
+    pub highlighter_width_mm: Option<f32>,
+
     /// The width a rendered PDF page is drawn at, in logical pixels.
     pub page_display_width: f32,
 
@@ -420,6 +466,8 @@ pub struct Settings {
     pub canvas_size: CanvasSize,
     /// What is printed on that sheet, when no PDF is open.
     pub canvas_style: CanvasStyle,
+    /// Shared by the note's blank pages, including those inserted in a PDF.
+    pub rules: RuleSettings,
 
     /// Whether PDF pages are rendered in grayscale.
     ///
@@ -438,11 +486,7 @@ pub struct Settings {
     /// The note's preferred PDF quality. Only explicit user choices are saved.
     pub memory_mode: MemoryMode,
 
-    /// The most frames a second the canvas will draw, whatever the display can show.
-    ///
-    /// The app's own ceiling and not a display mode — see [`FrameCap`] for what it is and what it is not.
-    /// Stored with the note rather than with the machine because it is a *reading* preference: a long
-    /// note is the one worth pacing, and a fresh one is not, and a person knows which they have open.
+    /// Per-note limit for reading and cursor hover. Ink edits are exempt.
     pub frame_cap: FrameCap,
 
     /// Whether a frame waits for the display's own clock before it is shown.
@@ -470,6 +514,14 @@ pub struct Settings {
     /// because the tremor is the price of the hardware and a stroke is the reader's own line. Only the two
     /// gestures — the sheet moving under a held modifier — are corrected.
     pub pen_jitter: bool,
+
+    /// Fix the width at contact and keep the selected colour fully opaque.
+    /// The pressure pen retains its own soft ink preference while inactive.
+    pub ballpoint: bool,
+    /// Applies only to the display copy of an open pen stroke.
+    pub ink_prediction: InkPrediction,
+    /// Draw the contact mark at the visible end of the open pen stroke.
+    pub sync_tip: bool,
 
     /// Whether a light touch lays a *pale* line as well as a thin one — the pencil's other half.
     ///
@@ -530,7 +582,7 @@ pub struct Settings {
     /// The stroke width for a pen with no pressure sensor, in logical pixels.
     pub no_pressure_width: f32,
 
-    /// The radius, in logical pixels, within which the eraser removes a stroke.
+    /// Distance from the eraser centre to a stroke's centreline, in page pixels.
     pub erase_radius: f32,
 
     /// Where the note was last written out, so the next export is offered in the same place.
@@ -575,11 +627,14 @@ impl Default for Settings {
             // The marker the app has always drawn with: a band wide enough to sit under a line of
             // writing. Every highlight written before this was a setting is exactly this width.
             highlighter_weight: HighlighterWeight::Normal,
+            pen_width_mm: None,
+            highlighter_width_mm: None,
             // A4's own width at the application's scale, so the default sheet and the default
             // size agree: choosing the size that is already selected changes nothing.
             page_display_width: CanvasSize::A4.display_width(),
             canvas_size: CanvasSize::A4,
             canvas_style: CanvasStyle::Plain,
+            rules: RuleSettings::default(),
             grayscale_pages: false,
             // High PDF quality unless a note has its own saved choice.
             memory_mode: MemoryMode::Room,
@@ -588,6 +643,9 @@ impl Default for Settings {
             // On: the tremor is the hardware's, not the reader's, and a gesture that showed it was showing
             // the hardware. See [`Settings::pen_jitter`].
             pen_jitter: true,
+            ballpoint: true,
+            ink_prediction: InkPrediction::default(),
+            sync_tip: true,
             // A light touch writes pale as well as thin: the pencil every hand already knows. See
             // [`Settings::pressure_fades`] for why it is a switch at all.
             pressure_fades: true,
@@ -605,7 +663,7 @@ impl Default for Settings {
             min_width: 1.0,
             max_width: 4.5,
             no_pressure_width: 2.0,
-            erase_radius: 14.0,
+            erase_radius: Self::DEFAULT_ERASE_RADIUS,
             // No place yet: the first export of a note is offered in the directory the app was started
             // in, which is where a person looks first.
             export_dir: None,
@@ -616,6 +674,29 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub const PEN_MM: std::ops::RangeInclusive<f32> = 0.05..=5.0;
+    pub const HIGHLIGHTER_MM: std::ops::RangeInclusive<f32> = 0.5..=30.0;
+
+    /// Width in page pixels for both the preview and the first point of a band.
+    pub fn highlighter_width(&self) -> f32 {
+        match self.highlighter_width_mm {
+            Some(mm) if Self::HIGHLIGHTER_MM.contains(&mm) => mm * crate::paper::PIXELS_PER_MM,
+            _ => self.highlighter_weight.width(),
+        }
+    }
+
+    /// Page-space radius used by existing notes without an eraser setting.
+    pub const DEFAULT_ERASE_RADIUS: f32 = 14.0;
+
+    /// Keep the hit test and preview in sync even for an invalid stored number.
+    pub fn eraser_radius(&self) -> f32 {
+        if self.erase_radius.is_finite() && self.erase_radius > 0.0 {
+            self.erase_radius
+        } else {
+            Self::DEFAULT_ERASE_RADIUS
+        }
+    }
+
     /// Back to the set the app ships with, keeping only what is not the note's to choose.
     ///
     /// This is what a *blank sheet* starts on. With no note open there is nowhere to have written an
@@ -664,7 +745,21 @@ impl Settings {
     /// the weight is a multiplier and not a width of its own — a marker is a fat pen at the lightest
     /// touch *and* at the heaviest, and it cannot invert the response.
     pub fn width_for_pressure(&self, pressure: Option<f32>) -> f32 {
-        let weight = self.pen_weight.scale();
+        let weight = match self.pen_width_mm {
+            Some(mm) if Self::PEN_MM.contains(&mm) => {
+                let width = mm * crate::paper::PIXELS_PER_MM;
+                if pressure.is_none() {
+                    return width;
+                }
+                let base = if self.no_pressure_width.is_finite() && self.no_pressure_width > 0.0 {
+                    self.no_pressure_width
+                } else {
+                    2.0
+                };
+                width / base
+            }
+            _ => self.pen_weight.scale(),
+        };
 
         match pressure {
             Some(pressure) => {
@@ -1033,15 +1128,24 @@ mod tests {
             page_color: 0xFF_F4_E0,
             pen_weight: PenWeight::Heavy,
             highlighter_weight: HighlighterWeight::Wide,
+            pen_width_mm: Some(0.63),
+            highlighter_width_mm: Some(8.25),
             page_display_width: 900.0,
             canvas_size: CanvasSize::A5,
             canvas_style: CanvasStyle::Grid,
+            rules: RuleSettings {
+                spacing_mm: Some(6.0),
+                ..Default::default()
+            },
             grayscale_pages: true,
             memory_mode: MemoryMode::Lean,
             frame_cap: FrameCap::Hz60,
             vsync: false,
             pen_jitter: false,
             pressure_fades: false,
+            ballpoint: false,
+            ink_prediction: InkPrediction::Off,
+            sync_tip: false,
             zoom: 2.0,
             zoom_locked: true,
             resample_spacing: 0.1,
@@ -1060,10 +1164,16 @@ mod tests {
         blank.to_shipped();
 
         let shipped = Settings::default();
+        assert!(blank.ballpoint);
+        assert!(blank.sync_tip);
+        assert_eq!(blank.ink_prediction, InkPrediction::Ms4);
+        assert_eq!(blank.pen_width_mm, None);
+        assert_eq!(blank.highlighter_width_mm, None);
 
         // Everything about the sheet, the pen and the view is back to what the app ships.
         assert_eq!(blank.canvas_size, shipped.canvas_size, "the sheet");
         assert_eq!(blank.canvas_style, shipped.canvas_style, "the ruling");
+        assert_eq!(blank.rules, shipped.rules);
         assert_eq!(blank.page_color, shipped.page_color, "the paper's colour");
         assert_eq!(
             blank.page_display_width, shipped.page_display_width,

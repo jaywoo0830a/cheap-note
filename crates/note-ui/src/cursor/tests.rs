@@ -333,9 +333,9 @@ fn tip(sample: Reading, screen: &crate::platform::Screen) -> Vec<StylusVertex> {
 }
 
 #[test]
-fn every_tip_is_a_single_centred_fill_at_any_angle() {
+fn ink_and_eraser_tips_are_centred_circles_at_any_angle() {
     use crate::{ink::Tool, platform::Screen};
-    for tool in [Tool::Pen, Tool::Highlighter, Tool::Eraser, Tool::Lasso] {
+    for tool in [Tool::Pen, Tool::Highlighter, Tool::Eraser] {
         let screen = Screen {
             tool,
             nib_radius: 5.0,
@@ -355,16 +355,17 @@ fn every_tip_is_a_single_centred_fill_at_any_angle() {
                 let colour = mesh[0].colour;
                 assert!(colour[3] > 0);
                 assert!(mesh.iter().all(|v| v.colour == colour));
-                // Each triangle of a filled dot or flat tip touches the sample.
-                for tri in mesh.as_chunks::<3>().0 {
-                    assert!(
-                        (0..3).any(|i| {
-                            let [ax, ay] = tri[i].position;
-                            let [bx, by] = tri[(i + 1) % 3].position;
-                            (ax == x && ay == y) || (ax + bx == 2. * x && ay + by == 2. * y)
-                        }),
-                        "{tool:?} {phase:?} {tilt:?}"
-                    );
+                let distance = |[px, py]: [f32; 2]| (px - x).hypot(py - y);
+                let radius = distance(mesh[1].position);
+                assert!(radius > 0.);
+                for [centre, a, b] in mesh.as_chunks::<3>().0 {
+                    assert_eq!(centre.position, [x, y]);
+                    for edge in [a, b] {
+                        assert!(
+                            (distance(edge.position) - radius).abs() < 0.0001,
+                            "{tool:?} {phase:?} {tilt:?}"
+                        );
+                    }
                 }
             }
         }
@@ -376,6 +377,7 @@ fn a_hardware_eraser_has_the_same_tip_as_the_toolbar_eraser() {
     use crate::{ink::Tool, platform::Screen};
     let screen = Screen {
         tool: Tool::Lasso,
+        erase_radius: 25.5,
         ..Screen::default()
     };
     let sample = reading(Phase::Hover, None);
@@ -404,6 +406,50 @@ fn a_hardware_eraser_has_the_same_tip_as_the_toolbar_eraser() {
 }
 
 #[test]
+fn lasso_has_no_disk_and_leaves_only_the_barrel_when_tilted() {
+    let screen = crate::platform::Screen {
+        tool: crate::ink::Tool::Lasso,
+        ..Default::default()
+    };
+    for phase in [Phase::Hover, Phase::Down, Phase::Move, Phase::Up] {
+        let missing = tip(reading(phase, None), &screen);
+        let upright = tip(reading(phase, Some((0., 0.))), &screen);
+        for cross in [missing, upright] {
+            assert!(!cross.is_empty());
+            assert!(cross.iter().all(|v| {
+                let [x, y] = v.position;
+                (x - 100.).abs() < 1. || (y - 200.).abs() < 1.
+            }));
+        }
+        assert!(tip(reading(phase, Some((30., 20.))), &screen).is_empty());
+    }
+}
+
+#[test]
+fn eraser_radius_follows_page_zoom_and_density_independently_of_ui_scale() {
+    use crate::{ink::Tool, platform::Screen};
+    for zoom in [0.05, 1., 4., 16.] {
+        for scale in [1., 1.5, 2.] {
+            for unit in [0.5, 1., 2.] {
+                let screen = Screen {
+                    tool: Tool::Eraser,
+                    erase_radius: 28. * zoom,
+                    scale,
+                    unit,
+                    ..Default::default()
+                };
+                for phase in [Phase::Hover, Phase::Down, Phase::Move] {
+                    let sample = reading(phase, Some((25., -40.)));
+                    let mesh = tip(sample, &screen);
+                    let right = mesh.iter().map(|v| v.position[0]).reduce(f32::max).unwrap();
+                    assert!((right - sample.pixel.x - 28. * zoom * scale).abs() < 0.001);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn matching_ink_and_paper_keep_a_visible_tip() {
     use crate::platform::Screen;
     for (dark_paper, colour) in [(true, 0), (false, 0xFF_FF_FF)] {
@@ -419,7 +465,7 @@ fn matching_ink_and_paper_keep_a_visible_tip() {
 }
 
 #[test]
-fn every_marker_band_scales_with_density_and_keeps_its_anchor() {
+fn highlighter_preview_diameter_tracks_stroke_width_at_every_density() {
     use crate::{ink::Tool, platform::Screen};
     let sample = Reading {
         pixel: Point::new(83.25, 57.75),
@@ -435,11 +481,13 @@ fn every_marker_band_scales_with_density_and_keeps_its_anchor() {
                     nib_radius: nib_radius_for_width(width),
                     ..Screen::default()
                 };
-                let band = tip(sample, &screen);
-                for v in band {
-                    assert_eq!((v.position[0] - sample.pixel.x).abs(), width * scale * 0.5);
-                    let half_height = 1.5 * unit.max(0.85) * scale;
-                    assert!(((v.position[1] - sample.pixel.y).abs() - half_height).abs() < 1e-5);
+                let preview = tip(sample, &screen);
+                let radius = width * scale * 0.5;
+                for axis in 0..2 {
+                    let centre = [sample.pixel.x, sample.pixel.y][axis];
+                    let positions = preview.iter().map(|v| v.position[axis]);
+                    assert_eq!(positions.clone().reduce(f32::min), Some(centre - radius));
+                    assert_eq!(positions.reduce(f32::max), Some(centre + radius));
                 }
             }
         }

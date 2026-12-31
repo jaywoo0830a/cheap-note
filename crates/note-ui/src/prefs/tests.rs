@@ -112,3 +112,25 @@ fn an_unknown_field_is_not_lost_when_the_scale_is_saved() {
 
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn writing_zoom_survives_other_windows_and_ignores_invalid_values() {
+    let path = scratch("writing-zoom");
+    std::fs::write(&path, r#"{"writing_zoom":999,"extra":true}"#).unwrap();
+    let mut other = Prefs::load_from(&path);
+    assert_eq!(other.writing_zoom(), None);
+    let mut prefs = Prefs::load_from(&path);
+    prefs.save_writing_zoom(Some(2.25)).unwrap();
+    other.save().unwrap();
+    let restored = Prefs::load_from(&path);
+    assert_eq!(restored.writing_zoom(), Some(2.25));
+    assert_eq!(restored.rest["extra"], true);
+    assert!(other.refresh_writing_zoom());
+    assert_eq!(other.writing_zoom(), Some(2.25));
+    assert!(!other.refresh_writing_zoom());
+    other.save_writing_zoom(None).unwrap();
+    assert!(prefs.refresh_writing_zoom());
+    assert_eq!(prefs.writing_zoom(), None);
+    assert_eq!(prefs.rest["extra"], true);
+    let _ = std::fs::remove_file(&path);
+}

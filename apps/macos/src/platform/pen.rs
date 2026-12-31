@@ -1,8 +1,7 @@
 //! The digitizer, read on the thread that draws.
 //!
-//! `pen-macos` hands each reading to a tap on the main thread — inside AppKit's own event delivery —
-//! and that tap is the view's inbox. Between the event and the ink there is nothing: no queue of ours,
-//! no worker thread, no polling (see the crate's own docs for why that is the right shape on a Mac).
+//! `pen-macos` delivers AppKit readings on the main thread. The inbox wakes
+//! the view for the latest batch and for any pending ink frame.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

@@ -1,6 +1,6 @@
 //! AppKit moves the custom mouse image at pointer speed, independently of
-//! Metal presentation. A tablet has a continuously changing pose, so only
-//! a submitted tablet mark needs a transparent system cursor.
+//! Metal presentation. Tablet poses and oversized erasers are drawn on the
+//! canvas, with a transparent system cursor once the mark is submitted.
 //!
 //! GPUI installs cursor rects over the view. Suspend them while we own the
 //! pointer and answer cursor updates with the active image. On release,

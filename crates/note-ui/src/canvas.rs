@@ -31,6 +31,7 @@ use crate::paint::finite_or_one;
 /// Re-exported rather than defined here, because the note remembers both in its own settings (see
 /// [`note_format::paper`]). The names the app uses are unchanged.
 pub use note_format::paper::{CanvasSize, CanvasStyle, FrameCap};
+use note_format::paper::{RuleSettings, RuleWeight};
 
 /// The thickness of a rule, in logical pixels.
 ///
@@ -55,13 +56,8 @@ pub struct Swatch {
     pub color: u32,
 }
 
-/// The paper colours offered.
-///
-/// The colours a notebook's own paper comes in rather than a full colour wheel: white, the cream and
-/// yellow of a legal pad, a cool grey, and the two darks for writing on with a light pen. A full
-/// picker would also let someone choose a sheet the same colour as their ink, which is the one
-/// combination that cannot be written in.
-pub const PAPER_COLORS: [Swatch; 6] = [
+/// Quick picks beside the current paper's editable hex colour.
+pub const PAPER_COLORS: [Swatch; 10] = [
     Swatch {
         name: "white",
         id: "paper-white",
@@ -78,9 +74,29 @@ pub const PAPER_COLORS: [Swatch; 6] = [
         color: 0xFC_F1_C4,
     },
     Swatch {
+        name: "sage",
+        id: "paper-sage",
+        color: 0xE5_F1_E6,
+    },
+    Swatch {
+        name: "mist",
+        id: "paper-mist",
+        color: 0xE4_EF_FA,
+    },
+    Swatch {
+        name: "lavender",
+        id: "paper-lavender",
+        color: 0xEF_E9_FA,
+    },
+    Swatch {
         name: "grey",
         id: "paper-grey",
         color: 0xE9_EA_ED,
+    },
+    Swatch {
+        name: "midnight",
+        id: "paper-midnight",
+        color: 0x17_25_3C,
     },
     Swatch {
         name: "slate",
@@ -91,6 +107,39 @@ pub const PAPER_COLORS: [Swatch; 6] = [
         name: "black",
         id: "paper-black",
         color: 0x15_17_1B,
+    },
+];
+
+pub const RULE_COLORS: [Swatch; 6] = [
+    Swatch {
+        name: "blue lines",
+        id: "rule-blue",
+        color: 0x39_70_B9,
+    },
+    Swatch {
+        name: "teal lines",
+        id: "rule-teal",
+        color: 0x20_85_76,
+    },
+    Swatch {
+        name: "violet lines",
+        id: "rule-violet",
+        color: 0x80_59_AF,
+    },
+    Swatch {
+        name: "rose lines",
+        id: "rule-rose",
+        color: 0xC4_4E_62,
+    },
+    Swatch {
+        name: "charcoal lines",
+        id: "rule-charcoal",
+        color: 0x30_36_42,
+    },
+    Swatch {
+        name: "white lines",
+        id: "rule-white",
+        color: 0xFF_FF_FF,
     },
 ];
 
@@ -192,24 +241,26 @@ pub const HIGHLIGHTER_COLORS: [Swatch; 4] = [
     },
 ];
 
-/// The colour a rule is drawn in on the given paper.
-///
-/// One fixed grey cannot serve both a white sheet and a blackboard: it vanishes on one of them. On a
-/// light sheet the rule is mixed *toward a blue-grey* rather than toward black, because that is what
-/// a printed rule looks like — the ink a notebook's ruling is printed in is blue-black, and a
-/// neutral grey line reads as a pencil mark rather than as part of the page. On a dark sheet there
-/// is nothing to print and the rule is mixed toward white instead.
-pub fn rule_color(paper: u32) -> u32 {
-    if relative_luminance(paper) > 0.5 {
-        mix(paper, 0x5A_7C_9E, 0.25)
+/// The toolbar and the renderer share the exact same automatic values.
+pub fn rule_ink(paper: u32, settings: RuleSettings) -> (u32, u8) {
+    let lightness = relative_luminance(paper);
+    let (tint, opacity) = if lightness > 0.68 {
+        (0x5A_7C_9E, 25)
+    } else if lightness > 0.5 {
+        // Custom mid-tones can nearly match the usual blue-grey.
+        (0x1C_36_52, 25)
     } else {
-        mix(paper, 0xFF_FF_FF, 0.22)
-    }
+        (0xFF_FF_FF, 22)
+    };
+    (
+        settings.color.unwrap_or(tint),
+        settings.opacity.unwrap_or(opacity),
+    )
 }
 
 /// The colour a mark that has to be *noticed* is drawn in on the given paper.
 ///
-/// Where [`rule_color`] is deliberately faint — a guide must not compete with the ink written over
+/// Where [`rule_ink`] is deliberately faint — a guide must not compete with the ink written over
 /// it — this is the other end of the same idea: mixed most of the way to the far extreme, so it
 /// stands out on white paper and on a blackboard alike, while on neither does it look like ink.
 /// It is what the pen's ghost cursor is drawn in.
@@ -257,6 +308,7 @@ struct RulingKey {
     at: RulingSheet,
     style: CanvasStyle,
     paper: u32,
+    settings: RuleSettings,
     /// Part of the key, not derivable from the rectangle: the rule spacing depends on it, and two
     /// different papers drawn at two different zooms can share a rectangle.
     zoom: f32,
@@ -317,17 +369,19 @@ impl Ruling {
         at: RulingSheet,
         style: CanvasStyle,
         paper: u32,
+        settings: RuleSettings,
         zoom: f32,
     ) -> Arc<Vec<Fill>> {
         let key = RulingKey {
             at,
             style,
             paper,
+            settings,
             zoom,
         };
 
         if self.built_for != Some(key) {
-            let rules = build_ruling(at.paper, style, rgb(rule_color(paper)).into(), zoom);
+            let rules = build_ruling(at.paper, style, paper, settings, zoom);
             // Placed at the paper's *own* corner, which is where the rectangle it was built on starts. The
             // pan is added by whoever draws it, so moving the sheet never rebuilds this.
             self.rules = Arc::new(place(rules, at, (0.0, 0.0)));
@@ -349,12 +403,20 @@ impl Ruling {
     /// cache key include the pan, so every frame of every pan missed and rebuilt the whole grid.
     ///
     /// Nothing is allocated: the caller draws straight from this.
-    pub fn rules_at(rules: &[Fill], origin: (f32, f32)) -> impl Iterator<Item = Fill> + '_ {
-        rules.iter().map(move |fill| {
+    pub fn rules_at(
+        rules: &[Fill],
+        origin: (f32, f32),
+        window: (f32, f32),
+    ) -> impl Iterator<Item = Fill> + '_ {
+        // Dense dot grids can have thousands of marks. Only send visible
+        // ones to the renderer, without making the cache depend on the pan.
+        rules.iter().filter_map(move |fill| {
             let mut moved = *fill;
             moved.rect.x += origin.0;
             moved.rect.y += origin.1;
-            moved
+            let r = moved.rect;
+            (r.x < window.0 && r.y < window.1 && r.x + r.width > 0. && r.y + r.height > 0.)
+                .then_some(moved)
         })
     }
 }
@@ -364,8 +426,14 @@ impl Ruling {
 /// Everything about it — how far apart the rules are, and how thick — is scaled by the zoom, so
 /// the ruling behaves like something printed on the paper rather than a screen overlay that happens
 /// to be the same colour.
-fn build_ruling(sheet: Bounds<Pixels>, style: CanvasStyle, color: Hsla, zoom: f32) -> Vec<Fill> {
-    let Some(spacing) = style.spacing() else {
+fn build_ruling(
+    sheet: Bounds<Pixels>,
+    style: CanvasStyle,
+    paper: u32,
+    settings: RuleSettings,
+    zoom: f32,
+) -> Vec<Fill> {
+    let Some(spacing) = settings.spacing(style) else {
         return Vec::new();
     };
 
@@ -377,7 +445,17 @@ fn build_ruling(sheet: Bounds<Pixels>, style: CanvasStyle, color: Hsla, zoom: f3
     let y: f32 = sheet.origin.y.into();
     let width: f32 = sheet.size.width.into();
     let height: f32 = sheet.size.height.into();
-    let thick = RULE_THICKNESS * zoom;
+    let weight = match settings.weight {
+        RuleWeight::Fine => 0.65,
+        RuleWeight::Regular => 1.0,
+        RuleWeight::Bold => 1.5,
+    };
+    let thick = RULE_THICKNESS * zoom * weight;
+    // Preblend once, so intersections stay the same shade as the lines.
+    let (ink, opacity) = rule_ink(paper, settings);
+    let tint = |factor| rgb(mix(paper, ink, opacity as f32 / 100.0 * factor)).into();
+    let color = tint(1.0);
+    let major = (thick * 1.8, tint(1.65));
 
     let mut quads = Vec::new();
     match style {
@@ -387,22 +465,34 @@ fn build_ruling(sheet: Bounds<Pixels>, style: CanvasStyle, color: Hsla, zoom: f3
                 quads.push(rule(x, y + line as f32 * spacing, width, thick, color));
             }
         }
-        CanvasStyle::Grid => {
-            for line in 1..=rules_that_fit(height, spacing) {
-                quads.push(rule(x, y + line as f32 * spacing, width, thick, color));
-            }
-            for line in 1..=rules_that_fit(width, spacing) {
-                quads.push(vertical_rule(
-                    x + line as f32 * spacing,
-                    y,
-                    height,
-                    thick,
-                    color,
-                ));
+        CanvasStyle::Grid | CanvasStyle::Graph => {
+            // Paint major rules last so minor ones cannot cut through them.
+            let graph = style == CanvasStyle::Graph;
+            for emphasis in [false, true] {
+                if emphasis && !graph {
+                    break;
+                }
+                let (thick, color) = if emphasis { major } else { (thick, color) };
+                let lines = |extent| {
+                    (1..=rules_that_fit(extent, spacing))
+                        .filter(|i| (graph && i.is_multiple_of(5)) == emphasis)
+                };
+                for line in lines(height) {
+                    quads.push(rule(x, y + line as f32 * spacing, width, thick, color));
+                }
+                for line in lines(width) {
+                    quads.push(vertical_rule(
+                        x + line as f32 * spacing,
+                        y,
+                        height,
+                        thick,
+                        color,
+                    ));
+                }
             }
         }
         CanvasStyle::Dots => {
-            let diameter = DOT_DIAMETER * zoom;
+            let diameter = DOT_DIAMETER * zoom * weight;
             for row in 1..=rules_that_fit(height, spacing) {
                 for column in 1..=rules_that_fit(width, spacing) {
                     quads.push(dot(
@@ -412,6 +502,31 @@ fn build_ruling(sheet: Bounds<Pixels>, style: CanvasStyle, color: Hsla, zoom: f3
                         color,
                     ));
                 }
+            }
+        }
+        CanvasStyle::Cornell => {
+            // Leave the heading, cue column and summary free for sketches.
+            // Only the right-hand notes area takes horizontal writing guides.
+            let left = x + width * 0.05;
+            let right = x + width * 0.95;
+            let divider = x + width * 0.30;
+            let top = y + height * 0.12;
+            let bottom = y + height * 0.80;
+            if width < major.0 * 4.0 || height < major.0 * 5.0 {
+                return quads;
+            }
+            for line in 1..=rules_that_fit(bottom - top, spacing) {
+                quads.push(rule(
+                    divider,
+                    top + line as f32 * spacing,
+                    right - divider,
+                    thick,
+                    color,
+                ));
+            }
+            quads.push(vertical_rule(divider, top, bottom - top, major.0, major.1));
+            for at in [top, bottom] {
+                quads.push(rule(left, at, right - left, major.0, major.1));
             }
         }
     }

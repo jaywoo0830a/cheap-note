@@ -19,8 +19,8 @@
 //!   reading from the wrong pointer must not extend the open stroke.
 //! * **Resampling removes work, not ink.** A slow hand produces points a fraction of a pixel
 //!   apart; keeping them all costs render time and changes nothing the eye can see.
-//! * **Width comes from force when the digitizer reports it**, and from a constant when it
-//!   cannot. `applied_pressure()` is `None` for a pen with no sensor, and drawing that as zero
+//! * **Ballpoint and marker widths are fixed at contact.** The pressure pen uses a
+//!   constant width on devices without a pressure sensor. `applied_pressure()` is `None` for a pen with no sensor, and drawing that as zero
 //!   width is the classic "my pen looks broken" bug.
 //!
 //! ## Why the finished strokes are behind an `Arc`
@@ -101,7 +101,7 @@ use serde::{Deserialize, Serialize};
 use crate::history::{Edit, History};
 use crate::pages::Quarters;
 use crate::paint::finite_or_one;
-use crate::settings::{HighlighterWeight, Settings};
+use crate::settings::Settings;
 
 /// The ink itself, from the format crate — and the geometry that is arithmetic over it.
 ///
@@ -364,52 +364,9 @@ pub enum Tool {
     Lasso,
 }
 
-/// How wide the highlighter's nib is when a note says nothing, in logical pixels.
-///
-/// Kept as the name the tests and the documentation use for "the shipped band"; the note's own answer
-/// is [`crate::settings::HighlighterWeight::width`], of which this is the plain one. Spelled out as
-/// [`crate::settings::HighlighterWeight::TIP`] rather than as `18.0`, so the two cannot drift apart.
-///
-/// `cfg(test)` because nothing in the app reads it any more: the band's width comes from the note
-/// (see [`is_band`] and the `Tool::Highlighter` branch of `consume`), and this is what those are
-/// checked against.
+/// Width of the default marker in page pixels.
 #[cfg(test)]
 pub const HIGHLIGHTER_WIDTH: f32 = crate::settings::HighlighterWeight::TIP;
-
-/// Whether a stroke is a highlighter's band rather than a pen's line.
-///
-/// The question a stroke being added to has to answer, because a band lays every point at one width and
-/// a pen's line follows the pressure — and the tool in hand cannot answer it, since the tool may have
-/// been changed since the stroke was begun.
-///
-/// Three things say it, and all three are about the stroke:
-///
-/// * its ink is translucent (a highlighter's colour is stamped with [`HIGHLIGHTER_ALPHA`]);
-/// * **its width is one of the marker's tips** ([`HighlighterWeight::ALL`]). This is what the check used
-///   to be — equality with one constant — and it is kept as a *set* now that the tip is a setting. It is
-///   the part that tells a band from the pencil: a fine pen is translucent too (see
-///   [`crate::settings::PenWeight::alpha`]), and its own width is a pen's size, not a marker's;
-/// * **its width has not moved**. A band whose points had drifted apart would be one the hand was
-///   shaping, which is the one thing a marker does not do to its line.
-fn is_band(stroke: &Stroke) -> bool {
-    if alpha_of(stroke.color) >= 1.0 {
-        return false;
-    }
-
-    let Some(first) = stroke.points.first() else {
-        return false;
-    };
-
-    let on_a_tip = HighlighterWeight::ALL
-        .iter()
-        .any(|weight| (first.width - weight.width()).abs() < 1e-3);
-
-    on_a_tip
-        && stroke
-            .points
-            .iter()
-            .all(|point| (point.width - first.width).abs() < 1e-3)
-}
 
 /// How much of the page a highlighter's stroke lets through: the alpha its colour is stamped with.
 ///
@@ -529,6 +486,8 @@ pub struct InkDocument {
     active_pointer: Option<u32>,
     /// Which tool [`Self::active_pointer`] is using.
     active_tool: Tool,
+    /// Fixed for the lifetime of this stroke, including the lift.
+    active_ballpoint: bool,
     /// The tool the toolbar has selected: what an ordinary nib lays.
     ///
     /// The **reader's**, and not the page's — like the zoom, and unlike the ink, the selection and the history, which
@@ -541,8 +500,8 @@ pub struct InkDocument {
     mode: Tool,
     /// The last reading consumed, for the time step a smoother needs.
     last_sample: Option<Reading>,
-    /// Where the eraser last removed ink, so a slow drag is not rescanned per reading.
-    last_erase: Option<(f32, f32)>,
+    /// Last tested eraser disk in page coordinates, for repeated samples.
+    last_erase: Option<(f32, f32, f32)>,
     /// The detail the finished strokes' outlines were built for, if they have been built.
     ///
     /// A stroke's outline depends on the zoom it is drawn at — not its shape, but how finely the
@@ -598,6 +557,7 @@ impl Default for InkDocument {
             peak_pressure: None,
             active_pointer: None,
             active_tool: Tool::Pen,
+            active_ballpoint: false,
             mode: Tool::Pen,
             last_sample: None,
             last_erase: None,
@@ -655,6 +615,11 @@ impl InkDocument {
     /// The stroke being drawn right now, if any.
     pub fn open(&self) -> Option<&Stroke> {
         self.open.as_ref()
+    }
+
+    pub(crate) fn pen_pointer(&self) -> Option<u32> {
+        self.active_pointer
+            .filter(|_| self.active_tool == Tool::Pen && self.open.is_some())
     }
 
     /// The identity of the stroke being drawn: it changes when a new stroke begins, and not as the
@@ -1034,7 +999,7 @@ impl InkDocument {
 
     /// Forgets where the eraser last removed ink, because the ink under it has just changed.
     ///
-    /// The eraser's cheap path skips a rescan when the nib has barely moved; that path is only sound while the
+    /// The eraser skips a rescan when the disk is unchanged. That is only sound while the
     /// strokes under the nib are the ones it scanned, and an undo or a redo changes them.
     fn forget_erase(&mut self) {
         self.last_erase = None;
@@ -1299,6 +1264,7 @@ impl InkDocument {
                         };
                         self.active_pointer = Some(sample.id);
                         self.active_tool = tool;
+                        self.active_ballpoint = settings.ballpoint && tool == Tool::Pen;
 
                         match tool {
                             Tool::Eraser => {
@@ -1306,26 +1272,22 @@ impl InkDocument {
                                 self.erase_at(x, y, settings);
                             }
                             Tool::Pen => {
-                                let pressure = sample.applied_pressure();
+                                // Stamp ballpoint width and colour at contact. Only a
+                                // pressure pen can darken as the stroke continues.
+                                let pressure = if self.active_ballpoint {
+                                    None
+                                } else {
+                                    sample.applied_pressure()
+                                };
                                 let width = settings.width_for_pressure(pressure);
-                                // The pen in hand is stamped into the stroke: it is chosen at the
-                                // moment the nib goes down, and it stays with that line for good.
-                                //
-                                // Its *weight* is stamped in the same way, and in all three of the ways
-                                // a weight changes a line: the width above, the pencil's own alpha
-                                // (`PenWeight::alpha`), and — when `pressure_fades` is on — how pale
-                                // this particular press leaves it.
-                                //
-                                // An opaque stroke's colour is left *exactly* the `0xRRGGBB` it was set
-                                // to, with no top byte written on it. `with_alpha` would stamp `0xFF`
-                                // there, which draws the same but is not the same number: it would make
-                                // every new stroke unequal to the colour the reader chose, and rewrite
-                                // the bytes of every plain pen stroke in the note (see `alpha_of` for
-                                // why no top byte is the encoding's way of saying opaque).
                                 self.open_id = self.open_id.wrapping_add(1);
                                 self.peak_pressure = pressure;
 
-                                let colour = Self::pen_colour(settings, pressure);
+                                let colour = if self.active_ballpoint {
+                                    settings.ink_color & 0xFF_FFFF
+                                } else {
+                                    Self::pen_colour(settings, pressure)
+                                };
 
                                 self.open = Some(Stroke::new(InkPoint::new(x, y, width), colour));
                             }
@@ -1340,7 +1302,7 @@ impl InkDocument {
                             Tool::Highlighter => {
                                 self.open_id = self.open_id.wrapping_add(1);
                                 self.open = Some(Stroke::new(
-                                    InkPoint::new(x, y, settings.highlighter_weight.width()),
+                                    InkPoint::new(x, y, settings.highlighter_width()),
                                     with_alpha(settings.highlighter_color, HIGHLIGHTER_ALPHA),
                                 ));
                             }
@@ -1478,27 +1440,13 @@ impl InkDocument {
     fn push_point(&mut self, x: f32, y: f32, sample: &Reading, settings: &Settings, force: bool) {
         let alpha = self.alpha(sample, settings);
 
-        // The firmest press so far, raised before the point is added so that the colour and the shape of this
-        // reading agree with each other. `None` means the pen reported no force at all, which is not the same as
-        // no force being applied: a hovering pen and a sensorless one both stay `None`, and a stroke that only
-        // ever saw `None` keeps its weight's own alpha (see [`Self::peak_pressure`]).
-        if let Some(pressure) = sample.applied_pressure() {
-            self.peak_pressure = Some(
-                self.peak_pressure
-                    .map_or(pressure, |peak| peak.max(pressure)),
-            );
-        }
-
-        // Only the pen's own ink follows the hand. A highlighter is laid at one fixed alpha and its band must not
-        // be recoloured here, and a lasso's loop is not ink at all — both come through this same walk, so the
-        // question has to be asked of the tool rather than assumed from which caller reached it.
-        let pen = self.active_tool == Tool::Pen;
-
+        let fixed_width = self.active_ballpoint || self.active_tool == Tool::Highlighter;
         if let Some(stroke) = self.open.as_mut() {
             add_point(
                 stroke,
                 &mut self.stats,
                 Landing { alpha, x, y },
+                fixed_width,
                 sample,
                 settings,
                 force,
@@ -1508,7 +1456,13 @@ impl InkDocument {
             // all of it rather than appending bands of different darkness — which is what keeps a stroke a
             // single polygon and therefore free of the seams that translucent segments would show where they
             // meet. It is the *same* stroke being laid darker, not a second one.
-            if pen && !stroke.points.is_empty() {
+            if !fixed_width {
+                if let Some(pressure) = sample.applied_pressure() {
+                    self.peak_pressure = Some(
+                        self.peak_pressure
+                            .map_or(pressure, |peak| peak.max(pressure)),
+                    );
+                }
                 stroke.color = Self::pen_colour(settings, self.peak_pressure);
             }
         }
@@ -1519,17 +1473,12 @@ impl InkDocument {
     /// Erasing at stroke granularity (rather than splitting strokes) is the prototype's
     /// trade-off: it is predictable, cheap, and never leaves stray fragments.
     fn erase_at(&mut self, x: f32, y: f32, settings: &Settings) {
-        // A slow drag revisits the same few pixels for many readings; rescanning every stroke
-        // for each of them is wasted work.
-        if let Some((last_x, last_y)) = self.last_erase {
-            let dx = x - last_x;
-            let dy = y - last_y;
-            let step = settings.erase_radius * 0.5;
-            if dx * dx + dy * dy < step * step {
-                return;
-            }
+        // Even a small move can put a new stroke inside the visible disk.
+        let radius = settings.eraser_radius();
+        if self.last_erase == Some((x, y, radius)) {
+            return;
         }
-        self.last_erase = Some((x, y));
+        self.last_erase = Some((x, y, radius));
 
         // One pass. The hit test is not free — a stroke that overlaps the nib is *walked*, reading by reading,
         // until one of them is close enough — so asking it twice for every stroke the eraser touches is half the
@@ -1547,7 +1496,7 @@ impl InkDocument {
         let mut removed: Vec<(usize, Arc<Stroke>)> = Vec::new();
 
         for (index, stroke) in self.finished.iter().enumerate() {
-            if stroke.hits(x, y, settings.erase_radius) {
+            if stroke.hits(x, y, radius) {
                 removed.push((index, Arc::clone(stroke)));
             }
         }
@@ -1711,6 +1660,7 @@ impl InkDocument {
                     loop_stroke,
                     &mut self.stats,
                     Landing { alpha, x, y },
+                    false,
                     sample,
                     settings,
                     false,
@@ -1738,6 +1688,7 @@ impl InkDocument {
                         &mut loop_stroke,
                         &mut self.stats,
                         Landing { alpha, x, y },
+                        false,
                         sample,
                         settings,
                         true,
@@ -1823,6 +1774,7 @@ fn add_point(
     stroke: &mut Stroke,
     stats: &mut InkStats,
     landing: Landing,
+    fixed_width: bool,
     sample: &Reading,
     settings: &Settings,
     force: bool,
@@ -1844,35 +1796,15 @@ fn add_point(
             }
         }
     }
-    // The lift reports no applied force (`applied_pressure()` is `None` off the surface), so an existing
-    // point's width is reused rather than letting the stroke change width in its last pixel.
-    //
-    // A highlighter never follows the pressure at all: a marker has one tip, and a translucent band that thinned
-    // out under a light touch would show the writing through in stripes. Which of the two this is comes from the
-    // *stroke* rather than from the tool in hand, because a stroke knows what it was drawn with and the tool may
-    // have been changed since.
-    //
-    // Being translucent is *not* what makes it a highlighter. A fine pen is translucent too — it is the pencil,
-    // and a pencil that stopped answering pressure would be a thin marker (see `PenWeight::alpha`). What a
-    // highlighter has and a pen does not is a **width the hand does not move**: its points are all laid at the
-    // one tip's thickness, whatever that tip was chosen to be. See [`is_band`].
-    let fixed = is_band(stroke);
-
-    let width = if fixed {
-        stroke
+    // Markers and ballpoints keep the width selected at contact. A lift
+    // without a pressure sample also keeps the preceding point's width.
+    let width = match sample.applied_pressure() {
+        Some(pressure) if !fixed_width => settings.width_for_pressure(Some(pressure)),
+        _ => stroke
             .points
             .last()
             .map(|point| point.width)
-            .unwrap_or_else(|| settings.highlighter_weight.width())
-    } else {
-        match sample.applied_pressure() {
-            Some(_) => settings.width_for_pressure(sample.applied_pressure()),
-            None => stroke
-                .points
-                .last()
-                .map(|point| point.width)
-                .unwrap_or_else(|| settings.width_for_pressure(None)),
-        }
+            .unwrap_or_else(|| settings.width_for_pressure(None)),
     };
 
     stroke.points.push(InkPoint::new(target_x, target_y, width));

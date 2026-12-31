@@ -367,6 +367,15 @@ impl Stroke {
         Self::unbuilt(vec![point], color, Bounds::at(point.x, point.y))
     }
 
+    /// A display copy with room for the temporary tip in the same allocation.
+    /// The source's drawing caches describe a different path.
+    pub fn with_live_tip(&self, tip: InkPoint) -> Self {
+        let mut points = Vec::with_capacity(self.points.len() + 1);
+        points.extend_from_slice(&self.points);
+        points.push(tip);
+        Self::unbuilt(points, self.color, self.bounds.covering(tip.x, tip.y))
+    }
+
     /// A finished stroke with its bounds and drawing geometry computed at 1:1.
     pub fn from_points(points: Vec<InkPoint>, color: u32) -> Self {
         let mut stroke = Self::unbuilt(points, color, Bounds::NOTHING);

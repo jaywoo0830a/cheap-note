@@ -161,7 +161,7 @@ impl NoteApp {
             self.pending_pdf = None;
             self.pdf.discard_bitmaps();
             self.canvas.clear();
-            self.canvas_dirty = false;
+            self.pending_frame = super::PendingFrame::Idle;
             if let Some(note) = &self.note {
                 // Best effort. Never block a save or change the writer's connection.
                 let _ = note.store().release_cache();

@@ -35,18 +35,9 @@ use serde::{Deserialize, Serialize};
 /// applications have to agree on: it is the unit the ink is stored in.
 pub const PIXELS_PER_MM: f32 = 720.0 / 210.0;
 
-/// The most frames a second the canvas will draw, whatever the display can show.
-///
-/// A *ceiling*, not a display mode: nothing here changes what the monitor runs at, and a display slower
-/// than the one chosen simply draws at its own rate. What it caps is the canvas's own work — the ink,
-/// the ruling and the page, presented on the pen's wake and on the frame's — which is the part of an
-/// app that a reader can choose to spend less power on. Two reasons to want it: a page of handwriting
-/// costs milliseconds per frame, and a laptop on battery draws that page four times as long as it needs
-/// to at 60 rather than 240; and a redraw that arrives faster than the compositor can show it is work
-/// nobody sees.
-///
-/// `Unlimited` is the default because it is the honest one: the display already decides how often it
-/// shows a frame, so the app's job is to have one ready, not to guess how many are wanted.
+/// The frame ceiling for reading, navigation and cursor hover. Changes from
+/// an active writing tool, including the final lift, bypass this interval.
+/// The display mode and the separate V-Sync preference are unaffected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FrameCap {
     /// Sixty, the rate of most screens and the one a paced app is usually thinking of.

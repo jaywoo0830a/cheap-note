@@ -324,8 +324,11 @@ impl Surface {
         })
     }
 
-    pub(super) fn enable_async_drawables(&mut self) -> std::io::Result<()> {
-        self.drawables = Some(super::drawables::Drawables::new(self.layer.clone())?);
+    pub(super) fn enable_async_drawables(
+        &mut self,
+        inbox: Arc<note_ui::input::PenInbox>,
+    ) -> std::io::Result<()> {
+        self.drawables = Some(super::drawables::Drawables::new(self.layer.clone(), inbox)?);
         Ok(())
     }
 
@@ -1038,6 +1041,9 @@ impl Surface {
     }
 
     pub(super) fn release_hidden_resources(&mut self) {
+        if let Some(source) = &mut self.drawables {
+            source.retire();
+        }
         // Metal retains the resources of submitted commands until completion.
         // Rebuild targets and re-upload vertex data on the next visible frame.
         self.ink_layer = None;
@@ -1993,6 +1999,14 @@ impl Surface {
         encoder.endEncoding();
         buffer.presentDrawable(ProtocolObject::from_ref(&*drawable));
         buffer.commit();
+
+        // Overlap the next drawable wait with the next packet from the tablet.
+        // A lift consumes the outstanding request and makes no new one.
+        if canvas.ink.open.is_some() || canvas.ink.lasso.is_some() {
+            if let Some(source) = &mut self.drawables {
+                source.request();
+            }
+        }
         if let Some(draw) = layer {
             self.commit_layer(draw);
         }

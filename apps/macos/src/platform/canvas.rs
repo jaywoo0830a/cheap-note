@@ -4,6 +4,7 @@
 //! belongs to a window — the subview, its size, and the frame's description of what to draw.
 
 use note_ui::ink_layer::Canvas;
+use note_ui::input::PenInbox;
 use note_ui::platform::{CanvasVisibility, InkSurface};
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
@@ -27,7 +28,11 @@ pub struct InkCanvas {
 
 impl InkCanvas {
     /// Installs the canvas in a window that has just been made: a view of ours under GPUI's.
-    pub fn install(window: &gpui_kit::Window, ghost: Arc<Ghost>) -> Option<Self> {
+    pub fn install(
+        window: &gpui_kit::Window,
+        ghost: Arc<Ghost>,
+        inbox: Arc<PenInbox>,
+    ) -> Option<Self> {
         let handle = HasWindowHandle::window_handle(window).ok()?;
         let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
             return None;
@@ -51,7 +56,7 @@ impl InkCanvas {
         );
 
         let mut surface = Surface::install(&view, scale)?;
-        surface.enable_async_drawables().ok()?;
+        surface.enable_async_drawables(inbox).ok()?;
 
         // Below GPUI's view: the interface is painted over the ink, never the other way round.
         parent.addSubview_positioned_relativeTo(

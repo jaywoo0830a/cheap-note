@@ -197,3 +197,39 @@ fn the_wait_is_measured_from_the_newest_reading() {
         "the newest reading arrived just now, not {waited:?} ago"
     );
 }
+
+#[test]
+fn a_ready_surface_wakes_the_pump_without_inventing_a_reading() {
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let inbox = PenInbox::default();
+    let calls = Arc::new(Count::default());
+    let waker = Waker::from(calls.clone());
+    let mut batch = PenBatch::default();
+    assert!(inbox.poll_ready(&waker).is_pending());
+    inbox.frame_ready();
+    inbox.frame_ready();
+    assert_eq!(calls.0.load(Ordering::Relaxed), 1);
+    assert!(inbox.poll_ready(&waker).is_ready());
+    assert!(inbox.take_into(&mut batch));
+    assert!(batch.readings.is_empty());
+    assert_eq!(batch.waited, Duration::ZERO);
+    assert!(inbox.poll_ready(&waker).is_pending());
+
+    inbox.push(&[reading()]);
+    inbox.frame_ready();
+    inbox.push(&[reading()]);
+    assert!(inbox.take_into(&mut batch));
+    assert_eq!(batch.readings.len(), 2);
+    assert!(inbox.poll_ready(&waker).is_pending());
+    inbox.wake();
+    inbox.frame_ready();
+    assert!(!inbox.take_into(&mut batch));
+    assert!(batch.readings.is_empty());
+}

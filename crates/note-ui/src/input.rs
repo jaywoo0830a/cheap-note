@@ -235,6 +235,8 @@ struct Queue {
     /// channel because that is the whole of what a channel would be for: the queue itself is the
     /// message, and a waker is the doorbell.
     waker: Option<Waker>,
+    /// One wake is enough for the latest frame, even if several were requested.
+    frame_ready: bool,
     /// The queue will never be filled again: [`PenInbox::wake`] has been rung for shutdown.
     ///
     /// A wait that wakes to find nothing here parks again, so "wake the reader" needs a fact for the
@@ -260,7 +262,8 @@ impl PenInbox {
     /// emptied last time, so the queue's next `push` grows a buffer that already has room. A
     /// caller that made a fresh `PenBatch` per read would allocate on every pen batch — the
     /// steady state this exists to avoid — which is why the pump reuses one.
-    pub fn take_into(&self, batch: &mut PenBatch) {
+    /// Returns whether the renderer also signalled a pending frame.
+    pub fn take_into(&self, batch: &mut PenBatch) -> bool {
         let mut queue = self.lock();
         batch.readings.clear();
         std::mem::swap(&mut batch.readings, &mut queue.readings);
@@ -269,6 +272,21 @@ impl PenInbox {
             .take()
             .map(|newest| Instant::now().saturating_duration_since(newest))
             .unwrap_or_default();
+        std::mem::take(&mut queue.frame_ready)
+    }
+
+    /// Wake the same task as a pen batch so already queued readings always
+    /// join the retry. Surface notifications never inject synthetic input.
+    pub fn frame_ready(&self) {
+        let waker = {
+            let mut queue = self.lock();
+            if queue.closed {
+                return;
+            }
+            queue.frame_ready = true;
+            queue.waker.take()
+        };
+        Self::wake_after(waker);
     }
 
     /// Takes everything queued so far, leaving the queue empty.
@@ -304,7 +322,7 @@ impl PenInbox {
         Self::wake_after(waker);
     }
 
-    /// Parks until something is queued.
+    /// Parks until input, a surface notification, or shutdown.
     ///
     /// This is what makes the frames the pen's own rate. Polling on a timer derived from the display's
     /// frame rate put a ceiling on how often a reading could reach the screen: a pen reporting at
@@ -348,7 +366,7 @@ impl PenInbox {
     fn poll_ready(&self, waker: &Waker) -> Poll<()> {
         let mut queue = self.lock();
 
-        if !queue.readings.is_empty() || queue.closed {
+        if !queue.readings.is_empty() || queue.frame_ready || queue.closed {
             return Poll::Ready(());
         }
 

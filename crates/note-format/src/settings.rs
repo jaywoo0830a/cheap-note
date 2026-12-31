@@ -438,11 +438,7 @@ pub struct Settings {
     /// The note's preferred PDF quality. Only explicit user choices are saved.
     pub memory_mode: MemoryMode,
 
-    /// The most frames a second the canvas will draw, whatever the display can show.
-    ///
-    /// The app's own ceiling and not a display mode — see [`FrameCap`] for what it is and what it is not.
-    /// Stored with the note rather than with the machine because it is a *reading* preference: a long
-    /// note is the one worth pacing, and a fresh one is not, and a person knows which they have open.
+    /// Per-note limit for reading and cursor hover. Ink edits are exempt.
     pub frame_cap: FrameCap,
 
     /// Whether a frame waits for the display's own clock before it is shown.

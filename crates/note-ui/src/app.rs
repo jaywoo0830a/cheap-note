@@ -1158,11 +1158,8 @@ pub struct NoteApp {
     ink_revision: u64,
     /// When the canvas layer last presented: the rate the ink reaches the screen at, which is not the frame rate.
     last_present: Option<Instant>,
-    /// Whether the canvas has changed since the last frame the layer presented.
-    ///
-    /// A drawable that is not ready is a frame to skip, not a thread to park: the pen's pump leaves
-    /// this set and the display pump tries again (see [`Self::present_canvas`]).
-    canvas_dirty: bool,
+    /// Retain ink priority through surface stalls, including the final pen lift.
+    pending_frame: PendingFrame,
     /// Mark in the last successful canvas submission, including across page changes.
     submitted_cursor: bool,
     /// Redraw deadline for the last submitted tablet cursor.
@@ -1353,7 +1350,7 @@ pub struct NoteApp {
     /// The pen's chooser's twin, and built the same way — each box is the band's thickness in millimetres
     /// ([`HighlighterWeight::describe`]) rather than a word.
     highlighter_select: Entity<SelectState<Vec<String>>>,
-    /// The bar's frame-cap chooser: the most frames a second the canvas will draw.
+    /// The frame cap for reading and cursor hover.
     ///
     /// Not a display mode — see [`FrameCap`] — so it sits with the render options rather than with the
     /// paper: what it caps is the canvas's own work.
@@ -1577,7 +1574,7 @@ impl NoteApp {
             ink_layer,
             ink_revision: 0,
             last_present: None,
-            canvas_dirty: false,
+            pending_frame: PendingFrame::Idle,
             submitted_cursor: false,
             next_cursor_frame: None,
             status_refreshed_at: Instant::now(),
@@ -1737,9 +1734,21 @@ impl NoteApp {
 
         cx.spawn(async move |this, cx| loop {
             inbox.wait().await;
-            inbox.take_into(&mut batch);
+            let frame_ready = inbox.take_into(&mut batch);
+            if batch.readings.is_empty() && !frame_ready {
+                break; // Shutdown.
+            }
 
             let alive = this.update(cx, |app, cx| {
+                // Merge a ready surface with incoming pen events. A wake by itself
+                // must never update input stats, replay a reading or present twice.
+                if batch.readings.is_empty() {
+                    if app.pending_frame == PendingFrame::Ink {
+                        app.draw_canvas();
+                    }
+                    return;
+                }
+
                 // The gap between this wake and the last, recorded against the interval a
                 // display-paced pump would have used: the number that says whether a stroke is
                 // reaching the screen at the rate the pen reports it.
@@ -1748,13 +1757,6 @@ impl NoteApp {
                     app.timings
                         .pump_gap
                         .record(woke.saturating_duration_since(previous));
-                }
-
-                if batch.readings.is_empty() {
-                    // `wait` is ready with nothing to take only when the queue has closed, which is
-                    // what `PenInbox::wake` does on the service's way out: the view this loop was
-                    // drawing for is gone.
-                    return;
                 }
 
                 // Before anything consumes it: the ghost has already been offered this batch on the pen
@@ -1789,9 +1791,7 @@ impl NoteApp {
                     return;
                 }
 
-                // How long the newest reading waited for this wake. Together with the capture's
-                // own delay — the digitizer to the window, which nothing here can change — this
-                // is the whole path from the pen to the frame that shows it.
+                // The inbox wait excludes both driver latency and presentation.
                 app.timings.pen_latency.record(batch.waited);
                 // The other half of what a session measures: the same wait, folded into the session
                 // rather than into the running mean, so a stretch of writing can be reported on its own.
@@ -1801,9 +1801,7 @@ impl NoteApp {
                 if laid_ink {
                     // The clock the page render waits on: see `serve_pdf`.
                     app.last_ink_at = woke;
-                    // And the note: the ink is handed to the writer in batches rather than written
-                    // per stroke, on the clock the design note sets. Nothing waits for it.
-                    app.persist(woke, SaveTrigger::Batch);
+                    app.pending_frame = PendingFrame::Ink;
                 }
 
                 // The system pointer follows the ghost on every read, so the two can never disagree
@@ -1813,8 +1811,17 @@ impl NoteApp {
                 // A native cursor moves without a canvas submission. Keep
                 // drawing tablet poses, including the frame that clears the
                 // last pose. The display pump still retries any pending frame.
-                if needs_pen_frame(laid_ink || app.view_moved, app.submitted_cursor, cursor) {
+                if needs_pen_frame(
+                    app.pending_frame == PendingFrame::Ink || app.view_moved,
+                    app.submitted_cursor,
+                    cursor,
+                ) {
                     app.draw_canvas();
+                }
+
+                // Keep saving on the same wake, after handing the stroke to the surface.
+                if laid_ink {
+                    app.persist(woke, SaveTrigger::Batch);
                 }
 
                 // A frame is only for the *interface*, and only when the interface changed. The canvas was
@@ -1980,27 +1987,23 @@ impl NoteApp {
         // Nothing has described a canvas yet: this is a reading that arrived before the first frame,
         // and a layer handed an empty description would paint an empty desk over the window.
         if self.canvas.sheet.is_none() {
-            self.canvas_dirty = false;
+            self.pending_frame = PendingFrame::Idle;
             return;
         }
 
-        // The cap the reader chose, against the time since the last frame was handed over. A frame that
-        // arrives early is *dropped*, not deferred: the newest description is what the next one draws
-        // anyway, so waiting would only add latency to a drawing that is already on its way. The canvas is
-        // marked dirty so the pump tries again, which is where the next frame comes from when nothing else
-        // is moving — the pen's own wake is faster than any cap and is not relied on here.
-        // A cursor handoff must not wait for another movement or a capped frame.
+        // Ink changes bypass the hover cap, even if the previous frame was
+        // just the cursor. Keep that priority until the surface accepts the frame.
         let mark = self
             .cursor
             .as_ref()
             .is_some_and(|feed| feed.canvas_cursor());
         if !cursor_handoff(self.submitted_cursor, mark)
-            && held_by_cap(
+            && self.pending_frame.held(
                 self.settings.frame_cap,
                 self.last_present.map(|last| last.elapsed()),
             )
         {
-            self.canvas_dirty = true;
+            self.pending_frame.defer();
             return;
         }
 
@@ -2044,7 +2047,7 @@ impl NoteApp {
                 if let Some(previous) = self.last_present.replace(started) {
                     self.timings.present_gap.record(started - previous);
                 }
-                self.canvas_dirty = false;
+                self.pending_frame = PendingFrame::Idle;
             }
             Ok(false) => {
                 if let Some(change) = self.canvas.ink.delta.take() {
@@ -2052,13 +2055,13 @@ impl NoteApp {
                 }
                 // No drawable was ready. Nothing was presented, so nothing is recorded as one; the
                 // display pump will try again, and the last reading is not left unpresented.
-                self.canvas_dirty = true;
+                self.pending_frame.defer();
             }
             Err(error) => {
                 self.timings.canvas.record(started.elapsed());
                 // Kept rather than dropped: no frame paints the canvas, so a dropped layer is a canvas
                 // that is gone, while a kept one holds its last frame and can say what is wrong.
-                self.canvas_dirty = false;
+                self.pending_frame = PendingFrame::Idle;
                 let message = format!("canvas: {error}");
                 if self.message != message {
                     self.message = message;
@@ -2090,7 +2093,7 @@ impl NoteApp {
                     app.detail_owed = !app.ink.build_detail();
                     if !app.detail_owed {
                         app.ink_revision += 1;
-                        app.canvas_dirty = true;
+                        app.pending_frame.defer();
                         cx.notify();
                     }
                 }
@@ -2137,14 +2140,8 @@ impl NoteApp {
                 // skipped while the pen is laying ink, so the ink pump keeps taking readings.
                 let page_rendered = app.serve_pdf(now);
 
-                // A canvas that could not get a drawable — or that the reader's frame cap held back — is
-                // still the newest canvas: try again on this wake rather than leaving the last reading
-                // unpresented. On macOS the drawable worker handles any compositor wait.
-                //
-                // Through `draw_canvas` and not `present_canvas`, so that the cap is checked here too: the
-                // pump is the *only* thing drawing when the page is still, and a retry that skipped the cap
-                // would be a cap that does not hold at rest.
-                if app.canvas_dirty
+                // Also a fallback for missed wakes, resize and GPU stalls.
+                if app.pending_frame != PendingFrame::Idle
                     || app.next_cursor_frame.is_some_and(|due| now >= due)
                     || (app.canvas.sheet.is_some()
                         && app
@@ -2697,11 +2694,7 @@ impl NoteApp {
         self.finish_setting(cx);
     }
 
-    /// Caps how many frames a second the canvas draws, whatever the display can show.
-    ///
-    /// Nothing about the display changes: the cap is the app's own ceiling, checked in
-    /// [`Self::draw_canvas`] against the time since the last frame was handed over. A higher cap than
-    /// the display can show simply never binds, which is why `Unlimited` is safe as the default.
+    /// Pace reading and hovering. The first frame after a change can draw immediately.
     fn set_frame_cap(&mut self, cap: FrameCap, cx: &mut Context<Self>) {
         self.settings.frame_cap = cap;
         // A frame drawn a moment ago must not hold back the first one after the cap moves *down*, and a
@@ -6511,6 +6504,25 @@ enum NibOwner {
     Page,
     /// A control the pen pressed: the readings are a click, and lay no ink.
     Control,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingFrame {
+    Idle,
+    Redraw,
+    Ink,
+}
+
+impl PendingFrame {
+    fn defer(&mut self) {
+        if *self == Self::Idle {
+            *self = Self::Redraw;
+        }
+    }
+
+    fn held(self, cap: FrameCap, since: Option<Duration>) -> bool {
+        self != Self::Ink && held_by_cap(cap, since)
+    }
 }
 
 fn needs_pen_frame(changed: bool, submitted: bool, next: bool) -> bool {

@@ -1817,3 +1817,24 @@ fn independent_cursor_motion_skips_the_canvas_but_never_loses_ink_or_a_tablet_ha
     assert!(needs_pen_frame(false, true, true)); // tablet hovers
     assert!(needs_pen_frame(false, true, false)); // clear last tablet pose
 }
+
+#[test]
+fn waiting_for_a_surface_never_downgrades_an_ink_frame() {
+    use super::PendingFrame;
+    use note_format::paper::FrameCap;
+    use std::time::Duration;
+    let mut pending = PendingFrame::Idle;
+    pending.defer();
+    assert_eq!(pending, PendingFrame::Redraw);
+    assert!(pending.held(FrameCap::Hz60, Some(Duration::ZERO)));
+
+    // A press can follow a hover by less than one refresh. Even if the
+    // lift arrives before any successful submission, it stays urgent.
+    pending = PendingFrame::Ink;
+    for cap in FrameCap::ALL {
+        pending.defer();
+        assert_eq!(pending, PendingFrame::Ink);
+        assert!(!pending.held(cap, Some(Duration::ZERO)));
+    }
+    assert!(PendingFrame::Idle.held(FrameCap::Hz60, Some(Duration::ZERO)));
+}

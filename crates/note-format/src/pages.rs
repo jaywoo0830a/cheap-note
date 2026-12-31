@@ -16,10 +16,8 @@
 //! ## What a deleted page means for a document
 //!
 //! Deleting a page removes it from the *note*, not from the document: the PDF inside a saved note is
-//! the file that was opened, byte for byte, and this app has no PDF writer. Reopening the original
-//! file therefore shows every page it always had, and the note's own list is what says which of them
-//! the note is about. That is a real limitation, stated rather than hidden: an "export" that baked
-//! the list into a new PDF would be a different feature.
+//! the file that was opened, byte for byte. A ZIP backup includes this source and the page list.
+//! The editor's PDF export uses the list to build a separate document in reading order.
 
 use serde::{Deserialize, Serialize};
 

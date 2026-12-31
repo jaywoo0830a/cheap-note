@@ -88,6 +88,7 @@ mod list_screen;
 pub mod memory_report;
 mod outline;
 mod pdf;
+mod pdf_export;
 mod pdfium;
 mod pen_gesture;
 pub mod power_report;

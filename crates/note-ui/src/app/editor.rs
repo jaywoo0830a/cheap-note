@@ -346,6 +346,27 @@ impl NoteApp {
                 cx,
                 Self::prompt_for_pdf,
             ))
+            .child(
+                icon_button(
+                    "export-pdf",
+                    if self.exporting_pdf {
+                        IconName::LoaderCircle
+                    } else {
+                        IconName::FileDown
+                    },
+                    self.shortcuts.export_pdf.clone(),
+                    !self.exporting_pdf && (self.note.is_some() || !self.ink.is_blank()),
+                    cx,
+                    Self::export_pdf,
+                )
+                .when(!layout.compact, |button| {
+                    button.w_auto().px_2().label(if self.exporting_pdf {
+                        "Exporting…"
+                    } else {
+                        "Export PDF"
+                    })
+                }),
+            )
             .when(linked, |g| {
                 g.child(self.server_save_button(layout.compact, cx))
             })

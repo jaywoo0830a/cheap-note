@@ -426,7 +426,7 @@ impl Ruling {
 /// Everything about it — how far apart the rules are, and how thick — is scaled by the zoom, so
 /// the ruling behaves like something printed on the paper rather than a screen overlay that happens
 /// to be the same colour.
-fn build_ruling(
+pub(crate) fn build_ruling(
     sheet: Bounds<Pixels>,
     style: CanvasStyle,
     paper: u32,

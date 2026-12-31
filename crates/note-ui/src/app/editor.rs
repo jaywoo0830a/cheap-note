@@ -437,22 +437,41 @@ impl NoteApp {
                 .child(self.tool_size_control(control, cx))
                 .child(toolbar_divider(cx.theme().border));
         }
-        options = options.child(self.colors(
+        if tool == Tool::Pen {
+            options = options
+                .child(setting_switch(
+                    "ballpoint",
+                    "Ballpoint",
+                    self.settings.ballpoint,
+                    cx,
+                    Self::set_ballpoint,
+                ))
+                .when(!self.settings.ballpoint, |row| {
+                    row.child(setting_switch(
+                        "pressure-fades",
+                        "Soft ink",
+                        self.settings.pressure_fades,
+                        cx,
+                        Self::set_pressure_fades,
+                    ))
+                })
+                .child(self.chooser(
+                    "chooser-prediction",
+                    "Predict",
+                    "Predictive ink",
+                    &self.prediction_select,
+                    rems(5.5),
+                    cx,
+                ))
+                .child(toolbar_divider(cx.theme().border));
+        }
+        options.child(self.colors(
             palette_colours(tool),
             Some(selected),
             true,
             cx,
             Self::choose_ink_color,
-        ));
-        options
-            .child(toolbar_divider(cx.theme().border))
-            .child(setting_switch(
-                "pressure-fades",
-                "Soft ink",
-                self.settings.pressure_fades,
-                cx,
-                Self::set_pressure_fades,
-            ))
+        ))
     }
 
     fn page_options(&self, cx: &mut Context<Self>) -> Div {

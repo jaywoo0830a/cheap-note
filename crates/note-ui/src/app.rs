@@ -33,6 +33,7 @@ mod cloud;
 mod editor;
 pub(crate) mod library;
 mod pdf_quality;
+mod prediction;
 use crate::home::Home;
 use crate::ink::{InkTransform, Notes, Stroke, Tool};
 use crate::ink_layer::{Canvas, Ink, Page, Rect};
@@ -49,7 +50,7 @@ use crate::platform::{
 };
 use crate::prefs::Prefs;
 use crate::recent::{self, Recent};
-use crate::settings::Settings;
+use crate::settings::{InkPrediction, Settings};
 use crate::status_log::StatusLog;
 use crate::timing::{measure, Measurement, Timings};
 use crate::view::{Fit, Viewport};
@@ -1098,6 +1099,7 @@ pub struct NoteApp {
     /// The machine's own preferences: the interface scale, kept beside the notes so it is the
     /// same before a note is open (see [`Prefs`]).
     prefs: Prefs,
+    prediction: prediction::Motion,
     /// The ink.
     ink: Notes,
     /// The note being written: its folder, its database, and the document it was written on.
@@ -1341,6 +1343,7 @@ pub struct NoteApp {
     /// Not a display mode — see [`FrameCap`] — so it sits with the render options rather than with the
     /// paper: what it caps is the canvas's own work.
     frame_select: Entity<SelectState<Vec<String>>>,
+    prediction_select: Entity<SelectState<Vec<String>>>,
     /// Per-note PDF quality. Temporary pressure limits never change this selection.
     pdf_quality_select: Entity<SelectState<Vec<String>>>,
     /// The bar's interface-scale chooser: how large every layout token is drawn.
@@ -1433,6 +1436,14 @@ impl NoteApp {
         );
         let tool_size = editor::SizePicker::new(window, cx);
         let paper_editor = editor::PaperEditor::new(window, cx);
+        let prediction_select = choice(
+            &InkPrediction::ALL.map(InkPrediction::label),
+            InkPrediction::ALL
+                .iter()
+                .position(|&option| option == settings.ink_prediction),
+            window,
+            cx,
+        );
         let frame_select = choice_of(
             FrameCap::ALL
                 .iter()
@@ -1509,6 +1520,7 @@ impl NoteApp {
         let mut app = NoteApp {
             settings,
             prefs,
+            prediction: prediction::Motion::default(),
             ink: Notes::new(),
             note: None,
             writer: None,
@@ -1588,6 +1600,7 @@ impl NoteApp {
             paper_editor,
             tool_size,
             frame_select,
+            prediction_select,
             pdf_quality_select,
             scale_select,
             open_chooser: None,
@@ -1614,6 +1627,12 @@ impl NoteApp {
             &app.rule_select,
             |_, label| CanvasStyle::from_label(label),
             Self::set_canvas_style,
+            cx,
+        );
+        Self::bind_chooser(
+            &app.prediction_select,
+            |_, label| InkPrediction::from_label(label),
+            Self::set_ink_prediction,
             cx,
         );
         Self::bind_chooser(
@@ -1805,7 +1824,15 @@ impl NoteApp {
     /// Re-describes the ink for the canvas layer, from the sheet the last frame drew.
     fn describe_ink(&mut self) {
         let sheet = self.sheet;
-        let open = self.ink.open().cloned().map(|mut stroke| {
+        let open = self.ink.open().map(|source| {
+            let mut stroke = if self.settings.ink_prediction != InkPrediction::Off
+                && self.ink.pen_pointer().is_some()
+            {
+                self.prediction
+                    .display(source, &sheet.transform(self.scale, 0.), Instant::now())
+            } else {
+                source.clone()
+            };
             stroke.close_live(sheet.zoom);
             Arc::new(stroke)
         });
@@ -2086,6 +2113,9 @@ impl NoteApp {
                 // skipped while the pen is laying ink, so the ink pump keeps taking readings.
                 let page_rendered = app.serve_pdf(now);
 
+                if app.prediction.expire(now) {
+                    app.pending_frame = PendingFrame::Ink;
+                }
                 // Also a fallback for missed wakes, resize and GPU stalls.
                 if app.pending_frame != PendingFrame::Idle
                     || app.next_cursor_frame.is_some_and(|due| now >= due)
@@ -2248,7 +2278,17 @@ impl NoteApp {
             return false;
         }
 
-        self.ink.consume(samples, &transform, &self.settings)
+        let changed = self.ink.consume(samples, &transform, &self.settings);
+        if changed && self.settings.ink_prediction != InkPrediction::Off {
+            self.prediction.track(
+                samples,
+                self.ink.pen_pointer(),
+                &transform,
+                self.settings.ink_prediction,
+                Instant::now(),
+            );
+        }
+        changed
     }
 
     /// Who owns the nib for this batch: the page, a control, or nobody.
@@ -2750,6 +2790,24 @@ impl NoteApp {
         self.finish_setting(cx);
     }
 
+    fn set_ballpoint(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.ballpoint = on;
+        self.publish_cursor();
+        self.finish_setting(cx);
+    }
+
+    fn set_ink_prediction(&mut self, option: InkPrediction, cx: &mut Context<Self>) {
+        if self.settings.ink_prediction == option {
+            return;
+        }
+        self.settings.ink_prediction = option;
+        self.prediction = prediction::Motion::default();
+        if self.ink.pen_pointer().is_some() {
+            self.pending_frame = PendingFrame::Ink;
+        }
+        self.finish_setting(cx);
+    }
+
     /// Turns the pencil's fade on or off. See [`Settings::pressure_fades`].
     ///
     /// Like every other pen setting, it says what the *next* stroke is laid with and changes nothing already
@@ -3235,7 +3293,9 @@ impl NoteApp {
             nib_radius: match self.ink.mode() {
                 Tool::Highlighter => self.settings.highlighter_width() * self.view.zoom() * 0.5,
                 Tool::Pen => nib_radius_for_width(
-                    self.settings.width_for_pressure(Some(1.)) * self.view.zoom(),
+                    self.settings
+                        .width_for_pressure((!self.settings.ballpoint).then_some(1.))
+                        * self.view.zoom(),
                 ),
                 Tool::Eraser | Tool::Lasso => 0.,
             },
@@ -3688,6 +3748,7 @@ impl NoteApp {
     /// undone with its count unchanged, would ride on a batch that never comes. `touched` then decides
     /// whether the page is worth compacting: it was written here, or it still holds ink on disk.
     fn close_page(&mut self) {
+        self.prediction = prediction::Motion::default();
         self.persist(Instant::now(), SaveTrigger::Flush);
 
         // The page being closed is the one the ink is on, for the reason [`Self::persist`] reads it
@@ -5821,6 +5882,10 @@ impl NoteApp {
                 chosen_index(&CanvasStyle::ALL, canvas_style),
             ),
             (
+                self.prediction_select.clone(),
+                chosen_index(&InkPrediction::ALL, self.settings.ink_prediction),
+            ),
+            (
                 self.frame_select.clone(),
                 chosen_index(&FrameCap::ALL, self.settings.frame_cap),
             ),
@@ -6783,8 +6848,11 @@ fn settings_for_note(
     store: &note_format::store::NoteStore,
     current: &Settings,
 ) -> Result<Settings> {
+    let defaults = Settings::default();
     let mut settings = Settings {
-        memory_mode: Settings::default().memory_mode,
+        memory_mode: defaults.memory_mode,
+        ballpoint: defaults.ballpoint,
+        ink_prediction: defaults.ink_prediction,
         ..current.clone()
     };
     store.read_settings(&mut settings)?;

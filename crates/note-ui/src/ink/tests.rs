@@ -113,9 +113,10 @@ fn reading(id: u32, phase: Phase, x: f32, y: f32, pressure: Option<f32>) -> Read
     }
 }
 
-/// A settings value with no smoothing, so positions are exactly the readings'.
+/// A pressure pen without smoothing, so positions are exactly the readings'.
 fn settings() -> Settings {
     Settings {
+        ballpoint: false,
         smoothing_ms: 0.0,
         ..Settings::default()
     }
@@ -4187,4 +4188,41 @@ fn a_piece_of_ink_that_moved_reports_both_places() {
         }
         other => panic!("a moved stroke is one update: {other:?}"),
     }
+}
+
+#[test]
+fn ballpoint_has_full_ink_at_contact_and_keeps_its_chosen_width() {
+    let mut s = settings();
+    s.pressure_fades = true;
+    s.pen_width_mm = Some(0.38);
+    let width = s.width_for_pressure(None);
+    let mut ink = InkDocument::blank();
+    let press = [reading(7, Phase::Down, 10., 20., Some(0.01))];
+    s.ballpoint = true;
+    ink.consume(&press, &id(), &s);
+    assert_eq!(ink.pen_pointer(), Some(7));
+    assert_eq!(ink.open().unwrap().color, s.ink_color);
+    s.ballpoint = false;
+    s.pen_width_mm = Some(2.);
+    ink.consume(
+        &[
+            reading(7, Phase::Move, 60., 40., Some(1.)),
+            reading(7, Phase::Up, 70., 45., None),
+        ],
+        &id(),
+        &s,
+    );
+    let line = &ink.finished()[0];
+    assert_eq!(line.color, s.ink_color);
+    assert!(line.points.iter().all(|p| p.width == width));
+    assert_eq!(ink.pen_pointer(), None);
+    ink.consume(&press, &id(), &s);
+    assert!(alpha_of(ink.open().unwrap().color) < 1.);
+    ink.set_mode(Tool::Highlighter);
+    s.ballpoint = true;
+    ink.consume(&press, &id(), &s);
+    assert_eq!(ink.pen_pointer(), None);
+    let band = ink.open().unwrap();
+    assert_eq!(band.points[0].width, s.highlighter_width());
+    assert!((alpha_of(band.color) - HIGHLIGHTER_ALPHA).abs() < 0.01);
 }

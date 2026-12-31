@@ -135,6 +135,7 @@ pub struct Surface {
     open_id: u64,
     /// How many of the open stroke's points `open` already covers.
     open_points: usize,
+    open_tail: Option<note_format::ink::InkPoint>,
     /// The colour `open` was built with.
     open_colour: u32,
     /// The paper and turn `open` was built for: a page turn changes the mapping, not the points.
@@ -299,6 +300,7 @@ impl Surface {
             open: Vec::new(),
             open_id: 0,
             open_points: 0,
+            open_tail: None,
             open_colour: 0,
             open_paper: (0.0, 0.0),
             open_rotation: 0,
@@ -891,8 +893,11 @@ impl Surface {
             return;
         }
 
-        // Nothing to do while the pen has not moved: the triangles already uploaded are still right.
-        if self.open_points == points.len() && !self.open.is_empty() {
+        // A real sample can replace a predicted tip at the same point count.
+        if self.open_points == points.len()
+            && self.open_tail.as_ref() == points.last()
+            && !self.open.is_empty()
+        {
             return;
         }
 
@@ -909,6 +914,7 @@ impl Surface {
         );
         record_band(&mut self.translucent_open, 0..self.open.len(), colour);
         self.open_points = points.len();
+        self.open_tail = points.last().copied();
     }
 
     /// Uploads the finished ink into the current frame's buffer.
@@ -1169,6 +1175,7 @@ impl Surface {
             open: Vec::new(),
             open_id: 0,
             open_points: 0,
+            open_tail: None,
             open_colour: 0,
             open_paper: (0.0, 0.0),
             open_rotation: 0,
@@ -2448,6 +2455,27 @@ mod tests {
         assert!(!surface.ink.is_empty(), "the page is not triangles");
 
         Some((surface, canvas))
+    }
+
+    #[test]
+    fn real_tip_replaces_a_prediction_of_the_same_length() {
+        use note_format::ink::{InkPoint, Stroke};
+        let Some((mut surface, mut canvas)) = surface_on_a_page() else {
+            return;
+        };
+        let mut line = Stroke::new(InkPoint::new(10., 20., 2.), 0xFF0000);
+        line.points.push(InkPoint::new(20., 20., 2.));
+        for (x, y) in [(30., 20.), (20., 30.)] {
+            let tail = InkPoint::new(x, y, 2.);
+            let mut frame = line.with_live_tip(tail);
+            frame.close_live(1.);
+            canvas.ink.open = Some(Arc::new(frame));
+            surface.open_stroke(&canvas);
+            assert_eq!(surface.open_tail, Some(tail));
+            assert!(!surface.open.is_empty());
+        }
+        assert!(surface.open.iter().any(|v| v.y > 28.));
+        assert!(surface.open.iter().all(|v| v.x < 25.));
     }
 
     /// The same page with one more stroke at its end, and the change that says so: an append.

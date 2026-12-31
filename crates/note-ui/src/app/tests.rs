@@ -53,6 +53,24 @@ fn a_new_pdf_starts_at_high_and_a_saved_choice_wins() {
     assert_eq!(reopened.memory_mode, MemoryMode::Lean);
 }
 
+#[test]
+fn pen_choices_are_local_to_the_open_note() {
+    use super::{settings_for_note, InkPrediction, Settings};
+    let mut store = note_format::store::NoteStore::open(std::path::Path::new(":memory:")).unwrap();
+    let previous = Settings {
+        ballpoint: false,
+        ink_prediction: InkPrediction::Off,
+        ..Settings::default()
+    };
+    let fresh = settings_for_note(&store, &previous).unwrap();
+    assert!(fresh.ballpoint);
+    assert_eq!(fresh.ink_prediction, InkPrediction::Ms4);
+    store.set_settings(&previous).unwrap();
+    let reopened = settings_for_note(&store, &fresh).unwrap();
+    assert!(!reopened.ballpoint);
+    assert_eq!(reopened.ink_prediction, InkPrediction::Off);
+}
+
 /// A destructive command is reachable only through an answer.
 ///
 /// The whole of the rule the box exists for, checked here because it can be checked without a window: "yes" means
